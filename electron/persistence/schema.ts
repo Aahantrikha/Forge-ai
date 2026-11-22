@@ -1,4 +1,5 @@
-import { MIGRATIONS } from './migrations/001-initial'
+import { MIGRATIONS as INITIAL_MIGRATIONS } from './migrations/001-initial'
+import { MIGRATIONS as EXECUTION_MIGRATIONS } from './migrations/002-execution'
 
 export const TABLES = [
   'projects',
@@ -13,8 +14,11 @@ export const TABLES = [
   'model_sessions',
   'execution_records',
   'workflow_checkpoints',
+  'worktrees',
 ] as const
 
 export type TableName = (typeof TABLES)[number]
 
-export { MIGRATIONS }
+export const MIGRATIONS = [...INITIAL_MIGRATIONS, ...EXECUTION_MIGRATIONS]
+
+export { INITIAL_MIGRATIONS, EXECUTION_MIGRATIONS }

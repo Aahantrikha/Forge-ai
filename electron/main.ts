@@ -3,16 +3,22 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { IpcChannels, type AppInfo } from '../src/shared/ipc'
+import { ForgeErrorImpl } from '../src/shared/errors'
 import { WorkspaceService } from './workspace'
 import { AgentService } from './agent-service'
 import { OpencodeAdapter } from './agents/opencode'
 import { AgentFactory } from './agents/agent-factory'
 import { AgentRegistry } from './agents/agent-registry'
 import { AgentRuntime } from './agents/agent-runtime'
+import { LocalExecutionService } from './execution/local-execution-service'
+import { WorktreeManager } from './execution/worktree-manager'
+import { IpcArgs, validateArgs } from './ipc/validation'
 import { ModelGateway } from './models/model-gateway'
 import { ProviderRegistry } from './models/provider-registry'
+import { ApprovalService } from './security/approval-service'
+import { promptForApproval } from './security/approval-prompt'
+import { CommandPolicy } from './security/command-policy'
 import { createForgeContext, disposeForgeContext } from './context'
-import { IpcArgs, validateArgs } from './ipc/validation'
 
 const logPath = path.join(app.getPath('userData'), 'electron-debug.log')
 try {
@@ -63,9 +69,10 @@ const SECURITY_STATUS: AppInfo['security'] = {
 }
 
 let win: BrowserWindow | null = null
-const forge = createForgeContext(app.getPath('userData'))
+const userDataPath = app.getPath('userData')
+const forge = createForgeContext(userDataPath)
 const workspaceService = new WorkspaceService({
-  userDataPath: app.getPath('userData'),
+  userDataPath,
   getWindow: () => win,
   dialogs: {
     showOpenDialog: (options, parent) =>
@@ -85,16 +92,63 @@ const agentService = new AgentService(() => win, modelGateway)
 modelGateway.setEventSink((event) => agentService.broadcastEvent(event))
 const agentRegistry = new AgentRegistry()
 const agentFactory = new AgentFactory(forge.repositories, modelGateway, forge.events, forge.logger)
+
+// M4 composition root: security services are shared by the runtime and IPC
+// handlers so authorization is enforced in exactly one place (the main process).
+const artifactDirectory = path.join(userDataPath, 'artifacts')
+const approvalService = new ApprovalService(forge.repositories, forge.events)
+const commandPolicy = new CommandPolicy(approvalService)
+const worktreeManager = new WorktreeManager({
+  repositories: forge.repositories,
+  events: forge.events,
+  logger: forge.logger,
+  approvals: approvalService,
+  rootDirectory: path.join(artifactDirectory, 'worktrees'),
+})
+const localExecutionService = new LocalExecutionService({
+  repositories: forge.repositories,
+  events: forge.events,
+  logger: forge.logger,
+  approvals: approvalService,
+  policy: commandPolicy,
+  artifactDirectory,
+})
+
 const agentRuntime = new AgentRuntime(
   forge.repositories,
   agentRegistry,
   agentFactory,
   modelGateway,
   forge.events,
-  forge.logger
+  forge.logger,
+  {
+    worktreeManager,
+    executionService: localExecutionService,
+    commandPolicy,
+  }
 )
 const heartbeatSweep = setInterval(() => agentRuntime.sweepStale(), 30_000)
 forge.events.on('*', (event) => win?.webContents.send(IpcChannels.forgeEvent, event))
+
+// Approvals are decided only here, in the trusted main process. The renderer
+// still receives the read-only approval event for display, but exposing a
+// decide API would let a compromised renderer approve its own actions.
+forge.events.on('approval:required', (event) => {
+  const approvalId =
+    event.correlationId ??
+    (typeof event.payload.approvalId === 'string' ? event.payload.approvalId : null)
+  if (!approvalId) return
+  const approval = forge.repositories.approvals.getById(approvalId)
+  if (!approval || approval.status !== 'pending') return
+
+  void promptForApproval(approval, dialog, win)
+    .then((decision) => {
+      approvalService.decide(approval.id, decision, 'user', null, approval.actionPayloadHash)
+    })
+    .catch((error: unknown) => {
+      debugLog(`approval prompt failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+})
 
 function registerIpcHandlers() {
   // Application info (used by the settings screen + status bar).
@@ -196,6 +250,50 @@ function registerIpcHandlers() {
   ipcMain.handle(IpcChannels.modelUsage, (_event, ...args: unknown[]) => {
     const [workflowId] = validateArgs(IpcArgs.modelUsage, args, IpcChannels.modelUsage)
     return modelGateway.getUsage(workflowId)
+  })
+
+  // Worktree channels — paths and git operations stay inside WorktreeManager.
+  ipcMain.handle(IpcChannels.worktreeCreate, (_event, ...args: unknown[]) => {
+    const [input] = validateArgs(IpcArgs.worktreeCreate, args, IpcChannels.worktreeCreate)
+    return worktreeManager.create(input)
+  })
+  ipcMain.handle(IpcChannels.worktreeList, (_event, ...args: unknown[]) => {
+    validateArgs(IpcArgs.worktreeList, args, IpcChannels.worktreeList)
+    return worktreeManager.list()
+  })
+  ipcMain.handle(IpcChannels.worktreeInspect, (_event, ...args: unknown[]) => {
+    const [worktreeId] = validateArgs(IpcArgs.worktreeInspect, args, IpcChannels.worktreeInspect)
+    return worktreeManager.inspect(worktreeId)
+  })
+  ipcMain.handle(IpcChannels.worktreeDiff, (_event, ...args: unknown[]) => {
+    const [worktreeId] = validateArgs(IpcArgs.worktreeDiff, args, IpcChannels.worktreeDiff)
+    return worktreeManager.getDiff(worktreeId)
+  })
+  ipcMain.handle(IpcChannels.worktreeCleanup, (_event, ...args: unknown[]) => {
+    const [worktreeId, input] = validateArgs(IpcArgs.worktreeCleanup, args, IpcChannels.worktreeCleanup)
+    return worktreeManager.requestCleanup(worktreeId, input ?? {})
+  })
+
+  // Execution channels — all starts are routed through AgentRuntime so scope,
+  // heartbeat and lifecycle handling cannot be bypassed by a raw service call.
+  ipcMain.handle(IpcChannels.executionStart, async (_event, ...args: unknown[]) => {
+    const [request] = validateArgs(IpcArgs.executionStart, args, IpcChannels.executionStart)
+    if (!request.agentId) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'agentId is required for execution.', { request })
+    }
+    return agentRuntime.runCommand(request.agentId, request.command, {
+      tool: request.tool,
+      timeoutMs: request.timeoutMs,
+      ...(request.approvalId ? { approvalId: request.approvalId } : {}),
+    })
+  })
+  ipcMain.handle(IpcChannels.executionStatus, (_event, ...args: unknown[]) => {
+    const [executionId] = validateArgs(IpcArgs.executionStatus, args, IpcChannels.executionStatus)
+    return localExecutionService.get(executionId)
+  })
+  ipcMain.handle(IpcChannels.executionCancel, (_event, ...args: unknown[]) => {
+    const [executionId] = validateArgs(IpcArgs.executionCancel, args, IpcChannels.executionCancel)
+    agentRuntime.cancelExecution(executionId)
   })
 }
 
@@ -356,6 +454,7 @@ app.on('window-all-closed', () => {
   clearInterval(heartbeatSweep)
   workspaceService.dispose()
   void agentService.dispose()
+  localExecutionService.dispose()
   disposeForgeContext(forge)
   if (process.platform !== 'darwin') {
     app.quit()

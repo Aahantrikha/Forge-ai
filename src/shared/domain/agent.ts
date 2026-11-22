@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   AgentIdSchema,
+  IdSchema,
   ModelSessionIdSchema,
   TaskIdSchema,
   TimestampSchema,
@@ -87,6 +88,7 @@ export const AgentSchema = z.object({
   systemInstructions: z.string(),
   modelConfig: ModelConfigSchema,
   modelSessionId: ModelSessionIdSchema.nullable(),
+  worktreeId: IdSchema.nullable().optional(),
   assignedTaskId: TaskIdSchema.nullable(),
   availableTools: z.array(ToolNameSchema),
   filesystemPermissions: FilesystemPermissionsSchema,
@@ -109,6 +111,8 @@ export interface CreateAgentInput {
   role: string
   systemInstructions: string
   modelConfig: z.infer<typeof ModelConfigSchema>
+  worktreeId?: string | null
+  assignedTaskId?: string | null
   availableTools?: ToolName[]
   filesystemPermissions?: z.infer<typeof FilesystemPermissionsSchema>
   workingDirectory: string

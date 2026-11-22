@@ -121,6 +121,15 @@ export class ApprovalRepository {
     return this.getById(id)
   }
 
+  /** Atomically marks an approved decision as used so it cannot be replayed. */
+  consume(id: string, expectedHash: string): Approval | null {
+    const result = this.store.db
+      .prepare("UPDATE approvals SET status = 'consumed', updated_at = ? WHERE id = ? AND status = 'approved' AND action_payload_hash = ?")
+      .run(now(), id, expectedHash)
+    if (result.changes === 0) return this.getById(id)
+    return this.getById(id)
+  }
+
   expirePastDue(timestamp: number): number {
     const result = this.store.db
       .prepare("UPDATE approvals SET status = 'expired', updated_at = ? WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?")

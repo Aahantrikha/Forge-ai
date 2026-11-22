@@ -1,8 +1,19 @@
 import { ForgeErrorImpl } from '../../src/shared/errors'
-import type { Agent, AgentStatus, SpawnAgentRequest } from '../../src/shared/domain'
+import type {
+  Agent,
+  AgentStatus,
+  ExecutionJobView,
+  SpawnAgentRequest,
+  StartExecutionRequest,
+  StructuredCommand,
+} from '../../src/shared/domain'
 import type { TypedEventBus } from '../coordination/event-bus'
+import type { LocalExecutionService } from '../execution/local-execution-service'
+import type { WorktreeManager } from '../execution/worktree-manager'
 import type { StructuredLogger } from '../observability/logger'
 import type { Repositories } from '../persistence/repositories'
+import type { CommandPolicy } from '../security/command-policy'
+import { PathGuard, PathGuardError } from '../security/path-guard'
 import type { ModelGateway } from '../models/model-gateway'
 import type { AgentFactory } from './agent-factory'
 import type { AgentRegistry } from './agent-registry'
@@ -22,12 +33,24 @@ export interface AgentRuntimeConfig {
   maxConcurrentAgents?: number
   maxConcurrentPerWorkflow?: number
   heartbeatTimeoutMs?: number
+  worktreeManager?: WorktreeManager
+  executionService?: LocalExecutionService
+  commandPolicy?: CommandPolicy
+}
+
+export interface RunCommandOptions {
+  tool?: 'execute_command' | 'run_tests'
+  timeoutMs?: number
+  approvalId?: string
 }
 
 export class AgentRuntime {
   private readonly maxConcurrentAgents: number
   private readonly maxConcurrentPerWorkflow: number
   private readonly heartbeatTimeoutMs: number
+  private readonly worktreeManager?: WorktreeManager
+  private readonly executionService?: LocalExecutionService
+  private readonly commandPolicy?: CommandPolicy
   private readonly parentByAgent = new Map<string, string | undefined>()
 
   constructor(
@@ -42,6 +65,9 @@ export class AgentRuntime {
     this.maxConcurrentAgents = config.maxConcurrentAgents ?? 8
     this.maxConcurrentPerWorkflow = config.maxConcurrentPerWorkflow ?? 3
     this.heartbeatTimeoutMs = config.heartbeatTimeoutMs ?? 120_000
+    this.worktreeManager = config.worktreeManager
+    this.executionService = config.executionService
+    this.commandPolicy = config.commandPolicy
   }
 
   async spawn(input: SpawnAgentRequest): Promise<Agent> {
@@ -228,6 +254,171 @@ export class AgentRuntime {
       }
       throw error
     }
+  }
+
+  async assignWorktree(agentId: string, worktreeId: string): Promise<Agent> {
+    if (!this.worktreeManager) {
+      throw new ForgeErrorImpl('NOT_FOUND', 'Worktree management is not configured for this runtime.', {
+        agentId,
+        worktreeId,
+      })
+    }
+
+    const agent = this.registry.require(agentId)
+    await this.worktreeManager.inspect(worktreeId)
+
+    const worktree = this.repositories.worktrees.getById(worktreeId)
+    if (!worktree) {
+      throw new ForgeErrorImpl('NOT_FOUND', `Worktree "${worktreeId}" is not registered.`, { agentId, worktreeId })
+    }
+    if (worktree.status === 'removed' || worktree.status === 'error') {
+      throw new ForgeErrorImpl('CONFLICT', `Worktree "${worktreeId}" is no longer usable.`, {
+        agentId,
+        worktreeId,
+        status: worktree.status,
+      })
+    }
+    if (worktree.workflowId !== agent.workflowId || (worktree.agentId && worktree.agentId !== agent.id)) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'Worktree is not owned by this agent and workflow.', {
+        agentId,
+        worktreeId,
+        agentWorkflowId: agent.workflowId,
+        worktreeWorkflowId: worktree.workflowId,
+        worktreeAgentId: worktree.agentId,
+      })
+    }
+
+    let worktreeDirectory: string
+    try {
+      // The manager's canonical managed root is the authorization boundary;
+      // deriving it from the worktree path itself would be tautological.
+      const guard = new PathGuard(this.worktreeManager.getManagedRoot())
+      worktreeDirectory = guard.resolve(worktree.path)
+    } catch (error) {
+      if (error instanceof PathGuardError) {
+        throw new ForgeErrorImpl('PERMISSION_DENIED', `Worktree path is not authorized: ${error.message}`, {
+          agentId,
+          worktreeId,
+          code: error.code,
+        })
+      }
+      throw error
+    }
+
+    const updated = this.repositories.agents.update(agentId, {
+      worktreeId,
+      workingDirectory: worktreeDirectory,
+      filesystemPermissions: {
+        roots: [worktreeDirectory],
+        writableOwnership: agent.filesystemPermissions.writableOwnership,
+      },
+    })
+    if (!updated) {
+      throw new ForgeErrorImpl('NOT_FOUND', `Agent "${agentId}" disappeared while assigning a worktree.`, {
+        agentId,
+        worktreeId,
+      })
+    }
+    this.registry.register(updated)
+    this.events.emit({
+      workflowId: updated.workflowId,
+      agentId: updated.id,
+      taskId: updated.assignedTaskId,
+      type: 'agent:updated',
+      payload: {
+        worktreeId,
+        fromWorkingDirectory: agent.workingDirectory,
+        workingDirectory: worktreeDirectory,
+      },
+    })
+    this.logger.info('agent:worktree-assigned', {
+      agentId: updated.id,
+      workflowId: updated.workflowId,
+      worktreeId,
+      workingDirectory: worktreeDirectory,
+    })
+    return updated
+  }
+
+  async runCommand(
+    agentId: string,
+    command: StructuredCommand,
+    options: RunCommandOptions = {}
+  ): Promise<ExecutionJobView> {
+    if (!this.executionService || !this.commandPolicy) {
+      throw new ForgeErrorImpl('NOT_FOUND', 'Command execution is not configured for this runtime.', { agentId })
+    }
+
+    const agent = this.registry.require(agentId)
+    const tool = options.tool ?? 'execute_command'
+    try {
+      const authorization = this.commandPolicy.authorize(agent, command, {
+        tool,
+        ...(options.approvalId ? { approvalId: options.approvalId } : {}),
+        ...(agent.worktreeId ? { worktreeId: agent.worktreeId } : {}),
+      })
+      const approvalId = options.approvalId ?? authorization.approval?.id
+      const request: StartExecutionRequest = {
+        workflowId: agent.workflowId,
+        taskId: agent.assignedTaskId,
+        agentId: agent.id,
+        worktreeId: agent.worktreeId,
+        kind: tool === 'run_tests' ? 'test' : 'command',
+        command: authorization.command,
+        tool,
+        timeoutMs: options.timeoutMs ?? agent.executionLimits.timeoutMs,
+        ...(approvalId ? { approvalId } : {}),
+      }
+      // A queued or running command can outlast the stale-agent window. Keep
+      // beating while it is in flight so sweepStale() cannot fail a healthy
+      // agent mid-execution.
+      const heartbeatIntervalMs = Math.max(1_000, Math.floor(this.heartbeatTimeoutMs / 2))
+      this.heartbeat(agentId)
+      const heartbeatTimer = setInterval(() => {
+        try {
+          this.heartbeat(agentId)
+        } catch (error) {
+          this.logger.warn('agent:heartbeat-failed', {
+            agentId,
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }, heartbeatIntervalMs)
+      heartbeatTimer.unref?.()
+      try {
+        const job = await this.executionService.execute(request)
+        try {
+          this.heartbeat(agentId)
+        } catch (error) {
+          // The execution already succeeded; a failed final heartbeat must not
+          // turn a successful command into a rejected promise.
+          this.logger.warn('agent:heartbeat-failed', {
+            agentId,
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+        return job
+      } finally {
+        clearInterval(heartbeatTimer)
+      }
+    } catch (error) {
+      const current = this.registry.get(agentId)
+      if (current && current.status !== 'failed' && current.status !== 'terminated') {
+        try {
+          this.fail(agentId, error instanceof Error ? error.message : String(error))
+        } catch {
+          // A transition conflict must not mask the original authorization/execution error.
+        }
+      }
+      throw error
+    }
+  }
+
+  cancelExecution(executionId: string): void {
+    if (!this.executionService) {
+      throw new ForgeErrorImpl('NOT_FOUND', 'Command execution is not configured for this runtime.', { executionId })
+    }
+    this.executionService.cancel(executionId)
   }
 
   private recursionDepth(parentAgentId?: string): number {

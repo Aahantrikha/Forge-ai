@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   AgentIdSchema,
+  ApprovalIdSchema,
   ArtifactIdSchema,
   IdSchema,
   ModelSessionIdSchema,
@@ -31,15 +32,74 @@ export const ModelSessionSchema = z.object({
 
 export type ModelSession = z.infer<typeof ModelSessionSchema>
 
-export const ExecutionStatusSchema = z.enum(['running', 'completed', 'failed', 'cancelled', 'timed_out'])
+export const ExecutionStatusSchema = z.enum([
+  'created',
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+  'timed_out',
+])
 export type ExecutionStatus = z.infer<typeof ExecutionStatusSchema>
+
+export const ExecutionKindSchema = z.enum(['command', 'test', 'tool', 'git'])
+export type ExecutionKind = z.infer<typeof ExecutionKindSchema>
+
+const SafeArgumentSchema = z.string().min(0).max(4096).refine((value) => !value.includes('\0'), 'Argument contains a null byte')
+
+export const StructuredCommandSchema = z.object({
+  executable: z
+    .string()
+    .min(1)
+    .max(260)
+    .refine((value) => !value.includes('\0'), 'Executable contains a null byte'),
+  args: z.array(SafeArgumentSchema).max(64),
+  cwd: z.string().min(1),
+  env: z.record(z.string(), z.string()).optional(),
+})
+
+export type StructuredCommand = z.infer<typeof StructuredCommandSchema>
+
+export interface ExecutionOutput {
+  executionId: string
+  stream: 'stdout' | 'stderr'
+  chunk: string
+  sequence: number
+}
+
+export interface StartExecutionRequest {
+  workflowId: string
+  taskId?: string | null
+  agentId?: string | null
+  worktreeId?: string | null
+  kind: ExecutionKind
+  command: StructuredCommand
+  tool: 'execute_command' | 'run_tests'
+  timeoutMs?: number
+  approvalId?: string
+}
+
+export interface ExecutionJobView {
+  id: string
+  status: ExecutionStatus
+  exitCode: number | null
+  stdout: string
+  stderr: string
+  startedAt: number | null
+  finishedAt: number | null
+  error?: string
+  worktreeId: string | null
+}
 
 export const ExecutionRecordSchema = z.object({
   id: IdSchema,
   workflowId: WorkflowIdSchema,
   taskId: TaskIdSchema.nullable(),
   agentId: AgentIdSchema.nullable(),
-  kind: z.enum(['command', 'test', 'tool', 'git']),
+  worktreeId: IdSchema.nullable().optional(),
+  approvalId: ApprovalIdSchema.nullable().optional(),
+  kind: ExecutionKindSchema,
   command: z.string(),
   workingDirectory: z.string(),
   status: ExecutionStatusSchema,

@@ -15,6 +15,7 @@ interface AgentRow {
   system_instructions: string
   model_config: string
   model_session_id: string | null
+  worktree_id: string | null
   assigned_task_id: string | null
   available_tools: string
   filesystem_permissions: string
@@ -37,6 +38,7 @@ function map(row: AgentRow): Agent {
     systemInstructions: row.system_instructions,
     modelConfig: parseJson(row.model_config, { providerId: 'opencode', modelId: '' }),
     modelSessionId: row.model_session_id,
+    worktreeId: row.worktree_id,
     assignedTaskId: row.assigned_task_id,
     availableTools: parseJson(row.available_tools, []),
     filesystemPermissions: parseJson(row.filesystem_permissions, { roots: [], writableOwnership: [] }),
@@ -58,7 +60,19 @@ function map(row: AgentRow): Agent {
 }
 
 export type AgentPatch = Partial<
-  Pick<Agent, 'status' | 'modelSessionId' | 'assignedTaskId' | 'tokensUsed' | 'heartbeatAt' | 'failureReason' | 'completedAt'>
+  Pick<
+    Agent,
+    | 'status'
+    | 'modelSessionId'
+    | 'worktreeId'
+    | 'assignedTaskId'
+    | 'workingDirectory'
+    | 'filesystemPermissions'
+    | 'tokensUsed'
+    | 'heartbeatAt'
+    | 'failureReason'
+    | 'completedAt'
+  >
 >
 
 export class AgentRepository {
@@ -92,10 +106,10 @@ export class AgentRepository {
       .prepare(`
         INSERT INTO agents (
           id, workflow_id, role, system_instructions, model_config, model_session_id,
-          assigned_task_id, available_tools, filesystem_permissions, working_directory,
+          worktree_id, assigned_task_id, available_tools, filesystem_permissions, working_directory,
           execution_limits, tokens_used, status, heartbeat_at, failure_reason,
           created_at, updated_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, 0, 'idle', NULL, NULL, ?, ?, NULL)
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, 'idle', NULL, NULL, ?, ?, NULL)
       `)
       .run(
         id,
@@ -103,6 +117,8 @@ export class AgentRepository {
         input.role,
         input.systemInstructions,
         toJson(input.modelConfig),
+        input.worktreeId ?? null,
+        input.assignedTaskId ?? null,
         toJson(input.availableTools ?? []),
         toJson(input.filesystemPermissions ?? { roots: [], writableOwnership: [] }),
         input.workingDirectory,
@@ -117,7 +133,10 @@ export class AgentRepository {
     const columns: Record<keyof AgentPatch, string> = {
       status: 'status',
       modelSessionId: 'model_session_id',
+      worktreeId: 'worktree_id',
       assignedTaskId: 'assigned_task_id',
+      workingDirectory: 'working_directory',
+      filesystemPermissions: 'filesystem_permissions',
       tokensUsed: 'tokens_used',
       heartbeatAt: 'heartbeat_at',
       failureReason: 'failure_reason',
@@ -126,7 +145,13 @@ export class AgentRepository {
     const entries = Object.entries(patch).filter(([, value]) => value !== undefined) as Array<[keyof AgentPatch, unknown]>
     if (entries.length === 0) return this.getById(id)
     const assignments = entries.map(([key]) => `${columns[key]} = ?`)
-    this.store.db.prepare(`UPDATE agents SET ${assignments.join(', ')}, updated_at = ? WHERE id = ?`).run(...entries.map(([, value]) => value), now(), id)
+    this.store.db
+      .prepare(`UPDATE agents SET ${assignments.join(', ')}, updated_at = ? WHERE id = ?`)
+      .run(
+        ...entries.map(([key, value]) => (key === 'filesystemPermissions' ? toJson(value) : value)),
+        now(),
+        id
+      )
     return this.getById(id)
   }
 

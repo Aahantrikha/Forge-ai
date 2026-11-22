@@ -1,5 +1,14 @@
 import { z } from 'zod'
-import { AgentIdSchema, SpawnAgentRequestSchema } from '../../src/shared/domain'
+import {
+  AgentIdSchema,
+  ApprovalIdSchema,
+  ExecutionKindSchema,
+  IdSchema,
+  SpawnAgentRequestSchema,
+  StructuredCommandSchema,
+  TaskIdSchema,
+  WorkflowIdSchema,
+} from '../../src/shared/domain'
 
 export const FilePathSchema = z.string().min(1)
 export const FileContentSchema = z.string()
@@ -18,6 +27,23 @@ export const PromptSchema = z.string().min(1)
 export const ProviderIdArgSchema = z.enum(['opencode', 'codex', 'gemini'])
 export const EntryTypeArgSchema = z.enum(['file', 'directory'])
 
+/** Paths crossing IPC are untrusted: reject null bytes and `..` traversal segments. */
+const PATH_TRAVERSAL_PATTERN = /(^|[\\/])\.\.([\\/]|$)/
+export const SafePathSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine(
+    (value) => !value.includes('\0') && !PATH_TRAVERSAL_PATTERN.test(value),
+    'Path contains a null byte or traversal segment.'
+  )
+
+const SafeRefSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine((value) => !value.includes('\0') && !PATH_TRAVERSAL_PATTERN.test(value), 'Unsafe git reference.')
+
 export const CreateSessionOptionsSchema = z.object({
   workspacePath: DirectoryPathSchema,
   modelId: z.string().min(1).optional(),
@@ -30,6 +56,38 @@ export const SubmitPromptOptionsSchema = z.object({
   modelId: z.string().min(1).optional(),
   workspacePath: DirectoryPathSchema,
 })
+
+export const CreateWorktreeInputSchema = z
+  .object({
+    workflowId: WorkflowIdSchema.nullable().optional(),
+    agentId: AgentIdSchema.nullable().optional(),
+    taskId: TaskIdSchema.nullable().optional(),
+    sourceRepository: SafePathSchema,
+    branch: SafeRefSchema.optional(),
+    baseRef: SafeRefSchema.optional(),
+  })
+  .strict()
+
+export const CleanupWorktreeInputSchema = z
+  .object({
+    force: z.boolean().optional(),
+    approvalId: ApprovalIdSchema.optional(),
+  })
+  .strict()
+
+export const StartExecutionRequestSchema = z
+  .object({
+    workflowId: WorkflowIdSchema,
+    taskId: TaskIdSchema.nullable().optional(),
+    agentId: AgentIdSchema,
+    worktreeId: IdSchema.nullable().optional(),
+    kind: ExecutionKindSchema,
+    command: StructuredCommandSchema.extend({ cwd: SafePathSchema }).strict(),
+    tool: z.enum(['execute_command', 'run_tests']),
+    timeoutMs: z.number().int().positive().max(3_600_000).optional(),
+    approvalId: ApprovalIdSchema.optional(),
+  })
+  .strict()
 
 export const IpcArgs = {
   readFile: z.tuple([FilePathSchema]),
@@ -52,6 +110,18 @@ export const IpcArgs = {
   agentTerminate: z.tuple([AgentIdSchema]),
   modelList: z.tuple([ProviderIdArgSchema.optional()]),
   modelUsage: z.tuple([WorkflowIdArgSchema.optional()]),
+
+  // Worktree channels (M4)
+  worktreeCreate: z.tuple([CreateWorktreeInputSchema]),
+  worktreeList: z.tuple([]),
+  worktreeInspect: z.tuple([IdSchema]),
+  worktreeDiff: z.tuple([IdSchema]),
+  worktreeCleanup: z.tuple([IdSchema, CleanupWorktreeInputSchema.optional()]),
+
+  // Execution channels (M4)
+  executionStart: z.tuple([StartExecutionRequestSchema]),
+  executionStatus: z.tuple([IdSchema]),
+  executionCancel: z.tuple([IdSchema]),
 } as const
 
 export class IpcValidationError extends Error {

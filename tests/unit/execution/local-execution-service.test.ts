@@ -1,0 +1,238 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { StartExecutionRequest, StructuredCommand } from '../../../src/shared/domain'
+import { ForgeErrorImpl, type ForgeErrorCode } from '../../../src/shared/errors'
+import { withExecutionFixture, type ExecutionFixture } from './helpers'
+
+function command(cwd: string, args: string[]): StructuredCommand {
+  return { executable: process.execPath, args, cwd }
+}
+
+function request(fixture: ExecutionFixture, target: StructuredCommand, overrides: Partial<StartExecutionRequest> = {}): StartExecutionRequest {
+  return {
+    workflowId: fixture.workflow.id,
+    taskId: fixture.task.id,
+    agentId: fixture.agent.id,
+    worktreeId: fixture.worktree.id,
+    kind: 'command',
+    command: target,
+    tool: 'execute_command',
+    ...overrides,
+  }
+}
+
+async function expectRejection(promise: Promise<unknown>, code: ForgeErrorCode): Promise<ForgeErrorImpl> {
+  try {
+    await promise
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForgeErrorImpl)
+    expect((error as ForgeErrorImpl).code).toBe(code)
+    return error as ForgeErrorImpl
+  }
+  throw new Error(`Expected rejection with code ${code}`)
+}
+
+describe('LocalExecutionService', () => {
+  it('runs an approved command and persists structured records, artifacts and events', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const target = command(fixture.worktreePath, [
+        '-e',
+        'process.stdout.write("hello"); process.stderr.write("warn")',
+      ])
+      const approvalId = fixture.approve(target)
+      const pending = fixture.service.execute(request(fixture, target, { approvalId }))
+      expect(fixture.service.list()).toHaveLength(1)
+
+      const view = await pending
+      expect(view).toMatchObject({
+        status: 'completed',
+        exitCode: 0,
+        stdout: 'hello',
+        stderr: 'warn',
+        worktreeId: fixture.worktree.id,
+      })
+      expect(view.startedAt).toBeGreaterThan(0)
+      expect(view.finishedAt).toBeGreaterThanOrEqual(view.startedAt!)
+      expect(fixture.service.get(view.id)).toEqual(view)
+
+      const record = fixture.repositories.executions.getById(view.id)
+      expect(record).toMatchObject({
+        workflowId: fixture.workflow.id,
+        taskId: fixture.task.id,
+        agentId: fixture.agent.id,
+        worktreeId: fixture.worktree.id,
+        kind: 'command',
+        status: 'completed',
+        exitCode: 0,
+        workingDirectory: fs.realpathSync.native(fixture.worktreePath),
+      })
+      expect(record!.command).toContain('node.exe')
+      expect(record!.outputRef).toBeTruthy()
+
+      const artifact = fixture.repositories.artifacts.getById(record!.outputRef!)!
+      expect(fs.existsSync(artifact.filePath)).toBe(true)
+      expect(fs.readFileSync(artifact.filePath, 'utf8')).toContain('hello')
+
+      const events = fixture.repositories.events.listByWorkflow(fixture.workflow.id)
+      expect(events.map((event) => event.type)).toEqual(
+        expect.arrayContaining([
+          'approval:required',
+          'approval:completed',
+          'execution:queued',
+          'execution:started',
+          'command:started',
+          'execution:output',
+          'command:completed',
+          'execution:completed',
+        ])
+      )
+      for (const type of ['execution:queued', 'execution:started', 'command:started', 'execution:completed'] as const) {
+        expect(fixture.eventsOf(type)[0].payload.executionId).toBe(view.id)
+      }
+      const output = fixture.eventsOf('execution:output')
+      expect(output.some((event) => event.payload.chunk === 'hello' && event.payload.stream === 'stdout')).toBe(true)
+      expect(output.some((event) => event.payload.chunk === 'warn' && event.payload.stream === 'stderr')).toBe(true)
+    })
+  })
+
+  it('marks a non-zero exit as failed and rejects with a ForgeError', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const target = command(fixture.worktreePath, ['-e', 'process.stderr.write("boom"); process.exitCode = 3'])
+      const approvalId = fixture.approve(target)
+      const pending = fixture.service.execute(request(fixture, target, { approvalId }))
+      const error = await expectRejection(pending, 'INTERNAL')
+      expect(error.message).toContain('exit code 3')
+
+      const view = fixture.service.list()[0]
+      expect(view).toMatchObject({ status: 'failed', exitCode: 3 })
+      expect(view.stderr).toContain('boom')
+      expect(fixture.repositories.executions.getById(view.id)?.status).toBe('failed')
+      expect(fixture.eventsOf('execution:failed')[0].payload.executionId).toBe(view.id)
+    })
+  })
+
+  it('enforces timeouts and kills the process', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const target = command(fixture.worktreePath, ['-e', 'setInterval(() => {}, 1000)'])
+      const approvalId = fixture.approve(target)
+      const error = await expectRejection(
+        fixture.service.execute(request(fixture, target, { approvalId, timeoutMs: 80 })),
+        'TIMEOUT'
+      )
+      expect(error.message).toContain('timed out')
+
+      const view = fixture.service.list()[0]
+      expect(view.status).toBe('timed_out')
+      expect(fixture.repositories.executions.getById(view.id)?.status).toBe('timed_out')
+      expect(fixture.eventsOf('execution:timed_out')).toHaveLength(1)
+    })
+  })
+
+  it('cancels a running execution and rejects its promise', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const target = command(fixture.worktreePath, ['-e', 'setInterval(() => {}, 1000)'])
+      const approvalId = fixture.approve(target)
+      const pending = fixture.service.execute(request(fixture, target, { approvalId }))
+      const job = fixture.service.list()[0]
+      expect(job.status).toBe('running')
+
+      fixture.service.cancel(job.id)
+      await expectRejection(pending, 'CONFLICT')
+
+      expect(fixture.service.get(job.id)?.status).toBe('cancelled')
+      expect(fixture.eventsOf('execution:cancelled')).toHaveLength(1)
+      expect(fixture.repositories.executions.getById(job.id)?.status).toBe('cancelled')
+    })
+  })
+
+  it('rejects invalid working directories and workspace escapes before starting', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const invalid = command(path.join(fixture.base, 'missing-directory'), ['-e', '0'])
+      await expectRejection(fixture.service.execute(request(fixture, invalid)), 'PERMISSION_DENIED')
+
+      const escaped = command(fixture.base, ['-e', '0'])
+      await expectRejection(fixture.service.execute(request(fixture, escaped)), 'PERMISSION_DENIED')
+
+      const fileAsDirectory = command(path.join(fixture.worktreePath, 'not-a-dir.txt'), ['-e', '0'])
+      fs.writeFileSync(fileAsDirectory.cwd, 'x', 'utf8')
+      await expectRejection(fixture.service.execute(request(fixture, fileAsDirectory)), 'PERMISSION_DENIED')
+
+      expect(fixture.service.list()).toHaveLength(0)
+      expect(fixture.repositories.events.listByWorkflow(fixture.workflow.id)).toHaveLength(0)
+    })
+  })
+
+  it('denies execution for an agent without the execute_command tool', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const limited = fixture.repositories.agents.create({
+        workflowId: fixture.workflow.id,
+        role: 'research',
+        systemInstructions: 'Read only',
+        modelConfig: { providerId: 'opencode', modelId: 'test-model' },
+        assignedTaskId: fixture.task.id,
+        availableTools: ['read_file'],
+        filesystemPermissions: { roots: [fixture.worktreePath], writableOwnership: [] },
+        workingDirectory: fixture.worktreePath,
+      })
+      const target = command(fixture.worktreePath, ['-e', '0'])
+      const error = await expectRejection(
+        fixture.service.execute(request(fixture, target, { agentId: limited.id, worktreeId: undefined })),
+        'PERMISSION_DENIED'
+      )
+      expect(error.details).toMatchObject({ tool: 'execute_command', agentId: limited.id })
+      expect(fixture.service.list()).toHaveLength(0)
+    })
+  })
+
+  it('requires approval first and then runs the exact approved command', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const target = command(fixture.worktreePath, ['-e', 'process.stdout.write("approved")'])
+      const error = await expectRejection(fixture.service.execute(request(fixture, target)), 'APPROVAL_REQUIRED')
+      const approvalId = error.details?.approvalId as string
+      expect(fixture.repositories.approvals.getById(approvalId)).toMatchObject({
+        status: 'pending',
+        actionPayloadHash: fixture.approvalHash(target),
+      })
+
+      fixture.approvals.decide(approvalId, 'approved', 'user', null, fixture.approvalHash(target))
+      const view = await fixture.service.execute(request(fixture, target, { approvalId }))
+      expect(view).toMatchObject({ status: 'completed', stdout: 'approved', exitCode: 0 })
+      expect(fixture.repositories.executions.getById(view.id)?.approvalId).toBe(approvalId)
+      expect(fixture.repositories.approvals.getById(approvalId)?.status).toBe('consumed')
+      expect(fixture.approvals.isApproved(approvalId, fixture.approvalHash(target))).toBe(false)
+    })
+  })
+
+  it('caps streamed and final output at maxOutputBytes', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const target = command(fixture.worktreePath, ['-e', 'process.stdout.write(Buffer.alloc(9000, 120))'])
+      const approvalId = fixture.approve(target)
+      const view = await fixture.service.execute(request(fixture, target, { approvalId }))
+      const limit = 4096
+
+      expect(view.stdout.length).toBeLessThanOrEqual(limit)
+      expect(fixture.eventsOf('execution:output').reduce((total, event) => total + String(event.payload.chunk).length, 0)).toBeLessThanOrEqual(limit)
+      expect(fixture.eventsOf('execution:output').some((event) => event.payload.truncated === true)).toBe(true)
+      const record = fixture.repositories.executions.getById(view.id)!
+      expect(fs.readFileSync(fixture.repositories.artifacts.getById(record.outputRef!)!.filePath, 'utf8')).toContain(
+        '[output truncated]'
+      )
+    })
+  })
+
+  it('disposes active jobs and rejects their promises', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const target = command(fixture.worktreePath, ['-e', 'setInterval(() => {}, 1000)'])
+      const approvalId = fixture.approve(target)
+      const pending = fixture.service.execute(request(fixture, target, { approvalId }))
+      const id = fixture.service.list()[0].id
+
+      fixture.service.dispose()
+      fixture.service.dispose()
+      await expectRejection(pending, 'CONFLICT')
+      expect(fixture.service.get(id)?.status).toBe('cancelled')
+      await expectRejection(fixture.service.execute(request(fixture, target, { approvalId })), 'CONFLICT')
+    })
+  })
+})

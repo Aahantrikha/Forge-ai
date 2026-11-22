@@ -9,6 +9,8 @@ import type {
   AgentModel,
   AgentSession,
   CreateSessionOptions,
+  CreateWorktreeInput,
+  ExecutionJobView,
   FileChangeEvent,
   FileState,
   ForgeApi,
@@ -17,7 +19,11 @@ import type {
   ModelUsageSummary,
   ProviderId,
   SpawnAgentRequest,
+  StartExecutionRequest,
   SubmitPromptOptions,
+  Worktree,
+  WorktreeDiff,
+  WorktreeInspection,
 } from '../src/shared/ipc'
 
 /**
@@ -116,6 +122,23 @@ const api: ForgeApi = {
       ipcRenderer.invoke(IpcChannels.modelList, providerId),
     usage: (workflowId?: string): Promise<ModelUsageSummary> =>
       ipcRenderer.invoke(IpcChannels.modelUsage, workflowId),
+  },
+  worktree: {
+    create: (input: CreateWorktreeInput): Promise<Worktree> =>
+      ipcRenderer.invoke(IpcChannels.worktreeCreate, input),
+    list: (): Promise<Worktree[]> => ipcRenderer.invoke(IpcChannels.worktreeList),
+    inspect: (id: string): Promise<WorktreeInspection> =>
+      ipcRenderer.invoke(IpcChannels.worktreeInspect, id),
+    diff: (id: string): Promise<WorktreeDiff> => ipcRenderer.invoke(IpcChannels.worktreeDiff, id),
+    cleanup: (id: string, input?: { force?: boolean; approvalId?: string }): Promise<Worktree> =>
+      ipcRenderer.invoke(IpcChannels.worktreeCleanup, id, input),
+  },
+  execution: {
+    start: (request: StartExecutionRequest): Promise<ExecutionJobView> =>
+      ipcRenderer.invoke(IpcChannels.executionStart, request),
+    status: (id: string): Promise<ExecutionJobView | null> =>
+      ipcRenderer.invoke(IpcChannels.executionStatus, id),
+    cancel: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.executionCancel, id),
   },
   events: {
     onForgeEvent: (listener: (event: ForgeEvent) => void) => {

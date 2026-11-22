@@ -17,12 +17,15 @@ export const ApprovalActionSchema = z.enum([
   'db_migration',
   'git_merge',
   'remote_push',
+  'command_execution',
+  'worktree_cleanup',
 ])
 
 export const ApprovalStatusSchema = z.enum([
   'pending',
   'approved',
   'rejected',
+  'consumed',
   'modification_requested',
   'expired',
   'cancelled',

@@ -34,7 +34,17 @@ import type {
   WorkspaceResult,
 } from './workspace'
 import type { ModelCatalogEntry, ModelUsageSummary } from './model'
-import type { Agent, ForgeEvent, SpawnAgentRequest } from './domain'
+import type {
+  Agent,
+  CreateWorktreeInput,
+  ExecutionJobView,
+  ForgeEvent,
+  SpawnAgentRequest,
+  StartExecutionRequest,
+  Worktree,
+  WorktreeDiff,
+  WorktreeInspection,
+} from './domain'
 
 export type {
   AgentAuthStatus,
@@ -67,7 +77,21 @@ export type {
 
 export type { ModelCatalogEntry, ModelUsageSummary } from './model'
 export type { ForgeError, ForgeErrorCode } from './errors'
-export type { Agent, AgentRole, ForgeEvent, RoleProfile, SpawnAgentRequest } from './domain'
+export type {
+  Agent,
+  AgentRole,
+  Approval,
+  ApprovalStatus,
+  CreateWorktreeInput,
+  ExecutionJobView,
+  ForgeEvent,
+  RoleProfile,
+  SpawnAgentRequest,
+  StartExecutionRequest,
+  Worktree,
+  WorktreeDiff,
+  WorktreeInspection,
+} from './domain'
 
 /** Whitelisted channel names. Every value is used by an explicit handler. */
 export const IpcChannels = {
@@ -112,6 +136,18 @@ export const IpcChannels = {
   // Model gateway channels (Milestone 2)
   modelList: 'forge:model:list',
   modelUsage: 'forge:model:usage',
+
+  // Worktree channels (Milestone 4: isolated execution)
+  worktreeCreate: 'forge:worktree:create',
+  worktreeList: 'forge:worktree:list',
+  worktreeInspect: 'forge:worktree:inspect',
+  worktreeDiff: 'forge:worktree:diff',
+  worktreeCleanup: 'forge:worktree:cleanup',
+
+  // Execution channels (Milestone 4)
+  executionStart: 'forge:execution:start',
+  executionStatus: 'forge:execution:status',
+  executionCancel: 'forge:execution:cancel',
 } as const
 
 export type IpcChannel = (typeof IpcChannels)[keyof typeof IpcChannels]
@@ -180,6 +216,18 @@ export interface ForgeApi {
   model: {
     list(providerId?: ProviderId): Promise<ModelCatalogEntry[]>
     usage(workflowId?: string): Promise<ModelUsageSummary>
+  }
+  worktree: {
+    create(input: CreateWorktreeInput): Promise<Worktree>
+    list(): Promise<Worktree[]>
+    inspect(id: string): Promise<WorktreeInspection>
+    diff(id: string): Promise<WorktreeDiff>
+    cleanup(id: string, input?: { force?: boolean; approvalId?: string }): Promise<Worktree>
+  }
+  execution: {
+    start(request: StartExecutionRequest): Promise<ExecutionJobView>
+    status(id: string): Promise<ExecutionJobView | null>
+    cancel(id: string): Promise<void>
   }
   events: {
     /** Subscribe to durable, enriched Forge domain events from the main process. */

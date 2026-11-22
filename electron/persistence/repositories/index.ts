@@ -11,6 +11,7 @@ import { EventRepository } from './event-repository'
 import { ModelSessionRepository } from './model-session-repository'
 import { ExecutionRecordRepository } from './execution-record-repository'
 import { CheckpointRepository } from './checkpoint-repository'
+import { WorktreeRepository } from './worktree-repository'
 
 export interface Repositories {
   projects: ProjectRepository
@@ -25,6 +26,7 @@ export interface Repositories {
   modelSessions: ModelSessionRepository
   executions: ExecutionRecordRepository
   checkpoints: CheckpointRepository
+  worktrees: WorktreeRepository
 }
 
 export function createRepositories(store: ForgeDatabase): Repositories {
@@ -41,6 +43,7 @@ export function createRepositories(store: ForgeDatabase): Repositories {
     modelSessions: new ModelSessionRepository(store),
     executions: new ExecutionRecordRepository(store),
     checkpoints: new CheckpointRepository(store),
+    worktrees: new WorktreeRepository(store),
   }
 }
 
@@ -56,3 +59,4 @@ export * from './event-repository'
 export * from './model-session-repository'
 export * from './execution-record-repository'
 export * from './checkpoint-repository'
+export * from './worktree-repository'
