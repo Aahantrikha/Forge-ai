@@ -18,7 +18,7 @@ import type {
   ModelCatalogEntry,
   ModelUsageSummary,
   ProviderId,
-  SpawnAgentRequest,
+  RendererSpawnAgentRequest,
   StartExecutionRequest,
   SubmitPromptOptions,
   Worktree,
@@ -99,7 +99,7 @@ const api: ForgeApi = {
       ipcRenderer.invoke(IpcChannels.agentSubmitPrompt, agentId, options),
     cancel: (agentId: AgentId, sessionId: string, workspacePath?: string): Promise<void> =>
       ipcRenderer.invoke(IpcChannels.agentCancel, agentId, sessionId, workspacePath),
-    spawn: (request: SpawnAgentRequest): Promise<Agent> =>
+    spawn: (request: RendererSpawnAgentRequest): Promise<Agent> =>
       ipcRenderer.invoke(IpcChannels.agentSpawn, request),
     list: (workflowId: string): Promise<Agent[]> =>
       ipcRenderer.invoke(IpcChannels.agentList, workflowId),

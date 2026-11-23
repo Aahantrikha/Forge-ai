@@ -1,9 +1,19 @@
 import { z } from 'zod'
-import { AgentIdSchema, TaskIdSchema, WorkflowIdSchema, TimestampSchema } from './ids'
+import { ForgeErrorImpl } from '../errors'
+import { AgentIdSchema, IdSchema, TaskIdSchema, WorkflowIdSchema, TimestampSchema } from './ids'
+import { TaskStatusSchema } from './task'
+import { WorkflowStatusSchema } from './workflow'
 
 export const EventTypeSchema = z.enum([
   'workflow:created',
   'workflow:updated',
+  'workflow:plan_created',
+  'workflow:plan_validated',
+  'workflow:plan_approved',
+  'workflow:started',
+  'workflow:paused',
+  'workflow:resumed',
+  'workflow:cancelled',
   'workflow:completed',
   'workflow:failed',
   'agent:created',
@@ -12,9 +22,16 @@ export const EventTypeSchema = z.enum([
   'agent:completed',
   'agent:failed',
   'task:created',
-  'task:assigned',
-  'task:completed',
+  'task:updated',
+  'task:ready',
   'task:blocked',
+  'task:assigned',
+  'task:started',
+  'task:awaiting_approval',
+  'task:completed',
+  'task:failed',
+  'task:cancelled',
+  'checkpoint:created',
   'message:received',
   'artifact:created',
   'approval:required',
@@ -64,4 +81,53 @@ export interface EventDraft {
   correlationId?: string
   causationId?: string
   occurredAt?: number
+}
+
+const OrchestrationEventPayloadSchemas = {
+  'workflow:created': z.object({ objective: z.string().min(1) }).passthrough(),
+  'workflow:updated': z.object({ status: WorkflowStatusSchema }).passthrough(),
+  'workflow:plan_created': z.object({ artifactId: IdSchema, version: z.number().int().positive() }).passthrough(),
+  'workflow:plan_validated': z.object({ artifactId: IdSchema, valid: z.boolean() }).passthrough(),
+  'workflow:plan_approved': z.object({ artifactId: IdSchema, decidedBy: z.string().min(1) }).passthrough(),
+  'workflow:started': z.object({}).passthrough(),
+  'workflow:paused': z.object({ reason: z.string().min(1), pausedAt: TimestampSchema }).passthrough(),
+  'workflow:resumed': z.object({}).passthrough(),
+  'workflow:cancelled': z.object({ reason: z.string().min(1) }).passthrough(),
+  'workflow:completed': z.object({}).passthrough(),
+  'workflow:failed': z.object({ reason: z.string().min(1) }).passthrough(),
+  'task:created': z.object({ taskId: TaskIdSchema, objective: z.string().min(1).optional() }).passthrough(),
+  'task:updated': z.object({ taskId: TaskIdSchema, status: TaskStatusSchema }).passthrough(),
+  'task:ready': z.object({ taskId: TaskIdSchema }).passthrough(),
+  'task:blocked': z.object({ taskId: TaskIdSchema, reason: z.string().min(1) }).passthrough(),
+  'task:assigned': z.object({ taskId: TaskIdSchema, agentId: AgentIdSchema }).passthrough(),
+  'task:started': z.object({ taskId: TaskIdSchema }).passthrough(),
+  'task:awaiting_approval': z.object({ taskId: TaskIdSchema, approvalId: IdSchema }).passthrough(),
+  'task:completed': z.object({ taskId: TaskIdSchema }).passthrough(),
+  'task:failed': z.object({ taskId: TaskIdSchema, reason: z.string().min(1) }).passthrough(),
+  'task:cancelled': z.object({ taskId: TaskIdSchema }).passthrough(),
+  'checkpoint:created': z.object({ checkpointId: IdSchema, reason: z.string().min(1) }).passthrough(),
+} as const
+
+export type OrchestrationEventType = keyof typeof OrchestrationEventPayloadSchemas
+export type EventPayloadFor<T extends EventType> = T extends OrchestrationEventType
+  ? z.infer<(typeof OrchestrationEventPayloadSchemas)[T]>
+  : Record<string, unknown>
+
+export interface TypedEventDraft<T extends EventType> extends Omit<EventDraft, 'type' | 'payload'> {
+  type: T
+  payload: EventPayloadFor<T>
+}
+
+/** Validates orchestration payloads at the single shared event boundary. */
+export function validateEventPayload(type: EventType, payload: Record<string, unknown>): Record<string, unknown> {
+  const schema = OrchestrationEventPayloadSchemas[type as OrchestrationEventType]
+  if (!schema) return ForgeEventSchema.shape.payload.parse(payload)
+  const result = schema.safeParse(payload)
+  if (!result.success) {
+    throw new ForgeErrorImpl('INVALID_ARGUMENT', `Invalid payload for event "${type}".`, {
+      type,
+      issues: result.error.issues,
+    })
+  }
+  return result.data as Record<string, unknown>
 }

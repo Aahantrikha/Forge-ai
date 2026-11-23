@@ -21,6 +21,9 @@ interface TaskRow {
   acceptance_criteria: string
   file_ownership: string
   assigned_agent_id: string | null
+  worktree_id: string | null
+  checkpoint_id: string | null
+  failure_reason: string | null
   priority: number
   max_attempts: number
   attempt_count: number
@@ -46,6 +49,9 @@ function map(row: TaskRow): Task {
     acceptanceCriteria: parseJson<string[]>(row.acceptance_criteria, []),
     fileOwnership: parseJson<string[]>(row.file_ownership, []),
     assignedAgentId: row.assigned_agent_id,
+    worktreeId: row.worktree_id,
+    checkpointId: row.checkpoint_id,
+    failureReason: row.failure_reason,
     priority: row.priority,
     maxAttempts: row.max_attempts,
     attemptCount: row.attempt_count,
@@ -63,6 +69,9 @@ export type TaskPatch = Partial<
     Task,
     | 'status'
     | 'assignedAgentId'
+    | 'worktreeId'
+    | 'checkpointId'
+    | 'failureReason'
     | 'resultSummary'
     | 'attemptCount'
     | 'startedAt'
@@ -86,6 +95,10 @@ export class TaskRepository {
     ).map(map)
   }
 
+  list(): Task[] {
+    return (this.store.db.prepare('SELECT * FROM tasks ORDER BY created_at ASC').all() as TaskRow[]).map(map)
+  }
+
   create(input: CreateTaskInput): Task {
     const timestamp = now()
     const id = input.id ?? newId()
@@ -100,9 +113,10 @@ export class TaskRepository {
         INSERT INTO tasks (
           id, workflow_id, parent_task_id, objective, description, task_type, status,
           dependencies, expected_output, acceptance_criteria, file_ownership,
-          assigned_agent_id, priority, max_attempts, attempt_count, execution_limits,
+          assigned_agent_id, worktree_id, checkpoint_id, failure_reason,
+          priority, max_attempts, attempt_count, execution_limits,
           result_summary, created_at, updated_at, started_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, NULL, ?, ?, 0, ?, NULL, ?, ?, NULL, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, NULL, NULL)
       `)
       .run(
         id,
@@ -115,6 +129,9 @@ export class TaskRepository {
         input.expectedOutput ?? '',
         toJson(input.acceptanceCriteria ?? []),
         toJson(input.fileOwnership ?? []),
+        input.worktreeId ?? null,
+        input.checkpointId ?? null,
+        input.failureReason ?? null,
         input.priority ?? 0,
         input.maxAttempts ?? 3,
         toJson(limits),
@@ -128,6 +145,9 @@ export class TaskRepository {
     const columns: Record<keyof TaskPatch, string> = {
       status: 'status',
       assignedAgentId: 'assigned_agent_id',
+      worktreeId: 'worktree_id',
+      checkpointId: 'checkpoint_id',
+      failureReason: 'failure_reason',
       resultSummary: 'result_summary',
       attemptCount: 'attempt_count',
       startedAt: 'started_at',

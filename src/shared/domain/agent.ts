@@ -71,8 +71,8 @@ export const SpawnAgentRequestSchema = z.object({
   workflowId: WorkflowIdSchema,
   role: AgentRoleSchema,
   objective: z.string().min(1),
-  taskId: z.string().min(1).optional(),
-  parentAgentId: z.string().min(1).optional(),
+  taskId: TaskIdSchema.optional(),
+  parentAgentId: IdSchema.optional(),
   workingDirectory: z.string().min(1),
   modelConfig: ModelConfigSchema.optional(),
   executionLimits: ExecutionLimitsSchema.partial().optional(),
@@ -80,6 +80,20 @@ export const SpawnAgentRequestSchema = z.object({
 })
 
 export type SpawnAgentRequest = z.infer<typeof SpawnAgentRequestSchema>
+
+/**
+ * Renderer-facing spawn intent. Sensitive execution fields (workingDirectory,
+ * dynamicProfile, executionLimits, modelConfig, taskId claims) are absent:
+ * unknown keys are stripped, and main rebuilds a trusted SpawnAgentRequest
+ * from verified workflow/project/task state.
+ */
+export const RendererSpawnAgentRequestSchema = SpawnAgentRequestSchema.pick({
+  workflowId: true,
+  role: true,
+  objective: true,
+})
+
+export type RendererSpawnAgentRequest = z.infer<typeof RendererSpawnAgentRequestSchema>
 
 export const AgentSchema = z.object({
   id: AgentIdSchema,

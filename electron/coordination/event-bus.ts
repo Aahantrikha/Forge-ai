@@ -1,4 +1,4 @@
-import type { EventType, EventDraft, ForgeEvent } from '../../src/shared/domain'
+import type { EventType, EventDraft, ForgeEvent, TypedEventDraft } from '../../src/shared/domain'
 import type { EventRepository } from '../persistence/repositories'
 
 export type EventListener = (event: ForgeEvent) => void
@@ -12,6 +12,11 @@ export class TypedEventBus {
     const event = this.events.append(draft)
     this.dispatch(event)
     return event
+  }
+
+  /** Compile-time payload narrowing; runtime validation happens in EventRepository.append. */
+  emitTyped<T extends EventType>(draft: TypedEventDraft<T>): ForgeEvent {
+    return this.emit(draft)
   }
 
   on(type: EventType | '*', listener: EventListener): () => void {

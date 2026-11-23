@@ -15,6 +15,7 @@ import { WorktreeManager } from './execution/worktree-manager'
 import { IpcArgs, validateArgs } from './ipc/validation'
 import { ModelGateway } from './models/model-gateway'
 import { ProviderRegistry } from './models/provider-registry'
+import { TrustedSpawnRequestBuilder } from './orchestration/trusted-spawn-request-builder'
 import { ApprovalService } from './security/approval-service'
 import { promptForApproval } from './security/approval-prompt'
 import { CommandPolicy } from './security/command-policy'
@@ -92,6 +93,7 @@ const agentService = new AgentService(() => win, modelGateway)
 modelGateway.setEventSink((event) => agentService.broadcastEvent(event))
 const agentRegistry = new AgentRegistry()
 const agentFactory = new AgentFactory(forge.repositories, modelGateway, forge.events, forge.logger)
+const trustedSpawnRequestBuilder = new TrustedSpawnRequestBuilder(forge.repositories)
 
 // M4 composition root: security services are shared by the runtime and IPC
 // handlers so authorization is enforced in exactly one place (the main process).
@@ -222,8 +224,10 @@ function registerIpcHandlers() {
 
   // Dynamic agent runtime channels — every argument is validated at the trust boundary.
   ipcMain.handle(IpcChannels.agentSpawn, (_event, ...args: unknown[]) => {
-    const [request] = validateArgs(IpcArgs.agentSpawn, args, IpcChannels.agentSpawn)
-    return agentRuntime.spawn(request)
+    const [intent] = validateArgs(IpcArgs.agentSpawn, args, IpcChannels.agentSpawn)
+    // Renderer supplies intent only; cwd, profile, model, and limits are rebuilt
+    // here from trusted persisted workflow/project state and built-in profiles.
+    return agentRuntime.spawn(trustedSpawnRequestBuilder.build(intent))
   })
   ipcMain.handle(IpcChannels.agentList, (_event, ...args: unknown[]) => {
     const [workflowId] = validateArgs(IpcArgs.agentList, args, IpcChannels.agentList)

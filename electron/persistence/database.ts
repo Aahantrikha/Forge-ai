@@ -32,15 +32,24 @@ export class ForgeDatabase {
         (row) => row.version
       )
     )
-    for (const migration of MIGRATIONS) {
-      if (applied.has(migration.version)) continue
-      const run = this.db.transaction(() => {
-        this.db.exec(migration.sql)
-        this.db
-          .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
-          .run(migration.version, migration.name, Date.now())
-      })
-      run()
+    // Table-rebuild migrations must drop and recreate parent tables that still
+    // have children. SQLite cannot toggle foreign_keys inside a transaction, so
+    // it is disabled only for the duration of each atomic migration and always
+    // restored before normal repository use.
+    this.db.pragma('foreign_keys = OFF')
+    try {
+      for (const migration of MIGRATIONS) {
+        if (applied.has(migration.version)) continue
+        const run = this.db.transaction(() => {
+          this.db.exec(migration.sql)
+          this.db
+            .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+            .run(migration.version, migration.name, Date.now())
+        })
+        run()
+      }
+    } finally {
+      this.db.pragma('foreign_keys = ON')
     }
   }
 

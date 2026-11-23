@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AgentIdSchema, TaskIdSchema, TimestampSchema, WorkflowIdSchema } from './ids'
+import { AgentIdSchema, IdSchema, TaskIdSchema, TimestampSchema, WorkflowIdSchema } from './ids'
 
 export const TaskTypeSchema = z.enum([
   'planning',
@@ -13,7 +13,9 @@ export const TaskTypeSchema = z.enum([
 export const TaskStatusSchema = z.enum([
   'pending',
   'ready',
+  'assigned',
   'running',
+  'awaiting_approval',
   'blocked',
   'review',
   'completed',
@@ -46,6 +48,9 @@ export const TaskSchema = z.object({
   acceptanceCriteria: z.array(z.string()),
   fileOwnership: z.array(z.string()),
   assignedAgentId: AgentIdSchema.nullable(),
+  worktreeId: IdSchema.nullable().optional(),
+  checkpointId: IdSchema.nullable().optional(),
+  failureReason: z.string().nullable().optional(),
   priority: z.number().int(),
   maxAttempts: z.number().int().positive(),
   attemptCount: z.number().int().nonnegative(),
@@ -70,6 +75,9 @@ export interface CreateTaskInput {
   expectedOutput?: string
   acceptanceCriteria?: string[]
   fileOwnership?: string[]
+  worktreeId?: string | null
+  checkpointId?: string | null
+  failureReason?: string | null
   priority?: number
   maxAttempts?: number
   executionLimits?: Partial<ExecutionLimits>

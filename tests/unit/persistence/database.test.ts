@@ -17,9 +17,10 @@ describe('SQLite foundation', () => {
         version: number
         name: string
       }>
-      expect(migrations).toHaveLength(2)
+      expect(migrations).toHaveLength(3)
       expect(migrations[0]).toMatchObject({ version: 1, name: 'initial' })
       expect(migrations[1]).toMatchObject({ version: 2, name: 'execution-and-worktrees' })
+      expect(migrations[2]).toMatchObject({ version: 3, name: 'orchestration-foundation' })
     })
   })
 
@@ -56,7 +57,7 @@ describe('SQLite foundation', () => {
     const second = createForgeContext(dir)
     try {
       expect(second.repositories.projects.list()).toHaveLength(1)
-      expect(second.database.db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()).toMatchObject({ count: 2 })
+      expect(second.database.db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()).toMatchObject({ count: 3 })
     } finally {
       disposeForgeContext(second)
       fs.rmSync(dir, { recursive: true, force: true })

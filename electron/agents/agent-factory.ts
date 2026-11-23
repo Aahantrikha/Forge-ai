@@ -27,6 +27,40 @@ export class AgentFactory {
 
   async spawn(input: SpawnAgentRequest): Promise<SpawnAgentResult> {
     const request = SpawnAgentRequestSchema.parse(input)
+    if (request.taskId) {
+      const task = this.repositories.tasks.getById(request.taskId)
+      if (!task) {
+        throw new ForgeErrorImpl('NOT_FOUND', `Task "${request.taskId}" does not exist.`, { taskId: request.taskId })
+      }
+      if (task.workflowId !== request.workflowId) {
+        throw new ForgeErrorImpl('PERMISSION_DENIED', 'Task does not belong to the requested workflow.', {
+          taskId: request.taskId,
+          workflowId: request.workflowId,
+        })
+      }
+      if (task.status !== 'pending' && task.status !== 'ready') {
+        throw new ForgeErrorImpl('CONFLICT', `Task cannot be bound from status "${task.status}".`, {
+          taskId: task.id,
+          status: task.status,
+        })
+      }
+      const assignedAgentId =
+        task.assignedAgentId ??
+        this.repositories.agents.listAll().find((agent) => agent.assignedTaskId === task.id)?.id
+      if (assignedAgentId) {
+        throw new ForgeErrorImpl('CONFLICT', 'Task is already assigned to an agent.', {
+          taskId: task.id,
+          agentId: assignedAgentId,
+        })
+      }
+      if (task.attemptCount >= task.maxAttempts) {
+        throw new ForgeErrorImpl('CONFLICT', 'Task has exhausted its attempt budget.', {
+          taskId: task.id,
+          attemptCount: task.attemptCount,
+          maxAttempts: task.maxAttempts,
+        })
+      }
+    }
     const profile = resolveRoleProfile(request.role, request.dynamicProfile)
     const modelConfig = request.modelConfig
       ? ModelConfigSchema.parse(request.modelConfig)
@@ -49,6 +83,7 @@ export class AgentFactory {
         writableOwnership: profile.filesystemPermissions.writableOwnership,
       },
       workingDirectory: request.workingDirectory,
+      assignedTaskId: request.taskId ?? null,
       executionLimits,
     })
 

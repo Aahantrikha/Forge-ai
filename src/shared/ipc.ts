@@ -39,7 +39,7 @@ import type {
   CreateWorktreeInput,
   ExecutionJobView,
   ForgeEvent,
-  SpawnAgentRequest,
+  RendererSpawnAgentRequest,
   StartExecutionRequest,
   Worktree,
   WorktreeDiff,
@@ -85,6 +85,7 @@ export type {
   CreateWorktreeInput,
   ExecutionJobView,
   ForgeEvent,
+  RendererSpawnAgentRequest,
   RoleProfile,
   SpawnAgentRequest,
   StartExecutionRequest,
@@ -207,7 +208,7 @@ export interface ForgeApi {
     /** Subscribe to provider-level events (text deltas, tool activity, file changes, usage, done, error). */
     onEvent(listener: (event: AgentEvent) => void): () => void
     /** Spawn a dynamic agent with an independent model session. */
-    spawn(request: SpawnAgentRequest): Promise<Agent>
+    spawn(request: RendererSpawnAgentRequest): Promise<Agent>
     list(workflowId: string): Promise<Agent[]>
     inspect(agentId: AgentId): Promise<Agent | null>
     execute(agentId: AgentId, prompt: string): Promise<Agent>

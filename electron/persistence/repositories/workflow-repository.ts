@@ -17,6 +17,9 @@ interface WorkflowRow {
   base_commit: string | null
   base_branch: string | null
   failure_reason: string | null
+  cancel_requested_at: number | null
+  paused_at: number | null
+  pause_reason: string | null
   metadata: string | null
   created_at: number
   updated_at: number
@@ -34,6 +37,9 @@ function map(row: WorkflowRow): Workflow {
     baseCommit: row.base_commit,
     baseBranch: row.base_branch,
     failureReason: row.failure_reason,
+    cancelRequestedAt: row.cancel_requested_at,
+    pausedAt: row.paused_at,
+    pauseReason: row.pause_reason,
     metadata: parseJson<Record<string, unknown> | null>(row.metadata, null),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -45,7 +51,17 @@ function map(row: WorkflowRow): Workflow {
 export type WorkflowPatch = Partial<
   Pick<
     Workflow,
-    'status' | 'planArtifactId' | 'baseCommit' | 'baseBranch' | 'failureReason' | 'metadata' | 'startedAt' | 'completedAt'
+    | 'status'
+    | 'planArtifactId'
+    | 'baseCommit'
+    | 'baseBranch'
+    | 'failureReason'
+    | 'cancelRequestedAt'
+    | 'pausedAt'
+    | 'pauseReason'
+    | 'metadata'
+    | 'startedAt'
+    | 'completedAt'
   >
 >
 
@@ -75,8 +91,9 @@ export class WorkflowRepository {
       .prepare(`
         INSERT INTO workflows (
           id, project_id, objective, status, plan_artifact_id, base_commit, base_branch,
-          failure_reason, metadata, created_at, updated_at, started_at, completed_at
-        ) VALUES (?, ?, ?, 'planning', NULL, ?, ?, NULL, ?, ?, ?, NULL, NULL)
+          failure_reason, cancel_requested_at, paused_at, pause_reason,
+          metadata, created_at, updated_at, started_at, completed_at
+        ) VALUES (?, ?, ?, 'planning', NULL, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, NULL, NULL)
       `)
       .run(
         id,
@@ -98,6 +115,9 @@ export class WorkflowRepository {
       baseCommit: 'base_commit',
       baseBranch: 'base_branch',
       failureReason: 'failure_reason',
+      cancelRequestedAt: 'cancel_requested_at',
+      pausedAt: 'paused_at',
+      pauseReason: 'pause_reason',
       metadata: 'metadata',
       startedAt: 'started_at',
       completedAt: 'completed_at',

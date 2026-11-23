@@ -2,6 +2,7 @@ import {
   EventTypeSchema,
   ForgeEventSchema,
   newId,
+  validateEventPayload,
   type EventDraft,
   type EventType,
   type ForgeEvent,
@@ -55,6 +56,7 @@ export class EventRepository {
 
   append(draft: EventDraft): ForgeEvent {
     const type = EventTypeSchema.parse(draft.type)
+    const payload = validateEventPayload(type, draft.payload ?? {})
     const eventId = draft.eventId ?? newId()
     const workflowId = draft.workflowId ?? null
     const timestamp = Date.now()
@@ -72,7 +74,7 @@ export class EventRepository {
         draft.agentId ?? null,
         draft.taskId ?? null,
         type,
-        toJson(draft.payload ?? {}),
+        toJson(payload),
         draft.correlationId ?? null,
         draft.causationId ?? null,
         sequence,

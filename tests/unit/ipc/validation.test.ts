@@ -107,3 +107,31 @@ describe('IPC argument validation — execution channels', () => {
     expectInvalid(IpcArgs.executionCancel, ['exec-1', true])
   })
 })
+
+describe('IPC argument validation — agent spawn intent', () => {
+  it('strips renderer-controlled execution fields instead of trusting them', () => {
+    const parsed = validateArgs(
+      IpcArgs.agentSpawn,
+      [
+        {
+          workflowId: 'wf-1',
+          role: 'research',
+          objective: 'Inspect the repository',
+          workingDirectory: 'C:\\Windows',
+          modelConfig: { providerId: 'evil', modelId: 'evil/model' },
+          taskId: 'task-1',
+          parentAgentId: 'parent-1',
+          executionLimits: { timeoutMs: 9_999_999 },
+          dynamicProfile: { allowedTools: ['execute_command'] },
+        },
+      ],
+      IpcChannels.agentSpawn
+    )[0]
+
+    expect(parsed).toEqual({
+      workflowId: 'wf-1',
+      role: 'research',
+      objective: 'Inspect the repository',
+    })
+  })
+})
