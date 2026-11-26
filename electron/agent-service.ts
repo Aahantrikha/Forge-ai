@@ -62,6 +62,8 @@ export class AgentService {
       workspacePath: options.workspacePath,
       modelId: options.modelId,
       title: options.title,
+      // Chat is always the read-only chat profile; the renderer cannot choose another.
+      executionProfile: 'chat',
     })
     const chatSession = this.history.createSession({
       modelSessionId: session.id,
@@ -81,7 +83,8 @@ export class AgentService {
       sessionId: options.sessionId,
       prompt: options.prompt,
       modelId: options.modelId,
-      workspacePath: options.workspacePath,
+      // The workspace root is the one persisted when main created the session.
+      // A renderer-supplied path on a later prompt must not be able to change it.
     })
   }
 

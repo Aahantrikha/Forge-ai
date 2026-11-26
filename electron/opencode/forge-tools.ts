@@ -1,0 +1,424 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type { Agent, ExecutionJobView, StructuredCommand, ToolName } from '../../src/shared/domain'
+import { ForgeErrorImpl } from '../../src/shared/errors'
+import type { Repositories } from '../persistence/repositories'
+import { PathGuard, PathGuardError } from '../security/path-guard'
+import { ToolRegistry } from '../security/tool-permissions'
+import { EXECUTION_PROFILES, type ForgeToolName } from './execution-profiles'
+import type { SessionBinding } from './permission-mediator'
+
+const MAX_PATH_LENGTH = 1_024
+const MAX_READ_BYTES = 256 * 1024
+const MAX_WRITE_BYTES = 2 * 1024 * 1024
+const MAX_LIST_ENTRIES = 500
+const MAX_SEARCH_FILES = 5_000
+const MAX_SEARCH_FILE_BYTES = 1024 * 1024
+const MAX_SEARCH_RESULTS = 100
+const MAX_COMMAND_OUTPUT = 16 * 1024
+const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules'])
+
+const TOOL_NAME_MAP: Record<ForgeToolName, ToolName> = {
+  read_file: 'read_file',
+  list_directory: 'list_directory',
+  search_codebase: 'search_codebase',
+  write_file: 'write_file',
+  edit_file: 'edit_file',
+  run_command: 'execute_command',
+}
+
+export type CommandRunner = (
+  agentId: string,
+  command: StructuredCommand,
+  options: { tool: 'execute_command'; approvalId?: string }
+) => Promise<ExecutionJobView>
+
+export interface ForgeToolExecutorOptions {
+  repositories: Pick<Repositories, 'agents'>
+  toolRegistry?: ToolRegistry
+  /** Late-bound so the composition root can wire AgentRuntime after construction. */
+  getCommandRunner: () => CommandRunner | null
+}
+
+interface Scope {
+  root: string
+  agent: Agent | null
+}
+
+function denied(message: string): ForgeErrorImpl {
+  return new ForgeErrorImpl('PERMISSION_DENIED', message)
+}
+
+function invalid(message: string): ForgeErrorImpl {
+  return new ForgeErrorImpl('INVALID_ARGUMENT', message)
+}
+
+function samePath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+function stringArg(args: Record<string, unknown>, key: string, options: { optional?: boolean; max?: number } = {}): string {
+  const value = args[key]
+  if (value === undefined || value === null) {
+    if (options.optional) return ''
+    throw invalid(`"${key}" is required.`)
+  }
+  if (typeof value !== 'string') throw invalid(`"${key}" must be a string.`)
+  if (options.max !== undefined && Buffer.byteLength(value, 'utf8') > options.max) {
+    throw invalid(`"${key}" is too large.`)
+  }
+  return value
+}
+
+/**
+ * Validates a model-supplied path BEFORE it touches the filesystem. Only
+ * root-relative paths are accepted; the real-path containment check happens
+ * afterwards in PathGuard.
+ */
+export function normalizeRelativePath(input: string): string {
+  if (input.length === 0 || input.length > MAX_PATH_LENGTH) throw invalid('Path is empty or too long.')
+  if (input.includes('\0')) throw invalid('Path contains a null byte.')
+  if (path.win32.isAbsolute(input) || path.posix.isAbsolute(input) || /^[A-Za-z]:/.test(input)) {
+    throw denied('Only paths relative to the assigned workspace are accepted.')
+  }
+  const segments = input.split(/[\\/]+/).filter((segment) => segment.length > 0 && segment !== '.')
+  for (const segment of segments) {
+    if (segment === '..') continue
+    // ":" would address an NTFS alternate data stream; trailing dots/spaces are
+    // silently stripped by Windows, so the checked name would not be the real one.
+    if (segment.includes(':')) throw denied('Path segment contains ":".')
+    if (/[. ]$/.test(segment)) throw denied('Path segment ends with a dot or space.')
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(segment)) throw denied('Path uses a reserved device name.')
+    if (/[<>"|?*]/.test(segment) || Array.from(segment).some((char) => char.charCodeAt(0) < 32)) {
+      throw invalid('Path contains unsupported characters.')
+    }
+  }
+  return segments.length === 0 ? '.' : segments.join(path.sep)
+}
+
+/** Files Forge tools never read or write, regardless of role or ownership. */
+export function isProtectedPath(relativePath: string): boolean {
+  const segments = relativePath.split(/[\\/]+/).filter(Boolean)
+  if (segments.some((segment) => segment.toLowerCase() === '.git')) return true
+  const base = (segments.at(-1) ?? '').toLowerCase()
+  if (/^\.env($|\.)/.test(base) && !base.endsWith('.example')) return true
+  if (/\.(pem|key|pfx|p12|keystore)$/.test(base)) return true
+  if (/^id_(rsa|dsa|ecdsa|ed25519)$/.test(base)) return true
+  return false
+}
+
+/**
+ * Executes Forge-owned tools in the main process. Every file operation
+ * validates the REAL target path (junctions and symlinks resolved) against
+ * the session's root, and worker writes additionally pass the shared
+ * ToolRegistry role and writableOwnership checks. OpenCode's native file and
+ * terminal tools are never involved.
+ */
+export class ForgeToolExecutor {
+  private readonly toolRegistry: ToolRegistry
+
+  constructor(private readonly options: ForgeToolExecutorOptions) {
+    this.toolRegistry = options.toolRegistry ?? new ToolRegistry()
+  }
+
+  async execute(tool: ForgeToolName, rawArgs: unknown, binding: SessionBinding): Promise<string> {
+    if (!EXECUTION_PROFILES[binding.profile].forgeTools.includes(tool)) {
+      throw denied(`Tool "${tool}" is not available in this session.`)
+    }
+    if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw invalid('Tool arguments must be an object.')
+    const args = rawArgs as Record<string, unknown>
+    const scope = this.resolveScope(binding)
+
+    switch (tool) {
+      case 'read_file':
+        return this.readFile(scope, args)
+      case 'list_directory':
+        return this.listDirectory(scope, args)
+      case 'search_codebase':
+        return this.searchCodebase(scope, args)
+      case 'write_file':
+        return this.writeFile(scope, args)
+      case 'edit_file':
+        return this.editFile(scope, args)
+      case 'run_command':
+        return this.runCommand(scope, args)
+    }
+  }
+
+  private resolveScope(binding: SessionBinding): Scope {
+    if (binding.profile === 'worker') {
+      const agent = binding.agentId ? this.options.repositories.agents.getById(binding.agentId) : null
+      if (!agent) throw denied('Session is not bound to a registered agent.')
+      if (agent.status === 'failed' || agent.status === 'terminated' || agent.status === 'completed') {
+        throw denied(`Agent is ${agent.status} and may not use tools.`)
+      }
+      // Read fresh on every call: worktree assignment changes the root.
+      return { root: agent.filesystemPermissions.roots[0] ?? agent.workingDirectory, agent }
+    }
+    if (binding.profile === 'chat') {
+      if (!binding.toolRoot) throw denied('Session has no workspace root.')
+      return { root: binding.toolRoot, agent: null }
+    }
+    throw denied('This session may not use tools.')
+  }
+
+  /**
+   * Resolves a model-supplied relative path to a real path inside the scope
+   * root. For agents this goes through ToolRegistry (role + ownership); chat
+   * sessions are read-only and only need containment.
+   */
+  private authorize(scope: Scope, tool: ForgeToolName, input: string): { resolved: string; relative: string } {
+    const relativeInput = normalizeRelativePath(input)
+    let guard: PathGuard
+    try {
+      guard = new PathGuard(scope.root)
+    } catch {
+      throw denied('Workspace root is not available.')
+    }
+    const candidate = path.join(guard.getRoot(), relativeInput)
+    let resolved: string
+    if (scope.agent) {
+      // Present the registry with the canonical root so its own guard agrees with ours.
+      const agent: Agent = {
+        ...scope.agent,
+        filesystemPermissions: { ...scope.agent.filesystemPermissions, roots: [guard.getRoot()] },
+      }
+      resolved = this.toolRegistry.authorize(agent, TOOL_NAME_MAP[tool], candidate) ?? ''
+      if (!resolved) throw denied('Path could not be authorized.')
+    } else {
+      try {
+        resolved = guard.resolve(candidate)
+      } catch (error) {
+        if (error instanceof PathGuardError) throw denied('Path is outside the workspace.')
+        throw error
+      }
+    }
+    const relative = path.relative(guard.getRoot(), resolved)
+    if (isProtectedPath(relative)) throw denied('This path is protected and cannot be accessed by tools.')
+    return { resolved, relative: relative.replace(/\\/g, '/') || '.' }
+  }
+
+  private readFile(scope: Scope, args: Record<string, unknown>): string {
+    const { resolved, relative } = this.authorize(scope, 'read_file', stringArg(args, 'path'))
+    const stats = this.statExisting(resolved)
+    if (!stats.isFile()) throw invalid('Path is not a file.')
+    const fd = fs.openSync(resolved, 'r')
+    try {
+      const buffer = Buffer.alloc(Math.min(stats.size, MAX_READ_BYTES))
+      const read = fs.readSync(fd, buffer, 0, buffer.length, 0)
+      const content = buffer.subarray(0, read)
+      if (content.subarray(0, 8_192).includes(0)) throw invalid('File appears to be binary.')
+      const truncated = stats.size > read
+      return `${relative}${truncated ? ` (first ${read} of ${stats.size} bytes)` : ''}\n${content.toString('utf8')}`
+    } finally {
+      fs.closeSync(fd)
+    }
+  }
+
+  private listDirectory(scope: Scope, args: Record<string, unknown>): string {
+    const { resolved, relative } = this.authorize(scope, 'list_directory', stringArg(args, 'path', { optional: true }) || '.')
+    if (!this.statExisting(resolved).isDirectory()) throw invalid('Path is not a directory.')
+    const entries = fs
+      .readdirSync(resolved, { withFileTypes: true })
+      .filter((entry) => entry.name.toLowerCase() !== '.git')
+      .sort((a, b) => a.name.localeCompare(b.name))
+    const lines = entries.slice(0, MAX_LIST_ENTRIES).map((entry) => {
+      if (entry.isSymbolicLink()) return `${entry.name} (link, not followed)`
+      return entry.isDirectory() ? `${entry.name}/` : entry.name
+    })
+    if (entries.length > MAX_LIST_ENTRIES) lines.push(`... ${entries.length - MAX_LIST_ENTRIES} more entries not shown`)
+    return `${relative}\n${lines.join('\n')}`
+  }
+
+  private searchCodebase(scope: Scope, args: Record<string, unknown>): string {
+    const query = stringArg(args, 'query', { max: 512 })
+    if (query.length === 0) throw invalid('"query" must not be empty.')
+    const { resolved } = this.authorize(scope, 'search_codebase', stringArg(args, 'path', { optional: true }) || '.')
+    if (!this.statExisting(resolved).isDirectory()) throw invalid('Path is not a directory.')
+    const guard = new PathGuard(scope.root)
+    const results: string[] = []
+    let scanned = 0
+    const stack = [resolved]
+    while (stack.length > 0 && results.length < MAX_SEARCH_RESULTS && scanned < MAX_SEARCH_FILES) {
+      const directory = stack.pop()!
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(directory, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+        // Links and junctions are never followed: they are the escape route.
+        if (entry.isSymbolicLink()) continue
+        const full = path.join(directory, entry.name)
+        if (entry.isDirectory()) {
+          if (!SKIPPED_DIRECTORIES.has(entry.name.toLowerCase())) stack.push(full)
+          continue
+        }
+        if (!entry.isFile()) continue
+        const relative = path.relative(guard.getRoot(), full)
+        if (isProtectedPath(relative)) continue
+        scanned += 1
+        let text: string
+        try {
+          if (fs.statSync(full).size > MAX_SEARCH_FILE_BYTES) continue
+          const buffer = fs.readFileSync(full)
+          if (buffer.subarray(0, 8_192).includes(0)) continue
+          text = buffer.toString('utf8')
+        } catch {
+          continue
+        }
+        const lines = text.split('\n')
+        for (let index = 0; index < lines.length && results.length < MAX_SEARCH_RESULTS; index += 1) {
+          if (lines[index].includes(query)) {
+            results.push(`${relative.replace(/\\/g, '/')}:${index + 1}: ${lines[index].trim().slice(0, 200)}`)
+          }
+        }
+        if (results.length >= MAX_SEARCH_RESULTS || scanned >= MAX_SEARCH_FILES) break
+      }
+    }
+    return results.length > 0 ? results.join('\n') : 'No matches.'
+  }
+
+  private writeFile(scope: Scope, args: Record<string, unknown>): string {
+    const input = stringArg(args, 'path')
+    const content = stringArg(args, 'content', { max: MAX_WRITE_BYTES })
+    const overwrite = args.overwrite === true
+    const { resolved, relative } = this.authorize(scope, 'write_file', input)
+    const existed = this.commitFile(scope, 'write_file', input, resolved, content, overwrite ? 'either' : 'create')
+    return `${existed ? 'Overwrote' : 'Created'} ${relative} (${Buffer.byteLength(content, 'utf8')} bytes).`
+  }
+
+  private editFile(scope: Scope, args: Record<string, unknown>): string {
+    const input = stringArg(args, 'path')
+    const oldText = stringArg(args, 'oldText', { max: MAX_WRITE_BYTES })
+    const newText = stringArg(args, 'newText', { max: MAX_WRITE_BYTES })
+    if (oldText.length === 0) throw invalid('"oldText" must not be empty.')
+    const { resolved, relative } = this.authorize(scope, 'edit_file', input)
+    const stats = this.statExisting(resolved)
+    if (!stats.isFile()) throw invalid('Path is not a file.')
+    if (stats.size > MAX_WRITE_BYTES) throw invalid('File is too large to edit.')
+    const current = fs.readFileSync(resolved, 'utf8')
+    const first = current.indexOf(oldText)
+    if (first < 0) throw new ForgeErrorImpl('CONFLICT', '"oldText" was not found in the file.')
+    if (current.indexOf(oldText, first + 1) >= 0) {
+      throw new ForgeErrorImpl('CONFLICT', '"oldText" matches more than once; provide more context.')
+    }
+    const next = current.slice(0, first) + newText + current.slice(first + oldText.length)
+    if (Buffer.byteLength(next, 'utf8') > MAX_WRITE_BYTES) throw invalid('Edited file would be too large.')
+    this.commitFile(scope, 'edit_file', input, resolved, next, 'existing')
+    return `Edited ${relative}.`
+  }
+
+  /**
+   * Performs the write. The target is re-authorized immediately before the
+   * file is opened and its real path is verified again after opening, so a
+   * path swapped for a link between check and use is refused. A same-user
+   * process racing inside that window is outside what this can prevent.
+   */
+  private commitFile(
+    scope: Scope,
+    tool: 'write_file' | 'edit_file',
+    input: string,
+    expected: string,
+    content: string,
+    mode: 'create' | 'existing' | 'either'
+  ): boolean {
+    const parent = path.dirname(expected)
+    fs.mkdirSync(parent, { recursive: true })
+    const recheck = this.authorize(scope, tool, input)
+    if (!samePath(recheck.resolved, expected)) throw denied('Path changed while it was being authorized.')
+
+    const exists = fs.existsSync(expected)
+    if (exists && mode === 'create') {
+      throw new ForgeErrorImpl('CONFLICT', 'File already exists. Pass overwrite: true to replace it.')
+    }
+    if (!exists && mode === 'existing') throw new ForgeErrorImpl('NOT_FOUND', 'File does not exist.')
+
+    if (exists) {
+      const stats = fs.lstatSync(expected)
+      if (!stats.isFile()) throw denied('Target is not a regular file.')
+      const fd = fs.openSync(expected, 'r+')
+      try {
+        if (!samePath(fs.realpathSync.native(expected), expected)) throw denied('Target resolved outside its authorized path.')
+        fs.ftruncateSync(fd, 0)
+        fs.writeSync(fd, content, 0, 'utf8')
+      } finally {
+        fs.closeSync(fd)
+      }
+      return true
+    }
+
+    const fd = fs.openSync(expected, 'wx')
+    let escaped = false
+    try {
+      escaped = !samePath(fs.realpathSync.native(expected), expected)
+      if (!escaped) fs.writeSync(fd, content, 0, 'utf8')
+    } finally {
+      fs.closeSync(fd)
+    }
+    if (escaped) {
+      fs.rmSync(expected, { force: true })
+      throw denied('Target resolved outside its authorized path.')
+    }
+    return false
+  }
+
+  private async runCommand(scope: Scope, args: Record<string, unknown>): Promise<string> {
+    const runner = this.options.getCommandRunner()
+    if (!scope.agent || !runner) throw denied('Command execution is not available in this session.')
+    const executable = stringArg(args, 'executable', { max: 260 })
+    const rawArgs = args.args ?? []
+    if (!Array.isArray(rawArgs) || rawArgs.some((value) => typeof value !== 'string')) {
+      throw invalid('"args" must be an array of strings.')
+    }
+    const cwdInput = stringArg(args, 'cwd', { optional: true }) || '.'
+    const approvalId = stringArg(args, 'approvalId', { optional: true, max: 128 })
+    let guard: PathGuard
+    try {
+      guard = new PathGuard(scope.root)
+    } catch {
+      throw denied('Workspace root is not available.')
+    }
+    // CommandPolicy re-validates cwd, executable and arguments; this only maps the relative cwd.
+    const command: StructuredCommand = {
+      executable,
+      args: rawArgs as string[],
+      cwd: path.join(guard.getRoot(), normalizeRelativePath(cwdInput)),
+    }
+    const job = await runner(scope.agent.id, command, {
+      tool: 'execute_command',
+      ...(approvalId ? { approvalId } : {}),
+    })
+    const clip = (value: string) => (value.length > MAX_COMMAND_OUTPUT ? `${value.slice(0, MAX_COMMAND_OUTPUT)}\n[truncated]` : value)
+    return [
+      `status: ${job.status}`,
+      `exitCode: ${job.exitCode ?? 'null'}`,
+      `stdout:\n${clip(job.stdout)}`,
+      `stderr:\n${clip(job.stderr)}`,
+    ].join('\n')
+  }
+
+  private statExisting(resolved: string): fs.Stats {
+    try {
+      return fs.statSync(resolved)
+    } catch {
+      throw new ForgeErrorImpl('NOT_FOUND', 'Path does not exist.')
+    }
+  }
+}
+
+/** Converts an executor failure into text that is safe to show the model. */
+export function describeToolError(error: unknown): string {
+  if (error instanceof ForgeErrorImpl) {
+    const approvalId = typeof error.details?.approvalId === 'string' ? error.details.approvalId : null
+    if (error.code === 'APPROVAL_REQUIRED' && approvalId) {
+      return `APPROVAL_REQUIRED: a human must approve this exact command. After approval, call run_command again with the identical arguments and approvalId "${approvalId}".`
+    }
+    if (error.code === 'PERMISSION_DENIED' || error.code === 'INVALID_ARGUMENT' || error.code === 'CONFLICT' || error.code === 'NOT_FOUND') {
+      return `${error.code}: ${error.message}`
+    }
+    return `${error.code}: The operation was refused.`
+  }
+  return 'INTERNAL: The operation failed.'
+}

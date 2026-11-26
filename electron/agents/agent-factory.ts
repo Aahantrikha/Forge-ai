@@ -93,6 +93,8 @@ export class AgentFactory {
         providerId: modelConfig.providerId,
         workspacePath: request.workingDirectory,
         modelId: modelConfig.modelId,
+        // Platform ceiling, independent of the role profile or any user instructions.
+        executionProfile: 'worker',
         workflowId: request.workflowId,
         agentId: id,
         taskId: request.taskId,

@@ -1,9 +1,4 @@
 import path from 'node:path'
-import {
-  createOpencodeClient,
-  createOpencodeServer,
-  type OpencodeClient,
-} from '@opencode-ai/sdk'
 import type {
   AgentAuthStatus,
   AgentCapabilities,
@@ -12,24 +7,42 @@ import type {
   AgentToolActivity,
   ToolType,
 } from '../../src/shared/agent'
+import { ForgeErrorImpl } from '../../src/shared/errors'
 import type {
   ProviderAdapter,
   ProviderCreateSessionOptions,
   ProviderSession,
   ProviderSubmitPromptOptions,
 } from '../models/provider-adapter'
+import { isExecutionProfileName, type ExecutionProfileName } from '../opencode/execution-profiles'
+import type { OpencodeModelRef } from '../opencode/opencode-client'
+import type { OpencodeRuntime } from '../opencode/opencode-runtime'
+import type { SessionBinding } from '../opencode/permission-mediator'
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 
 type OpenCodeEvent = DistributiveOmit<AgentEvent, 'providerId'>
 
+const DEFAULT_MODEL_ID = 'opencode/big-pickle'
+const STREAM_RETRY_MS = 1_000
+
+function parseModel(modelId: string | undefined): OpencodeModelRef {
+  const value = modelId && modelId.includes('/') ? modelId : DEFAULT_MODEL_ID
+  const [providerID, ...rest] = value.split('/')
+  return { providerID, modelID: rest.join('/') }
+}
+
 /**
- * OpenCode Agent Adapter (Forge AI Milestone 3).
+ * OpenCode provider adapter (hardened in M5.2-G).
  *
- * Implements the unified AgentAdapter interface using the official @opencode-ai/sdk.
- * - Spawns and manages a local headless OpenCode server on 127.0.0.1.
- * - Subscribes to real SSE event streams for messages, tools, and file edits.
- * - Detects and clearly marks free models vs paid models (Forge AI Spec §1, §11).
+ * - Talks only to the Forge-owned, authenticated server managed by
+ *   `OpencodeRuntime`; it never probes for or reuses another server.
+ * - Every session must name a main-process execution profile. A session
+ *   without one is refused rather than given a default.
+ * - Sessions run in empty Forge-owned directories. The user's workspace is
+ *   reachable only through Forge-owned tools executed in the main process.
+ * - Permission requests are forwarded to the mediator, which rejects every
+ *   native OpenCode tool before it executes.
  * - Never fabricates agent activity (Forge AI Spec §5).
  */
 export class OpencodeAdapter implements ProviderAdapter {
@@ -44,117 +57,65 @@ export class OpencodeAdapter implements ProviderAdapter {
     modelSelection: true,
   }
 
-  private server: { url: string; close(): void } | null = null
-  private client: OpencodeClient | null = null
-  private serverUrl: string | null = null
-  private eventStreams = new Map<string, { abort: () => void }>()
-  private onEventCallback: (event: AgentEvent) => void
+  private readonly eventStreams = new Map<string, AbortController>()
+  private readonly unsubscribe: Array<() => void> = []
+  private disposed = false
 
-  constructor(onEvent: (event: AgentEvent) => void) {
-    this.onEventCallback = onEvent
-    this.ensureBinPath()
+  constructor(
+    private readonly onEventCallback: (event: AgentEvent) => void,
+    private readonly runtime: OpencodeRuntime
+  ) {
+    this.unsubscribe.push(
+      runtime.onViolation((binding) => {
+        this.emit({
+          type: 'error',
+          sessionId: binding.providerSessionId,
+          error: 'Security policy: a tool invocation was rejected and this run was stopped.',
+        })
+      }),
+      runtime.onServerExit((bindings) => {
+        for (const controller of this.eventStreams.values()) controller.abort()
+        this.eventStreams.clear()
+        for (const binding of bindings) {
+          this.emit({
+            type: 'error',
+            sessionId: binding.providerSessionId,
+            error: 'The OpenCode engine stopped. No further actions will run in this session.',
+          })
+        }
+      })
+    )
   }
 
   private emit(event: OpenCodeEvent): void {
     this.onEventCallback({ ...event, providerId: 'opencode' })
   }
 
-  /** Ensure node_modules/.bin is on process.env.PATH so cross-spawn finds opencode */
-  private ensureBinPath() {
-    const binPath = path.resolve(process.cwd(), 'node_modules', '.bin')
-    const current = process.env.PATH || ''
-    if (!current.includes(binPath)) {
-      process.env.PATH = `${binPath}${path.delimiter}${current}`
-    }
-  }
+  /** Keeps one event stream per (server generation, directory) alive until the server or adapter goes away. */
+  private ensureEventStream(directory: string): void {
+    const generation = this.runtime.getGeneration()
+    const key = `${generation}:${directory.toLowerCase()}`
+    if (this.eventStreams.has(key)) return
+    const controller = new AbortController()
+    this.eventStreams.set(key, controller)
 
-  /**
-   * Ensures the OpenCode local server is active on 127.0.0.1.
-   * If a server is already listening on a local port, reuses it; otherwise starts one.
-   */
-  private async ensureServer(): Promise<{ url: string; client: OpencodeClient }> {
-    if (this.client && this.serverUrl) {
-      return { url: this.serverUrl, client: this.client }
-    }
-
-    const candidatePorts = [4096, 4097, 4098, 4099]
-
-    // 1. Check if an existing OpenCode server is already active
-    for (const port of candidatePorts) {
-      const probeUrl = `http://127.0.0.1:${port}`
-      try {
-        const probe = await fetch(`${probeUrl}/project`, {
-          method: 'GET',
-          signal: AbortSignal.timeout(1000),
-        })
-        if (probe.ok) {
-          this.serverUrl = probeUrl
-          this.client = createOpencodeClient({ baseUrl: probeUrl })
-          return { url: probeUrl, client: this.client }
-        }
-      } catch {
-        // Not responding on this port, continue
-      }
-    }
-
-    // 2. Launch a new headless server on an available port
-    this.ensureBinPath()
-    let lastError: unknown = null
-    for (const port of candidatePorts) {
-      try {
-        this.server = await createOpencodeServer({
-          hostname: '127.0.0.1',
-          port,
-          timeout: 12000,
-        })
-        this.serverUrl = this.server.url
-        this.client = createOpencodeClient({ baseUrl: this.server.url })
-        return { url: this.serverUrl, client: this.client }
-      } catch (err) {
-        lastError = err
-      }
-    }
-
-    throw new Error(
-      `Failed to start OpenCode headless server on 127.0.0.1: ${
-        lastError instanceof Error ? lastError.message : String(lastError)
-      }`
-    )
-  }
-
-  /**
-   * Subscribes to the server event stream for a workspace directory.
-   */
-  private async ensureEventStream(directory: string): Promise<void> {
-    if (this.eventStreams.has(directory)) return
-
-    const { client } = await this.ensureServer()
-    try {
-      const sseResult = await client.event.subscribe({ query: { directory } })
-      let aborted = false
-      const abortFn = () => {
-        aborted = true
-      }
-      this.eventStreams.set(directory, { abort: abortFn })
-
-      ;(async () => {
+    void (async () => {
+      while (!controller.signal.aborted && !this.disposed && this.runtime.getGeneration() === generation) {
+        const client = this.runtime.currentClient()
+        if (!client) break
         try {
-          for await (const rawEvent of sseResult.stream) {
-            if (aborted) break
-            this.handleRawEvent(rawEvent)
-          }
+          await client.streamEvents(directory, (raw) => this.handleRawEvent(raw, directory), controller.signal)
         } catch {
-          // Stream disconnected or aborted
-        } finally {
-          this.eventStreams.delete(directory)
+          // Stream dropped. Pending permission requests are still picked up by the mediator's poll loop.
         }
-      })()
-    } catch {
-      // Event subscription failed
-    }
+        if (controller.signal.aborted) break
+        await new Promise((resolve) => setTimeout(resolve, STREAM_RETRY_MS))
+      }
+      this.eventStreams.delete(key)
+    })()
   }
 
-  private handleRawEvent(raw: unknown) {
+  private handleRawEvent(raw: unknown, directory: string): void {
     if (!raw || typeof raw !== 'object') return
     const rawObj = raw as Record<string, unknown>
     const type = typeof rawObj.type === 'string' ? rawObj.type : ''
@@ -163,6 +124,11 @@ export class OpencodeAdapter implements ProviderAdapter {
       : {}) as Record<string, unknown>
 
     switch (type) {
+      case 'permission.asked': {
+        void this.runtime.mediator.handleRequest(props, directory)
+        break
+      }
+
       case 'message.updated': {
         const info = props.info as Record<string, unknown> | undefined
         if (info && info.role === 'assistant') {
@@ -204,11 +170,14 @@ export class OpencodeAdapter implements ProviderAdapter {
           const toolName = String(part.tool || 'generic')
           const toolType = this.classifyToolType(toolName)
           const state = part.state as Record<string, unknown> | undefined
-          const status = state?.status === 'running'
-            ? 'running'
+          // Only a tool OpenCode reports as completed is shown as completed. A call
+          // that is still pending (for example awaiting a permission decision that
+          // will be a rejection) must never be presented as having run.
+          const status = state?.status === 'completed'
+            ? 'completed'
             : state?.status === 'error'
               ? 'failed'
-              : 'completed'
+              : 'running'
 
           const activity: AgentToolActivity = {
             id: String(part.callID || part.id || `tool_${Date.now()}`),
@@ -224,49 +193,6 @@ export class OpencodeAdapter implements ProviderAdapter {
             type: 'tool_activity',
             sessionId: String(props.sessionID || part.sessionID || ''),
             activity,
-          })
-        }
-        break
-      }
-
-      case 'file.edited': {
-        if (props.file) {
-          const filePath = String(props.file)
-          this.emit({
-            type: 'file_change',
-            sessionId: String(props.sessionID || ''),
-            path: filePath,
-            changeType: 'modified',
-          })
-          this.emit({
-            type: 'tool_activity',
-            sessionId: String(props.sessionID || ''),
-            activity: {
-              id: `edit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              toolType: 'edit_file',
-              title: `Edited ${path.basename(filePath)}`,
-              detail: filePath,
-              status: 'completed',
-              startedAt: Date.now(),
-            },
-          })
-        }
-        break
-      }
-
-      case 'command.executed': {
-        if (props.name) {
-          this.emit({
-            type: 'tool_activity',
-            sessionId: String(props.sessionID || ''),
-            activity: {
-              id: `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              toolType: 'run_command',
-              title: `Run ${String(props.name)}`,
-              detail: props.arguments ? String(props.arguments) : undefined,
-              status: 'completed',
-              startedAt: Date.now(),
-            },
           })
         }
         break
@@ -292,6 +218,16 @@ export class OpencodeAdapter implements ProviderAdapter {
               type: 'done',
               sessionId: String(props.sessionID),
             })
+          } else if (statusType === 'retry') {
+            // The upstream provider refused the request (for example a usage limit).
+            // Surface it instead of leaving the session waiting for a retry hours away.
+            const sessionId = String(props.sessionID)
+            this.emit({
+              type: 'error',
+              sessionId,
+              error: typeof statusObj?.message === 'string' ? statusObj.message : 'The model provider refused the request.',
+            })
+            void this.runtime.mediator.abortSession(sessionId)
           }
         }
         break
@@ -313,8 +249,8 @@ export class OpencodeAdapter implements ProviderAdapter {
   private classifyToolType(toolName: string): ToolType {
     const lower = toolName.toLowerCase()
     if (lower.includes('read') || lower.includes('cat') || lower.includes('view')) return 'read_file'
-    if (lower.includes('search') || lower.includes('grep') || lower.includes('find') || lower.includes('glob')) return 'search_codebase'
-    if (lower.includes('bash') || lower.includes('cmd') || lower.includes('shell') || lower.includes('exec')) return 'run_command'
+    if (lower.includes('search') || lower.includes('grep') || lower.includes('find') || lower.includes('glob') || lower.includes('list')) return 'search_codebase'
+    if (lower.includes('bash') || lower.includes('cmd') || lower.includes('shell') || lower.includes('exec') || lower.includes('command')) return 'run_command'
     if (lower.includes('edit') || lower.includes('write') || lower.includes('patch')) return 'edit_file'
     if (lower.includes('create') || lower.includes('touch')) return 'create_file'
     if (lower.includes('test') || lower.includes('jest') || lower.includes('vitest')) return 'run_tests'
@@ -323,7 +259,7 @@ export class OpencodeAdapter implements ProviderAdapter {
 
   private formatToolTitle(type: ToolType, name: string, input: unknown): string {
     const inputObj = input && typeof input === 'object' ? (input as Record<string, unknown>) : null
-    const filename = inputObj?.path || inputObj?.file || inputObj?.filename
+    const filename = inputObj?.path || inputObj?.file || inputObj?.filename || inputObj?.filePath
     if (filename) {
       if (type === 'read_file') return `Reading ${path.basename(String(filename))}`
       if (type === 'edit_file') return `Editing ${path.basename(String(filename))}`
@@ -331,24 +267,22 @@ export class OpencodeAdapter implements ProviderAdapter {
     }
     const query = inputObj?.pattern || inputObj?.query
     if (query && type === 'search_codebase') return `Searching for "${String(query).slice(0, 30)}"`
-    const cmd = inputObj?.command || inputObj?.cmd
+    const cmd = inputObj?.command || inputObj?.cmd || inputObj?.executable
     if (cmd && type === 'run_command') return `Running: ${String(cmd).slice(0, 30)}`
     return `Executing tool: ${name}`
   }
 
   async checkAuth(): Promise<AgentAuthStatus> {
     try {
-      const { client } = await this.ensureServer()
-      const res = await client.provider.list()
-      const data = res.data
-      const connected = data?.connected ?? ['opencode']
-
+      const client = await this.runtime.ensureStarted()
+      const data = (await client.listProviders()) as { connected?: string[] } | null
       return {
         agentId: 'opencode',
         providerId: 'opencode',
         state: 'authenticated',
-        connectedProviders: connected,
-        details: 'Connected to local OpenCode engine. Built-in free community models are active with no API billing.',
+        connectedProviders: data?.connected ?? ['opencode'],
+        details:
+          'Connected to the Forge-owned OpenCode engine. Built-in free community models are active with no API billing. Chat is read-only: it can read and search the open workspace but cannot edit files or run commands.',
         loginMethod: 'none',
       }
     } catch (err) {
@@ -357,16 +291,15 @@ export class OpencodeAdapter implements ProviderAdapter {
         providerId: 'opencode',
         state: 'error',
         connectedProviders: [],
-        details: `Unable to connect to OpenCode engine: ${err instanceof Error ? err.message : String(err)}`,
+        details: `Unable to start the OpenCode engine: ${err instanceof Error ? err.message : String(err)}`,
         loginMethod: 'none',
       }
     }
   }
 
   async listModels(): Promise<AgentModel[]> {
-    const { client } = await this.ensureServer()
-    const res = await client.provider.list()
-    const data = res.data
+    const client = await this.runtime.ensureStarted()
+    const data = (await client.listProviders()) as { all?: Array<{ id: string; models?: unknown }> } | null
     const results: AgentModel[] = []
 
     if (data?.all && Array.isArray(data.all)) {
@@ -416,45 +349,45 @@ export class OpencodeAdapter implements ProviderAdapter {
   }
 
   async createSession(options: ProviderCreateSessionOptions): Promise<ProviderSession> {
-    const { client } = await this.ensureServer()
-    await this.ensureEventStream(options.workspacePath)
+    const profile = options.executionProfile
+    if (!isExecutionProfileName(profile)) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'An OpenCode session requires a main-process execution profile.')
+    }
+    this.assertProfileInputs(profile, options.agentId, options.workspacePath)
 
-    const res = await client.session.create({
-      query: {
-        directory: options.workspacePath,
-      },
-      body: {
-        title: options.title || 'Forge AI Chat',
-      },
+    const client = await this.runtime.ensureStarted()
+    const directory = this.runtime.sessionDirectory(profile)
+    this.ensureEventStream(directory)
+
+    const created = await client.createSession(directory, options.title || 'Forge AI Chat')
+    this.runtime.mediator.registerSession({
+      providerSessionId: created.id,
+      profile,
+      directory,
+      toolRoot: profile === 'chat' ? options.workspacePath : null,
+      agentId: options.agentId ?? null,
+      workflowId: options.workflowId ?? null,
+      taskId: options.taskId ?? null,
     })
 
-    if (!res.data?.id) {
-      throw new Error('Failed to create OpenCode session: response did not include an ID.')
-    }
-
     return {
-      id: res.data.id,
+      id: created.id,
       agentId: 'opencode',
       providerId: 'opencode',
       workspacePath: options.workspacePath,
-      modelId: options.modelId || 'opencode/big-pickle',
-      title: res.data.title || options.title,
-      createdAt: res.data.time?.created ?? Date.now(),
+      modelId: options.modelId || DEFAULT_MODEL_ID,
+      title: created.title || options.title,
+      createdAt: created.createdAt ?? Date.now(),
     }
   }
 
   async submitPrompt(options: ProviderSubmitPromptOptions): Promise<void> {
-    const { client } = await this.ensureServer()
-    await this.ensureEventStream(options.workspacePath)
-
-    // Parse model string: e.g. "opencode/big-pickle"
-    let providerID = 'opencode'
-    let modelID = 'big-pickle'
-    if (options.modelId && options.modelId.includes('/')) {
-      const parts = options.modelId.split('/')
-      providerID = parts[0]
-      modelID = parts.slice(1).join('/')
+    const client = await this.runtime.ensureStarted()
+    const binding = this.runtime.mediator.getBinding(options.sessionId) ?? this.rebind(options)
+    if (this.runtime.mediator.isPoisoned(binding.providerSessionId)) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'This session was stopped by a security policy and cannot continue.')
     }
+    this.ensureEventStream(binding.directory)
 
     this.emit({
       type: 'status',
@@ -464,22 +397,7 @@ export class OpencodeAdapter implements ProviderAdapter {
     })
 
     try {
-      await client.session.promptAsync({
-        path: { id: options.sessionId },
-        query: { directory: options.workspacePath },
-        body: {
-          model: {
-            providerID,
-            modelID,
-          },
-          parts: [
-            {
-              type: 'text',
-              text: options.prompt,
-            },
-          ],
-        },
-      })
+      await client.promptAsync(options.sessionId, binding.directory, parseModel(options.modelId), options.prompt)
     } catch (err) {
       this.emit({
         type: 'error',
@@ -490,39 +408,58 @@ export class OpencodeAdapter implements ProviderAdapter {
     }
   }
 
-  async cancel(sessionId: string, workspacePath?: string): Promise<void> {
-    const { client } = await this.ensureServer()
-    try {
-      await client.session.abort({
-        path: { id: sessionId },
-        query: workspacePath ? { directory: workspacePath } : undefined,
-      })
-      this.emit({
-        type: 'status',
-        sessionId,
-        status: 'aborted',
-        message: 'Generation cancelled by user.',
-      })
-    } catch (err) {
-      // Abort failed or already idle
-    }
+  async cancel(sessionId: string): Promise<void> {
+    // Reject anything pending first: a bare abort leaves an approvable request behind.
+    await this.runtime.mediator.abortSession(sessionId)
+    this.emit({
+      type: 'status',
+      sessionId,
+      status: 'aborted',
+      message: 'Generation cancelled by user.',
+    })
   }
 
   async dispose(): Promise<void> {
-    for (const sub of this.eventStreams.values()) {
-      sub.abort()
-    }
+    this.disposed = true
+    for (const off of this.unsubscribe) off()
+    for (const controller of this.eventStreams.values()) controller.abort()
     this.eventStreams.clear()
+    await this.runtime.dispose()
+  }
 
-    if (this.server) {
-      try {
-        this.server.close()
-      } catch {
-        // Ignore
-      }
-      this.server = null
+  private assertProfileInputs(profile: ExecutionProfileName, agentId: string | undefined, workspacePath: string): void {
+    if (profile === 'worker' && !agentId) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'A worker session must be bound to an agent.')
     }
-    this.client = null
-    this.serverUrl = null
+    if (profile === 'chat' && !workspacePath) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'A chat session requires a workspace root.')
+    }
+  }
+
+  /**
+   * Re-establishes attribution for a session persisted before this process
+   * started. The profile is derived only from main-owned persisted identity:
+   * an agent-bound session is a worker, an unbound one is chat. A planner
+   * session is never resumed.
+   */
+  private rebind(options: ProviderSubmitPromptOptions): SessionBinding {
+    let profile: ExecutionProfileName
+    if (options.agentId) profile = 'worker'
+    else if (options.workflowId) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'This session cannot be resumed; start a new one.')
+    } else profile = 'chat'
+    this.assertProfileInputs(profile, options.agentId, options.workspacePath)
+
+    const binding: SessionBinding = {
+      providerSessionId: options.sessionId,
+      profile,
+      directory: this.runtime.sessionDirectory(profile),
+      toolRoot: profile === 'chat' ? options.workspacePath : null,
+      agentId: options.agentId ?? null,
+      workflowId: options.workflowId ?? null,
+      taskId: options.taskId ?? null,
+    }
+    this.runtime.mediator.registerSession(binding)
+    return binding
   }
 }

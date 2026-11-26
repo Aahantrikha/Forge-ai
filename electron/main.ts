@@ -16,6 +16,7 @@ import { WorktreeManager } from './execution/worktree-manager'
 import { IpcArgs, validateArgs } from './ipc/validation'
 import { ModelGateway } from './models/model-gateway'
 import { ProviderRegistry } from './models/provider-registry'
+import { OpencodeRuntime, securityRecordToEvent } from './opencode/opencode-runtime'
 import { TrustedSpawnRequestBuilder } from './orchestration/trusted-spawn-request-builder'
 import { ApprovalService } from './security/approval-service'
 import { promptForApproval } from './security/approval-prompt'
@@ -90,7 +91,25 @@ const modelGateway = new ModelGateway(
   forge.events,
   forge.logger
 )
-modelGateway.getRegistry().register(new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event)))
+// M5.2-G: Forge owns its OpenCode server. Credentials, the permission mediator
+// and Forge-owned tools all live here in the main process; the renderer never
+// sees them. This is application-level enforcement, not OS sandboxing.
+const opencodeRuntime = new OpencodeRuntime({
+  rootDirectory: path.join(userDataPath, 'opencode'),
+  repositories: forge.repositories,
+  recordSecurity: (record) => {
+    forge.logger.warn('security:opencode', {
+      kind: record.kind,
+      permission: record.permission,
+      profile: record.binding?.profile ?? null,
+      agentId: record.binding?.agentId ?? null,
+    })
+    forge.events.emit(securityRecordToEvent(record))
+  },
+})
+modelGateway
+  .getRegistry()
+  .register(new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event), opencodeRuntime))
 const agentService = new AgentService(() => win, modelGateway, chatHistoryService)
 modelGateway.setEventSink((event) => agentService.broadcastEvent(event))
 const agentRegistry = new AgentRegistry()
@@ -131,6 +150,9 @@ const agentRuntime = new AgentRuntime(
     commandPolicy,
   }
 )
+// Agent commands requested through the Forge run_command tool take the same
+// CommandPolicy -> ApprovalService -> LocalExecutionService path as every other command.
+opencodeRuntime.setCommandRunner((agentId, command, options) => agentRuntime.runCommand(agentId, command, options))
 const heartbeatSweep = setInterval(() => agentRuntime.sweepStale(), 30_000)
 forge.events.on('*', (event) => win?.webContents.send(IpcChannels.forgeEvent, event))
 
@@ -153,6 +175,16 @@ forge.events.on('approval:required', (event) => {
       debugLog(`approval prompt failed: ${error instanceof Error ? error.message : String(error)}`)
     })
 })
+
+function isSameDirectory(a: string, b: string): boolean {
+  try {
+    const left = fs.realpathSync.native(path.resolve(a))
+    const right = fs.realpathSync.native(path.resolve(b))
+    return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+  } catch {
+    return false
+  }
+}
 
 function registerIpcHandlers() {
   // Application info (used by the settings screen + status bar).
@@ -217,7 +249,13 @@ function registerIpcHandlers() {
   })
   ipcMain.handle(IpcChannels.agentCreateSession, (_event, ...args: unknown[]) => {
     const [agentId, options] = validateArgs(IpcArgs.createSession, args, IpcChannels.agentCreateSession)
-    return agentService.createSession(agentId, options)
+    // The chat session's readable root is the workspace main itself has open,
+    // never an arbitrary directory named by the renderer.
+    const current = workspaceService.getWorkspaceInfo()
+    if (!current || !isSameDirectory(current.path, options.workspacePath)) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'Chat sessions can only be created for the open workspace.')
+    }
+    return agentService.createSession(agentId, { ...options, workspacePath: current.path })
   })
   ipcMain.handle(IpcChannels.agentSubmitPrompt, (_event, ...args: unknown[]) => {
     const [agentId, options] = validateArgs(IpcArgs.submitPrompt, args, IpcChannels.agentSubmitPrompt)

@@ -13,7 +13,15 @@ export interface ProviderSession extends AgentSession {
   providerId: ProviderId
 }
 
+/**
+ * Main-process-owned security ceiling for a session. Never accepted from the
+ * renderer and distinct from user-customizable Agent Profiles.
+ */
+export type ProviderExecutionProfile = 'planner' | 'chat' | 'worker'
+
 export interface ProviderCreateSessionOptions extends CreateSessionOptions {
+  /** Required by providers that can execute tools; they refuse a session without one. */
+  executionProfile?: ProviderExecutionProfile
   workflowId?: string
   agentId?: string
   taskId?: string

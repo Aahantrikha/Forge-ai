@@ -58,6 +58,10 @@ export const EventTypeSchema = z.enum([
   'model:session-created',
   'model:usage',
   'model:error',
+  'security:tool_rejected',
+  'security:attribution_failed',
+  'security:mediator_failure',
+  'security:profile_violation',
 ])
 
 export type EventType = z.infer<typeof EventTypeSchema>

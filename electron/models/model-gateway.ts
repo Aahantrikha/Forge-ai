@@ -12,18 +12,22 @@ import type { ModelCatalogEntry, ModelUsageSummary } from '../../src/shared/mode
 import type { TypedEventBus } from '../coordination/event-bus'
 import type { StructuredLogger } from '../observability/logger'
 import type { ModelSessionRepository } from '../persistence/repositories'
-import type { ProviderAdapter } from './provider-adapter'
+import type { ProviderAdapter, ProviderExecutionProfile } from './provider-adapter'
 import { ProviderRegistry } from './provider-registry'
 
 export interface GatewayCreateSessionOptions extends CreateSessionOptions {
   providerId: ProviderId
+  /** Main-process-owned security profile; supplied by trusted callers only. */
+  executionProfile?: ProviderExecutionProfile
   workflowId?: string
   agentId?: string
   taskId?: string
   correlationId?: string
 }
 
-export interface GatewaySubmitPromptOptions extends SubmitPromptOptions {
+export interface GatewaySubmitPromptOptions extends Omit<SubmitPromptOptions, 'workspacePath'> {
+  /** Defaults to the path persisted when the session was created. */
+  workspacePath?: string
   providerId?: ProviderId
   workflowId?: string
   agentId?: string
@@ -35,8 +39,7 @@ export interface GatewaySubmitPromptOptions extends SubmitPromptOptions {
  * Main-process-only text generation request. It reuses an existing provider
  * session and never sends provider or security configuration from the renderer.
  */
-export type GenerateTextOptions = Omit<GatewaySubmitPromptOptions, 'workspacePath'> & {
-  workspacePath?: string
+export type GenerateTextOptions = GatewaySubmitPromptOptions & {
   timeoutMs?: number
   maxOutputBytes?: number
   signal?: AbortSignal
@@ -165,6 +168,7 @@ export class ModelGateway {
       workspacePath: options.workspacePath,
       modelId: options.modelId,
       title: options.title,
+      ...(options.executionProfile ? { executionProfile: options.executionProfile } : {}),
       workflowId: options.workflowId,
       agentId: options.agentId,
       taskId: options.taskId,
