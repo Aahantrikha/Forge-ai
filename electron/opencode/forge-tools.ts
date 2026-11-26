@@ -329,7 +329,9 @@ export class ForgeToolExecutor {
     const stats = this.statExisting(resolved)
     if (!stats.isFile()) throw invalid('Path is not a file.')
     if (stats.size > MAX_WRITE_BYTES) throw invalid('File is too large to edit.')
-    const current = fs.readFileSync(resolved, 'utf8')
+    // Do not read (and disclose to the model) a file that also exists under another name.
+    if (stats.nlink > 1) throw denied('Target has multiple hard links; refusing to edit it.')
+    const current = readSingleLinkFile(resolved)
     const first = current.indexOf(oldText)
     if (first < 0) throw new ForgeErrorImpl('CONFLICT', '"oldText" was not found in the file.')
     if (current.indexOf(oldText, first + 1) >= 0) {
@@ -374,6 +376,8 @@ export class ForgeToolExecutor {
       if (stats.nlink > 1) throw denied('Target has multiple hard links; refusing to write through it.')
       const fd = fs.openSync(expected, 'r+')
       try {
+        // Re-check on the opened handle: the path could have been swapped for a hard link after the lstat.
+        if (fs.fstatSync(fd).nlink !== 1) throw denied('Target has multiple hard links; refusing to write through it.')
         if (!samePath(fs.realpathSync.native(expected), expected)) throw denied('Target resolved outside its authorized path.')
         fs.ftruncateSync(fd, 0)
         fs.writeSync(fd, content, 0, 'utf8')
@@ -439,6 +443,17 @@ export class ForgeToolExecutor {
     } catch {
       throw new ForgeErrorImpl('NOT_FOUND', 'Path does not exist.')
     }
+  }
+}
+
+/** Reads a file through one handle, refusing it if it has more than one hard link. */
+function readSingleLinkFile(resolved: string): string {
+  const fd = fs.openSync(resolved, 'r')
+  try {
+    if (fs.fstatSync(fd).nlink !== 1) throw denied('Target has multiple hard links; refusing to edit it.')
+    return fs.readFileSync(fd, 'utf8')
+  } finally {
+    fs.closeSync(fd)
   }
 }
 

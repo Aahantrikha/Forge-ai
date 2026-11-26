@@ -97,6 +97,10 @@ describe('OpencodeAdapter: execution profile binding', () => {
     await expect(
       adapter.submitPrompt({ sessionId: 'ses_old_agent', prompt: 'p', workspacePath: workspace, executionProfile: 'chat', agentId: 'agent-1' })
     ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    // Workflow-bound without an agent = a persisted planner session: never resumed as chat.
+    await expect(
+      adapter.submitPrompt({ sessionId: 'ses_old_wf', prompt: 'p', workspacePath: workspace, executionProfile: 'chat', workflowId: 'w1' })
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
     expect(runtime.mediator.listBindings()).toEqual([])
     expect(runtime.server.prompts).toEqual([])
 

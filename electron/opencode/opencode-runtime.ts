@@ -38,7 +38,7 @@ const SECURITY_EVENT_TYPES: Record<SecurityRecord['kind'], EventType> = {
 /** Server-supplied strings are untrusted; keep durable records small and bounded. */
 function bounded(value: string | null, max: number): string | null {
   if (value === null) return null
-  return value.length > max ? `${value.slice(0, max)}ΓÇª` : value
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value
 }
 
 /** Maps a mediator record to a durable event. Carries no credentials, prompts or file content. */

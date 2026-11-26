@@ -613,15 +613,17 @@ export class ModelGateway {
   }
 
   /**
-   * Refuses to act on a session whose known profile differs from the one the
-   * trusted caller expects. A session restored from disk has no recorded
-   * profile; an agent-bound one is a worker, anything else is left to the
-   * provider, which re-derives the binding from main-owned state.
+   * Refuses to act on a session whose profile differs from the one the trusted
+   * caller expects. A session created in this process carries its profile; a
+   * session restored from disk has its profile derived from main-owned
+   * persisted identity: agent-bound => worker, workflow-bound without an
+   * agent => planner, neither => chat.
    */
   private assertExecutionProfile(session: SessionContext, expected: ProviderExecutionProfile | undefined): void {
     if (!expected) return
-    const known = session.executionProfile ?? (session.agentId ? 'worker' : undefined)
-    if (known !== undefined && known !== expected) {
+    const known: ProviderExecutionProfile =
+      session.executionProfile ?? (session.agentId ? 'worker' : session.workflowId ? 'planner' : 'chat')
+    if (known !== expected) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'This session belongs to a different execution profile.', {
         sessionId: session.id,
         providerId: session.providerId,

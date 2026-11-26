@@ -437,7 +437,12 @@ describe('worktree confinement (M5.2-G audit regression)', () => {
     withWorker(async ({ root, outside, run }) => {
       fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'src', 'hard.txt'))
       await expect(run('write_file', { path: 'src/hard.txt', content: 'PWNED', overwrite: true })).rejects.toThrow(/hard links/)
-      await expect(run('edit_file', { path: 'src/hard.txt', oldText: 'OUTSIDE', newText: 'PWNED' })).rejects.toThrow(/hard links/)
+      const edit = run('edit_file', { path: 'src/hard.txt', oldText: 'OUTSIDE', newText: 'PWNED' })
+      await expect(edit).rejects.toThrow(/hard links/)
+      // Refused before reading: the outside content never reaches the error shown to the model.
+      await expect(edit).rejects.not.toThrow(/OUTSIDE-SECRET/)
+      // A mismatching oldText must not reveal content either (refusal comes first, not "not found").
+      await expect(run('edit_file', { path: 'src/hard.txt', oldText: 'zzz', newText: 'x' })).rejects.toThrow(/hard links/)
       expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('OUTSIDE-SECRET')
     }))
 })

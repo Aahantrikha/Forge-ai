@@ -528,6 +528,8 @@ export class OpencodeAdapter implements ProviderAdapter {
     })
 
     try {
+      // A new run begins: only now may the session receive grants again after a stop.
+      this.runtime.mediator.resumeSession(binding.providerSessionId)
       this.busy.set(binding.providerSessionId, binding.directory)
       await client.promptAsync(options.sessionId, binding.directory, parseModel(options.modelId), options.prompt)
     } catch (err) {
@@ -587,6 +589,10 @@ export class OpencodeAdapter implements ProviderAdapter {
     }
     if (profile === 'chat' && options.agentId) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'An agent session cannot be resumed as chat.')
+    }
+    // A workflow-bound session without an agent is a planner session; those are never resumable.
+    if (options.workflowId && !options.agentId) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'This session cannot be resumed; start a new one.')
     }
     this.assertProfileInputs(profile, options.agentId, options.workspacePath)
 

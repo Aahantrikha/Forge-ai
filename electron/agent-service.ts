@@ -85,8 +85,11 @@ export class AgentService {
       sessionId: options.sessionId,
       prompt: options.prompt,
       modelId: options.modelId,
-      // Chat can only ever drive a chat-profile session. Worker and planner
-      // sessions are refused here and again by the gateway and the provider.
+      // Chat can only ever drive a chat-profile session. Non-chat sessions are
+      // refused here (chat-history ownership), by the gateway (in-process
+      // profile, or the profile derived from the persisted record: agent =>
+      // worker, workflow without agent => planner) and by the provider
+      // (binding profile; rebind never resumes a planner or agent session as chat).
       executionProfile: 'chat',
       // The workspace root is the one persisted when main created the session.
       // A renderer-supplied path on a later prompt must not be able to change it.
