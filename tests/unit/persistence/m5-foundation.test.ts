@@ -4,7 +4,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createForgeContext, disposeForgeContext } from '../../../electron/context'
 import { ForgeDatabase } from '../../../electron/persistence/database'
-import { EXECUTION_MIGRATIONS, INITIAL_MIGRATIONS } from '../../../electron/persistence/schema'
+import { EXECUTION_MIGRATIONS, INITIAL_MIGRATIONS, MIGRATIONS } from '../../../electron/persistence/schema'
 import { createSqliteDatabase } from '../../../electron/persistence/sqlite'
 
 describe('M5 foundation persistence', () => {
@@ -100,7 +100,7 @@ describe('M5 foundation persistence', () => {
       expect(tasksSql.sql).toContain('REFERENCES tasks(id)')
       expect(tasksSql.sql).toContain("'awaiting_approval'")
       expect(workflowsSql.sql).toContain("'paused'")
-      expect(upgraded.db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()).toMatchObject({ count: 4 })
+      expect(upgraded.db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()).toMatchObject({ count: MIGRATIONS.length })
     } finally {
       upgraded.close()
       fs.rmSync(dir, { recursive: true, force: true })

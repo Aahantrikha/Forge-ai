@@ -1,3 +1,5 @@
+import { FORGE_TOOL_NAMES, type ForgeToolName } from '../../src/shared/domain/forge-tools'
+
 /**
  * Main-process-owned execution security profiles (M5.2-G).
  *
@@ -18,16 +20,9 @@ export type ExecutionProfileName = 'planner' | 'chat' | 'worker'
 export const FORGE_MCP_SERVER_NAME = 'forge'
 export const FORGE_PERMISSION_PREFIX = `${FORGE_MCP_SERVER_NAME}_`
 
-export const FORGE_TOOL_NAMES = [
-  'read_file',
-  'list_directory',
-  'search_codebase',
-  'write_file',
-  'edit_file',
-  'run_command',
-] as const
-
-export type ForgeToolName = (typeof FORGE_TOOL_NAMES)[number]
+// Single source of truth lives in src/shared/domain/forge-tools.ts.
+export { FORGE_TOOL_NAMES }
+export type { ForgeToolName }
 
 export interface ExecutionProfile {
   readonly name: ExecutionProfileName
