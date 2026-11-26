@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest'
+import {
+  buildApprovalFollowUp,
+  buildTaskPrompt,
+  computeEffectivePermissions,
+} from '../../../electron/orchestration/agent-task-executor'
+import { isWritableUnderNarrowing } from '../../../electron/opencode/forge-tools'
+import type { ForgeToolName } from '../../../src/shared/domain'
+
+const ALL: ForgeToolName[] = ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file', 'run_command']
+
+function profile(toolPermissions: ForgeToolName[], writableGlobs: string[] = [], readOnly = false) {
+  return { toolPermissions, filesystem: { writableGlobs, readOnly } }
+}
+
+describe('computeEffectivePermissions: worker ceiling ∩ snapshot, task ownership ∩ profile globs', () => {
+  it.each([
+    ['full profile', ALL, false, ALL, ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file', 'execute_command']],
+    ['no write_file', ['read_file', 'edit_file'] as ForgeToolName[], false, ['read_file', 'edit_file'], ['read_file', 'edit_file']],
+    ['readOnly drops every write tool even if listed', ALL, true, ['read_file', 'list_directory', 'search_codebase'], ['read_file', 'list_directory', 'search_codebase']],
+    ['empty tools', [] as ForgeToolName[], false, [], []],
+    ['only run_command', ['run_command'] as ForgeToolName[], false, ['run_command'], ['execute_command']],
+  ])('%s', (_label, tools, readOnly, forgeTools, agentTools) => {
+    const result = computeEffectivePermissions(profile(tools, [], readOnly), { fileOwnership: ['src/**'] })
+    expect(result.forgeTools).toEqual(forgeTools)
+    expect(result.agentTools).toEqual(agentTools)
+    expect(result.narrowing.allowedTools).toEqual(forgeTools)
+    expect(result.readOnly).toBe(readOnly)
+  })
+
+  it('tool order is the canonical ceiling order and never exceeds the ceiling', () => {
+    const result = computeEffectivePermissions(
+      { toolPermissions: ['run_command', 'read_file', 'nonsense' as ForgeToolName], filesystem: { writableGlobs: [], readOnly: false } },
+      { fileOwnership: [] }
+    )
+    expect(result.forgeTools).toEqual(['read_file', 'run_command'])
+  })
+
+  const matrix: Array<{ label: string; task: string[]; globs: string[]; readOnly: boolean; path: string; writable: boolean }> = [
+    { label: 'empty profile globs => task ownership only (inside)', task: ['src/**'], globs: [], readOnly: false, path: 'src/a.ts', writable: true },
+    { label: 'empty profile globs => task ownership only (outside)', task: ['src/**'], globs: [], readOnly: false, path: 'docs/a.md', writable: false },
+    { label: 'intersection: both match', task: ['src/**'], globs: ['src/api/**'], readOnly: false, path: 'src/api/x.ts', writable: true },
+    { label: 'intersection: task only', task: ['src/**'], globs: ['src/api/**'], readOnly: false, path: 'src/ui/x.ts', writable: false },
+    { label: 'intersection: profile only', task: ['src/**'], globs: ['**'], readOnly: false, path: 'README.md', writable: false },
+    { label: 'no task ownership => nothing', task: [], globs: ['**'], readOnly: false, path: 'src/a.ts', writable: false },
+    { label: 'readOnly => nothing', task: ['**'], globs: [], readOnly: true, path: 'src/a.ts', writable: false },
+    { label: '.git never writable even with **', task: ['**'], globs: ['**'], readOnly: false, path: '.git/config', writable: false },
+    { label: 'nested .git never writable', task: ['**'], globs: ['**'], readOnly: false, path: 'src/.git/hooks/pre-commit', writable: false },
+    { label: 'case-variant .GIT never writable', task: ['**'], globs: ['**'], readOnly: false, path: '.GIT/config', writable: false },
+    { label: 'secrets never writable', task: ['**'], globs: ['**'], readOnly: false, path: 'config/.env', writable: false },
+    { label: 'traversal never writable', task: ['**'], globs: ['**'], readOnly: false, path: 'src/../../x', writable: false },
+    { label: 'invalid task glob targeting .git is dropped', task: ['.git/**'], globs: [], readOnly: false, path: '.git/x', writable: false },
+    { label: 'absolute task glob is dropped', task: ['/etc/**'], globs: [], readOnly: false, path: 'etc/passwd', writable: false },
+  ]
+
+  it.each(matrix)('$label', ({ task, globs, readOnly, path, writable }) => {
+    const tools: ForgeToolName[] = readOnly ? ['read_file'] : ALL
+    const result = computeEffectivePermissions(profile(tools, globs, readOnly), { fileOwnership: task })
+    expect(isWritableUnderNarrowing(path, result.narrowing)).toBe(writable)
+  })
+
+  it('agent-record ownership is the valid task ownership, or nothing for a read-only profile', () => {
+    expect(computeEffectivePermissions(profile(ALL, ['src/**']), { fileOwnership: ['src/**', '.git/**'] }).writableOwnership).toEqual(['src/**'])
+    expect(computeEffectivePermissions(profile(['read_file'], [], true), { fileOwnership: ['src/**'] }).writableOwnership).toEqual([])
+  })
+})
+
+describe('task prompt and approval follow-up', () => {
+  const task = {
+    id: 'task-1',
+    objective: 'Add the widget',
+    description: 'Make a widget.',
+    acceptanceCriteria: ['widget exists'],
+    expectedOutput: 'src/widget.ts',
+    fileOwnership: ['src/**'],
+  }
+
+  it('starts with the snapshot instructions and states the task contract, scope and Forge-only rules', () => {
+    const permissions = computeEffectivePermissions(profile(['read_file', 'write_file'], ['src/**']), task)
+    const prompt = buildTaskPrompt({
+      profile: { id: 'p1', version: 3, name: 'Coder', role: 'backend', systemInstructions: 'SNAPSHOT-INSTRUCTIONS' },
+      task,
+      permissions,
+    })
+    expect(prompt.startsWith('SNAPSHOT-INSTRUCTIONS')).toBe(true)
+    for (const fragment of ['task-1', 'Add the widget', 'Make a widget.', '- widget exists', 'src/widget.ts', 'p1@3', 'forge_read_file, forge_write_file', 'Native tools']) {
+      expect(prompt).toContain(fragment)
+    }
+    expect(prompt).not.toContain('forge_run_command')
+  })
+
+  it('tells a read-only agent it cannot write', () => {
+    const permissions = computeEffectivePermissions(profile(['read_file'], [], true), task)
+    const prompt = buildTaskPrompt({ profile: { id: 'p', version: 1, name: 'R', role: 'reviewer', systemInstructions: '' }, task, permissions })
+    expect(prompt).toContain('READ-ONLY')
+  })
+
+  it('approval follow-up asks for an identical single re-issue only when approved', () => {
+    const text = buildApprovalFollowUp([
+      { approvalId: 'a1', approval: null, outcome: 'approved' },
+      { approvalId: 'a2', approval: null, outcome: 'rejected' },
+    ])
+    expect(text).toContain('approvalId "a1": APPROVED')
+    expect(text).toContain('approvalId "a1"')
+    expect(text).toContain('approvalId "a2": REJECTED')
+    expect(text).toContain('Do not run this command again')
+  })
+})
