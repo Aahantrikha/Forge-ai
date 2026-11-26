@@ -178,6 +178,7 @@ const api: ForgeApi = {
     pause: (request) => invokeForge(IpcChannels.workflowPause, request),
     resume: (request) => invokeForge(IpcChannels.workflowResume, request),
     cancel: (request) => invokeForge(IpcChannels.workflowCancel, request),
+    renewExecutionApproval: (request) => invokeForge(IpcChannels.workflowRenewExecutionApproval, request),
   },
   profile: {
     list: (request) => invokeForge(IpcChannels.profileList, request),

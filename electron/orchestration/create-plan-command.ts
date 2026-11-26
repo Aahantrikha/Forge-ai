@@ -13,6 +13,7 @@ import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
 import { PlanningEngine, PlanningEngineError } from '../planning/planning-engine'
 import type { PlanningConfig } from '../planning/planning-config'
+import { dependencyIssueCodes } from '../planning/planner-io'
 import type { ProjectContextBuilder } from '../planning/project-context-builder'
 import { readRepositoryHead } from './git-repository'
 import { planFingerprint, type PlanMaterializationService } from './plan-materialization-service'
@@ -87,10 +88,23 @@ export function namespacePlanTaskIds(plan: PlanArtifact, workflowId: string): Pl
   }
 }
 
+/** `<schema path>: <code>` with a strict charset; anything else is dropped. */
+const SAFE_CODE = /^[A-Za-z0-9_.?-]{1,120}: [a-z_]{1,64}$/
+
+/**
+ * Model-free diagnostics of a planning failure. NEVER uses PlanningEngineError
+ * `issues` (they may quote model-chosen text, e.g. an unrecognized key);
+ * only the stage and structured codes (schema path + zod issue code / fixed
+ * categories), each re-checked against SAFE_CODE.
+ */
+export function safePlanningCodes(error: PlanningEngineError): string[] {
+  return error.codes.filter((code) => SAFE_CODE.test(code)).slice(0, 10)
+}
+
 function failureReason(error: unknown): { reason: string; stage: string | null; issues: string[] } {
   if (error instanceof PlanningEngineError) {
-    const issues = error.issues.slice(0, 10).map((issue) => boundedReason(issue).slice(0, 500))
-    const reason = boundedReason(`Planning failed during ${error.stage}${issues.length ? `: ${issues.slice(0, 3).join('; ')}` : '.'}`)
+    const issues = safePlanningCodes(error)
+    const reason = `Planning failed during ${error.stage}${issues.length ? `: ${issues.slice(0, 3).join('; ')}` : '.'}`
     return { reason, stage: error.stage, issues }
   }
   if (error instanceof ForgeErrorImpl) {
@@ -233,7 +247,7 @@ export class CreatePlanCommand {
       // Step 5: validation (schema + dependency graph) of exactly what will be persisted.
       const validated = validatePlanArtifact(namespacePlanTaskIds(proposed, workflow.id))
       if (!validated.valid) {
-        throw new PlanningEngineError('PROVIDER_ERROR', 'invalid_model_output', validated.issues)
+        throw new PlanningEngineError('PROVIDER_ERROR', 'invalid_model_output', validated.issues, {}, dependencyIssueCodes(validated.issues))
       }
       this.throwIfCancelled(run, workflow.id)
 
@@ -263,6 +277,14 @@ export class CreatePlanCommand {
       const cancelled = signal.aborted || error instanceof PlanningCancelledError
       this.recordFailure(workflow.id, error, cancelled)
       if (cancelled) throw new PlanningCancelledError(workflow.id)
+      if (error instanceof PlanningEngineError) {
+        // Re-thrown without the engine's free-text issues: only stage + safe codes cross to IPC.
+        throw new ForgeErrorImpl(error.code, `Planning failed during ${error.stage}.`, {
+          workflowId: workflow.id,
+          stage: error.stage,
+          issues: safePlanningCodes(error),
+        })
+      }
       throw error
     } finally {
       if (sessionId) await this.closeSession(sessionId)
@@ -344,6 +366,25 @@ export class CreatePlanCommand {
     this.recordFailure(workflowId, null, true)
     const after = this.options.repositories.workflows.getById(workflowId)
     return { workflowId, status: after?.status ?? workflow.status, cancelled: after?.status === 'cancelled' }
+  }
+
+  /**
+   * Shutdown: aborts every in-flight planner run (each unwinds to 'cancelled'
+   * and closes its planner session) and waits for them, bounded by timeoutMs.
+   */
+  async abortAll(timeoutMs = 5_000): Promise<void> {
+    const runs = [...this.byProject.values()]
+    for (const run of runs) run.controller.abort()
+    if (runs.length === 0) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      Promise.allSettled(runs.map((run) => run.done)),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+    if (timer) clearTimeout(timer)
   }
 
   /** Startup: a 'planning' workflow with no live run can never finish; fail it. */

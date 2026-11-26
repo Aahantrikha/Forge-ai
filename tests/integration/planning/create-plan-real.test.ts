@@ -19,7 +19,6 @@ import { ProviderRegistry } from '../../../electron/models/provider-registry'
 import { OpencodeRuntime } from '../../../electron/opencode/opencode-runtime'
 import type { SecurityRecord } from '../../../electron/opencode/permission-mediator'
 import { createWorkflowServices, type WorkflowServices } from '../../../electron/orchestration/workflow-services'
-import { ApprovalService } from '../../../electron/security/approval-service'
 import { git, initRepository } from './harness'
 
 const live = process.env.FORGE_OPENCODE_INTEGRATION === '1' && process.env.FORGE_OPENCODE_MODEL === '1'
@@ -37,6 +36,7 @@ describe.skipIf(!live)('create-plan against the real hardened OpenCode stack (op
   const records: SecurityRecord[] = []
   const agentEvents: AgentEvent[] = []
   const createdProfiles: unknown[] = []
+  const confirmations: string[] = []
 
   beforeAll(async () => {
     base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-bc-real-')))
@@ -63,7 +63,13 @@ describe.skipIf(!live)('create-plan against the real hardened OpenCode stack (op
     services = createWorkflowServices({
       context,
       gateway,
-      approvals: new ApprovalService(context.repositories, context.events),
+      // The native dialog is replaced by a scripted human who confirms (and is recorded).
+      confirmation: {
+        confirm: async (request) => {
+          confirmations.push(request.kind)
+          return true
+        },
+      },
       plannerModelId: MODEL,
       planningTimeoutMs: 300_000,
     })
@@ -99,6 +105,8 @@ describe.skipIf(!live)('create-plan against the real hardened OpenCode stack (op
         length: text.length,
         head: text.slice(0, 240),
         tail: text.slice(-160),
+        providerErrors: agentEvents.flatMap((event) => (event.type === 'error' ? [event.error.slice(0, 300)] : [])),
+        statuses: agentEvents.flatMap((event) => (event.type === 'status' ? [event.status] : [])),
       })
     )
     const [workflow] = context.repositories.workflows.listByProject(project.id)
@@ -160,8 +168,9 @@ describe.skipIf(!live)('create-plan against the real hardened OpenCode stack (op
     expect(records.filter((record) => record.kind === 'profile_violation')).toEqual([])
 
     // Approval is bound to the fingerprint and does not start anything.
-    const approval = services.review.approve(workflow.id, plan.planFingerprint)
-    expect(approval.executionStarted).toBe(false)
+    const approval = await services.review.approve(workflow.id, plan.planFingerprint)
+    expect(approval).toMatchObject({ approved: true, executionStarted: false })
+    expect(confirmations).toEqual(['approve_plan'])
     expect(context.repositories.workflows.getById(workflow.id)!.status).toBe('awaiting_approval')
     expect(services.review.isApproved(workflow.id)).toBe(true)
   }, 360_000)

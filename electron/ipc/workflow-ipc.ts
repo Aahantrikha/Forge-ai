@@ -1,5 +1,5 @@
 import type { z } from 'zod'
-import type { AssignmentPolicy } from '../../src/shared/domain'
+import { toProjectView, type AssignmentPolicy } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import { IpcChannels, type IpcChannel } from '../../src/shared/ipc'
 import { encodeIpcError } from '../../src/shared/ipc-errors'
@@ -15,7 +15,7 @@ export interface IpcMainLike {
 
 export interface WorkflowIpcDependencies {
   services: WorkflowServices
-  repositories: Pick<Repositories, 'workflows' | 'agentProfiles'>
+  repositories: Pick<Repositories, 'workflows' | 'agentProfiles' | 'tasks'>
   /** Opens the native folder picker in main. Returns null when cancelled. */
   pickProjectDirectory: () => Promise<string | null>
   log?: ErrorLogger
@@ -34,6 +34,7 @@ export const WORKFLOW_IPC_CHANNELS = [
   IpcChannels.workflowPause,
   IpcChannels.workflowResume,
   IpcChannels.workflowCancel,
+  IpcChannels.workflowRenewExecutionApproval,
   IpcChannels.profileList,
   IpcChannels.profileGet,
   IpcChannels.profileCreate,
@@ -104,7 +105,7 @@ export function registerWorkflowIpc(ipc: IpcMainLike, deps: WorkflowIpcDependenc
   )
   route(IpcChannels.workflowGetPlan, IpcArgs.workflowGetPlan, ([request]) => services.review.getPlan(request.workflowId))
   route(IpcChannels.workflowApprovePlan, IpcArgs.workflowApprovePlan, ([request]) =>
-    services.review.approve(request.workflowId, request.planFingerprint, USER)
+    services.review.approve(request.workflowId, request.planFingerprint)
   )
   route(IpcChannels.workflowRejectPlan, IpcArgs.workflowRejectPlan, ([request]) =>
     services.control.reject(request.workflowId, request.reason, USER)
@@ -115,6 +116,9 @@ export function registerWorkflowIpc(ipc: IpcMainLike, deps: WorkflowIpcDependenc
   route(IpcChannels.workflowPause, IpcArgs.workflowPause, ([request]) => services.control.pause(request.workflowId, request.reason, USER))
   route(IpcChannels.workflowResume, IpcArgs.workflowResume, ([request]) => services.control.resume(request.workflowId, USER))
   route(IpcChannels.workflowCancel, IpcArgs.workflowCancel, ([request]) => services.control.cancel(request.workflowId, request.reason, USER))
+  route(IpcChannels.workflowRenewExecutionApproval, IpcArgs.workflowRenewExecutionApproval, ([request]) =>
+    services.control.renewExecutionApproval(request.workflowId)
+  )
 
   // Agent Profiles
   route(IpcChannels.profileList, IpcArgs.profileList, ([request]) => services.profiles.list({ includeArchived: request?.includeArchived ?? false }))
@@ -136,19 +140,41 @@ export function registerWorkflowIpc(ipc: IpcMainLike, deps: WorkflowIpcDependenc
   route(IpcChannels.assignmentSuggest, IpcArgs.assignmentSuggest, ([request]) =>
     services.assignments.suggest(request.taskId, request.limit === undefined ? {} : { limit: request.limit })
   )
+  // Assignment changes of an executing/paused workflow are confirmed natively in main
+  // (WorkflowControlService.guardAssignmentChange) and then require a renewed
+  // execution_start confirmation before any further task may start.
+  const workflowOfTask = (taskId: string) => repositories.tasks.getById(taskId)?.workflowId ?? null
+  const describeTask = (taskId: string) => {
+    const task = repositories.tasks.getById(taskId)
+    return task ? `task "${task.objective}"` : `task ${taskId}`
+  }
   route(IpcChannels.assignmentAssignManual, IpcArgs.assignmentAssignManual, ([request]) =>
-    services.assignments.assignManual(request.taskId, request.profileId, USER, {
-      ...(request.version !== undefined ? { version: request.version } : {}),
-      ...(request.rationale !== undefined ? { rationale: request.rationale } : {}),
-    })
+    services.control.guardAssignmentChange(
+      workflowOfTask(request.taskId),
+      `Assign ${describeTask(request.taskId)} to profile ${request.profileId}${request.version ? `@v${request.version}` : ''}.`,
+      () =>
+        services.assignments.assignManual(request.taskId, request.profileId, USER, {
+          ...(request.version !== undefined ? { version: request.version } : {}),
+          ...(request.rationale !== undefined ? { rationale: request.rationale } : {}),
+        })
+    )
   )
   route(IpcChannels.assignmentAcceptSuggestion, IpcArgs.assignmentAcceptSuggestion, ([request]) =>
-    services.assignments.acceptSuggestion(request.taskId, request.profileId, USER, request.version === undefined ? {} : { version: request.version })
+    services.control.guardAssignmentChange(
+      workflowOfTask(request.taskId),
+      `Accept the suggestion to assign ${describeTask(request.taskId)} to profile ${request.profileId}.`,
+      () =>
+        services.assignments.acceptSuggestion(request.taskId, request.profileId, USER, request.version === undefined ? {} : { version: request.version })
+    )
   )
   route(IpcChannels.assignmentAutoAssign, IpcArgs.assignmentAutoAssign, ([request]) => {
     // Narrowing only restricts the stored policy, but it must still name stored profiles.
     assertKnownProfiles(repositories, request.narrowing?.allowedProfileIds, false)
-    return services.assignments.autoAssign(request.workflowId, request.narrowing as Partial<AssignmentPolicy> | undefined)
+    return services.control.guardAssignmentChange(
+      request.workflowId,
+      'Automatically assign unassigned tasks within the stored assignment policy (the outcome is shown for confirmation afterwards).',
+      () => services.assignments.autoAssign(request.workflowId, request.narrowing as Partial<AssignmentPolicy> | undefined)
+    )
   })
   route(IpcChannels.assignmentSetPolicy, IpcArgs.assignmentSetPolicy, ([request]) => {
     assertKnownProfiles(repositories, request.policy.allowedProfileIds, true)
@@ -160,16 +186,21 @@ export function registerWorkflowIpc(ipc: IpcMainLike, deps: WorkflowIpcDependenc
     }
     return services.assignments.getEffectivePolicy(request.workflowId)
   })
-  route(IpcChannels.assignmentRevoke, IpcArgs.assignmentRevoke, ([request]) => services.assignments.revoke(request.taskId, request.reason, USER))
+  route(IpcChannels.assignmentRevoke, IpcArgs.assignmentRevoke, ([request]) =>
+    services.control.guardAssignmentChange(workflowOfTask(request.taskId), `Revoke the assignment of ${describeTask(request.taskId)}.`, () =>
+      services.assignments.revoke(request.taskId, request.reason, USER)
+    )
+  )
   route(IpcChannels.assignmentList, IpcArgs.assignmentList, ([request]) =>
     services.assignments.listAssignments(request.workflowId, { activeOnly: request.activeOnly ?? false })
   )
 
   // Projects: the path comes only from the native folder picker in main.
-  route(IpcChannels.projectList, IpcArgs.projectList, () => services.projects.list())
+  // Projects cross to the renderer without their filesystem path (ProjectView).
+  route(IpcChannels.projectList, IpcArgs.projectList, () => services.projects.list().map(toProjectView))
   route(IpcChannels.projectRegister, IpcArgs.projectRegister, async () => {
     const picked = await deps.pickProjectDirectory()
     if (!picked) return null
-    return services.projects.registerPath(picked)
+    return toProjectView(await services.projects.registerPath(picked))
   })
 }

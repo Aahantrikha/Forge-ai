@@ -68,8 +68,9 @@ import type {
   ProfileListRequest,
   ProfileRef,
   ProfileUpdateRequest,
-  Project,
+  ProjectView,
   RejectPlanRequest,
+  RenewExecutionApprovalResult,
   RendererSpawnAgentRequest,
   RevokeAssignmentRequest,
   SetAssignmentPolicyRequest,
@@ -210,6 +211,7 @@ export const IpcChannels = {
   workflowPause: 'forge:workflow:pause',
   workflowResume: 'forge:workflow:resume',
   workflowCancel: 'forge:workflow:cancel',
+  workflowRenewExecutionApproval: 'forge:workflow:renew-execution-approval',
 
   // Agent Profile channels (M5.2-H)
   profileList: 'forge:profile:list',
@@ -332,7 +334,7 @@ export interface ForgeApi {
     list(request?: WorkflowListRequest): Promise<Workflow[]>
     get(request: WorkflowRef): Promise<WorkflowDetail>
     getPlan(request: WorkflowRef): Promise<PlanReadModel>
-    /** Explicit approval of the exact plan fingerprint. Never starts execution. */
+    /** Main shows a native confirmation; recorded only on confirm. Bound to the exact fingerprint. Never starts execution. */
     approvePlan(request: ApprovePlanRequest): Promise<ApprovePlanResult>
     rejectPlan(request: RejectPlanRequest): Promise<WorkflowControlResult>
     /** Requires an approved plan and an active assignment per task. Dispatch is not enabled yet. */
@@ -340,6 +342,8 @@ export interface ForgeApi {
     pause(request: WorkflowDecisionRequest): Promise<WorkflowControlResult>
     resume(request: WorkflowRef): Promise<WorkflowControlResult>
     cancel(request: WorkflowDecisionRequest): Promise<WorkflowControlResult | CancelPlanningResult>
+    /** Main shows a native confirmation of the current task -> profile@version set of a started workflow. */
+    renewExecutionApproval(request: WorkflowRef): Promise<RenewExecutionApprovalResult>
   }
   profile: {
     list(request?: ProfileListRequest): Promise<AgentProfile[]>
@@ -363,9 +367,9 @@ export interface ForgeApi {
     list(request: AssignmentListRequest): Promise<TaskAssignment[]>
   }
   project: {
-    list(): Promise<Project[]>
-    /** Opens the native folder picker in main; returns null if cancelled. No path is sent by the renderer. */
-    register(): Promise<Project | null>
+    list(): Promise<ProjectView[]>
+    /** Opens the native folder picker in main; returns null if cancelled. No path crosses the boundary either way. */
+    register(): Promise<ProjectView | null>
   }
   events: {
     /** Subscribe to durable, enriched Forge domain events from the main process. */

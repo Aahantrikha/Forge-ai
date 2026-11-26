@@ -23,6 +23,7 @@ import { ModelGateway } from '../../../electron/models/model-gateway'
 import type { ProviderCreateSessionOptions, ProviderSubmitPromptOptions } from '../../../electron/models/provider-adapter'
 import { ProviderRegistry } from '../../../electron/models/provider-registry'
 import { createWorkflowServices, type WorkflowServices } from '../../../electron/orchestration/workflow-services'
+import type { HumanConfirmationRequest } from '../../../electron/orchestration/human-confirmation'
 import { ApprovalService } from '../../../electron/security/approval-service'
 import { FakeRuntime } from '../../unit/opencode/fake-opencode'
 
@@ -106,7 +107,12 @@ export class Harness {
   readonly runtime: FakeRuntime
   readonly adapter: OpencodeAdapter
   readonly gateway: ModelGateway
+  /** For tests that forge approval rows directly (not used by the services). */
   readonly approvals: ApprovalService
+  /** Every native confirmation main would have shown, in order. */
+  readonly confirmations: HumanConfirmationRequest[] = []
+  /** Answer of the fake human for the next confirmations (default: confirm). */
+  confirmAnswer: boolean | ((request: HumanConfirmationRequest) => boolean | Promise<boolean>) = true
   readonly services: WorkflowServices
   readonly agentEvents: AgentEvent[] = []
   readonly createdProfiles: Array<ProviderCreateSessionOptions['executionProfile']> = []
@@ -152,7 +158,12 @@ export class Harness {
     this.services = createWorkflowServices({
       context: this.context,
       gateway: this.gateway,
-      approvals: this.approvals,
+      confirmation: {
+        confirm: async (request) => {
+          this.confirmations.push(request)
+          return typeof this.confirmAnswer === 'function' ? this.confirmAnswer(request) : this.confirmAnswer
+        },
+      },
       ...(options.approvalTtlMs !== undefined ? { approvalTtlMs: options.approvalTtlMs } : {}),
       planningTimeoutMs: options.planningTimeoutMs ?? 20_000,
     })
@@ -170,9 +181,14 @@ export class Harness {
   respondWith(text: string | ((goal: string) => string), goal?: string): void {
     this.responder = ({ sessionId, directory }) => {
       const body = typeof text === 'function' ? text(goal ?? '') : text
+      // Planner answer text is only taken from parts announced as 	ext.
+      this.runtime.server.emit(directory, {
+        type: 'message.part.updated',
+        properties: { sessionID: sessionId, part: { id: 'prt_text_1', type: 'text', sessionID: sessionId } },
+      })
       this.runtime.server.emit(directory, {
         type: 'message.part.delta',
-        properties: { sessionID: sessionId, messageID: 'msg_1', delta: body },
+        properties: { sessionID: sessionId, messageID: 'msg_1', partID: 'prt_text_1', field: 'text', delta: body },
       })
       this.runtime.server.emit(directory, { type: 'session.status', properties: { sessionID: sessionId, status: { type: 'idle' } } })
     }

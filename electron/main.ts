@@ -17,6 +17,7 @@ import { IpcArgs, validateArgs } from './ipc/validation'
 import { registerWorkflowIpc } from './ipc/workflow-ipc'
 import { createWorkflowServices } from './orchestration/workflow-services'
 import { isPlannerProviderEvent } from './orchestration/create-plan-command'
+import { createDialogConfirmation } from './orchestration/human-confirmation'
 import { ModelGateway } from './models/model-gateway'
 import { ProviderRegistry } from './models/provider-registry'
 import { OpencodeRuntime, securityRecordToEvent } from './opencode/opencode-runtime'
@@ -132,10 +133,16 @@ const commandPolicy = new CommandPolicy(approvalService)
 // M5.2-H: trusted create-plan, plan review/approval (bound to E1's
 // PlanApprovalGate), profiles and assignments. Seeds built-in profiles and
 // fails planning runs orphaned by a previous process (both idempotent).
+// Plan approval, execution start and running-workflow assignment changes are
+// confirmed by the human in a native dialog owned by main (same model as the
+// approval:required flow below); the renderer can only ask.
 const workflowServices = createWorkflowServices({
   context: forge,
   gateway: modelGateway,
-  approvals: approvalService,
+  confirmation: createDialogConfirmation(
+    (options, parent) => (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options)),
+    () => (win && !win.isDestroyed() ? win : null)
+  ),
 })
 const worktreeManager = new WorktreeManager({
   repositories: forge.repositories,

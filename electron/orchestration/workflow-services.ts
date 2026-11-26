@@ -3,9 +3,9 @@ import { AssignmentService, createPlanSuggestedRoleResolver } from '../agents/pr
 import type { ForgeContext } from '../context'
 import { ProjectContextBuilder } from '../planning/project-context-builder'
 import type { PlanningConfig } from '../planning/planning-config'
-import type { ApprovalService } from '../security/approval-service'
 import { createAssignmentEventPublisher } from './assignment-event-bridge'
 import { CreatePlanCommand, type PlannerGateway } from './create-plan-command'
+import type { HumanConfirmation } from './human-confirmation'
 import { PlanReviewService } from './plan-review-service'
 import { ProjectRegistry } from './project-registry'
 import { WorkflowControlService } from './workflow-control-service'
@@ -13,7 +13,8 @@ import { WorkflowControlService } from './workflow-control-service'
 export interface WorkflowServicesOptions {
   context: Pick<ForgeContext, 'database' | 'repositories' | 'events' | 'planArtifacts' | 'planMaterializer' | 'logger'>
   gateway: PlannerGateway
-  approvals: ApprovalService
+  /** Main-owned native confirmation (production: Electron dialog on the main window). */
+  confirmation: HumanConfirmation
   plannerModelId?: string
   planningTimeoutMs?: number
   planningConfig?: PlanningConfig
@@ -55,9 +56,10 @@ export function createWorkflowServices(options: WorkflowServicesOptions): Workfl
 
   const projects = new ProjectRegistry(repositories)
   const review = new PlanReviewService({
+    database,
     repositories,
     events,
-    approvals: options.approvals,
+    confirmation: options.confirmation,
     ...(options.approvalTtlMs !== undefined ? { approvalTtlMs: options.approvalTtlMs } : {}),
   })
   const createPlan = new CreatePlanCommand({
@@ -82,9 +84,12 @@ export function createWorkflowServices(options: WorkflowServicesOptions): Workfl
     events,
     review,
     createPlan,
+    confirmation: options.confirmation,
     onError: (error, context) =>
       logger.warn('workflow:scheduler-error', { context, message: error instanceof Error ? error.message : String(error) }),
   })
+
+  review.setExecutionGate(control.executionApprovals)
 
   return {
     projects,
@@ -93,6 +98,10 @@ export function createWorkflowServices(options: WorkflowServicesOptions): Workfl
     control,
     profiles,
     assignments,
-    dispose: () => control.dispose(),
+    // Quit: abort in-flight planner runs (each closes its planner session), then stop the scheduler.
+    dispose: async () => {
+      await createPlan.abortAll()
+      await control.dispose()
+    },
   }
 }

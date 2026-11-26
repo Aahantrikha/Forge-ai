@@ -5,7 +5,7 @@ import { ASSIGNMENT_LIMITS, AssignmentPolicySchema, Sha256HexSchema, type Assign
 import { IdSchema } from './ids'
 import { CreatePlanRequestSchema } from './planning'
 import type { ExecutionLimits, Task, TaskStatus, TaskType } from './task'
-import type { Workflow, WorkflowStatus } from './workflow'
+import type { Project, Workflow, WorkflowStatus } from './workflow'
 
 /**
  * Renderer-facing request contracts for the workflow / plan / profile /
@@ -193,6 +193,8 @@ export interface PlanReadModel {
   unassignedTaskIds: string[]
   approval: PlanApprovalView | null
   approved: boolean
+  /** ExecutionStartGate: the current plan + active assignment set was confirmed by the human. */
+  executionApproved: boolean
   /** Agent dispatch is not wired yet (a later task). */
   dispatchEnabled: false
 }
@@ -223,13 +225,53 @@ export interface CancelPlanningResult {
   cancelled: boolean
 }
 
-export interface ApprovePlanResult {
-  approvalId: string
+/**
+ * Approval is recorded only after an explicit confirmation in a native dialog
+ * shown by main. A declined dialog records nothing.
+ */
+export type ApprovePlanResult =
+  | {
+      approved: true
+      approvalId: string
+      workflowId: string
+      planFingerprint: string
+      workflowStatus: WorkflowStatus
+      /** Approval never starts execution. */
+      executionStarted: false
+    }
+  | {
+      approved: false
+      reason: 'user_declined'
+      workflowId: string
+      planFingerprint: string
+      workflowStatus: WorkflowStatus
+      executionStarted: false
+    }
+
+export interface RenewExecutionApprovalResult {
   workflowId: string
-  planFingerprint: string
-  workflowStatus: WorkflowStatus
-  /** Approval never starts execution. */
-  executionStarted: false
+  /** True when the current plan + assignment set is confirmed (ExecutionStartGate). */
+  executionApproved: boolean
+  reason?: 'user_declined' | 'already_approved'
+}
+
+/** Project as seen by the renderer: no filesystem path. */
+export interface ProjectView {
+  id: string
+  name: string
+  defaultBranch: string | null
+  repoRemote: string | null
+  lastOpenedAt: number
+}
+
+export function toProjectView(project: Project): ProjectView {
+  return {
+    id: project.id,
+    name: project.name,
+    defaultBranch: project.defaultBranch,
+    repoRemote: project.repoRemote,
+    lastOpenedAt: project.lastOpenedAt,
+  }
 }
 
 export interface WorkflowControlResult {
@@ -251,5 +293,10 @@ export type WorkflowStartExecutionResult =
       started: false
       reason: 'unassigned_tasks'
       unassignedTasks: Array<{ taskId: string; title: string | null }>
+      dispatchEnabled: false
+    }
+  | {
+      started: false
+      reason: 'user_declined'
       dispatchEnabled: false
     }

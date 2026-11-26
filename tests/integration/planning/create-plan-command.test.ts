@@ -6,7 +6,7 @@ import type {
   ApprovePlanResult,
   CreatePlanCommandResult,
   PlanReadModel,
-  Project,
+  ProjectView,
   TaskAssignment,
   WorkflowControlResult,
   WorkflowDetail,
@@ -177,7 +177,8 @@ describe('workflow:create-plan — renderer supplies only { projectId, goal } (B
     await expectIpcError(h.invoke(IpcChannels.workflowCreatePlan, { projectId, goal: GOAL }), 'PROVIDER_ERROR')
     const [workflow] = h.context.repositories.workflows.listByProject(projectId)
     expect(workflow.status).toBe('failed')
-    expect(workflow.failureReason).toMatch(/invalid_model_output/)
+    // Built from stage + model-free codes only (review MAJOR-1).
+    expect(workflow.failureReason).toBe('Planning failed during invalid_model_output: output: malformed_json')
     // Raw model output never reaches the persisted reason or events.
     expect(workflow.failureReason).not.toContain('Sure! Here is your plan')
     const events = h.context.repositories.events.listByWorkflow(workflow.id)
@@ -329,7 +330,9 @@ describe('plan read model, approval and execution start (BC-3, BC-4)', () => {
       workflowId: created.workflowId,
       planFingerprint: plan.planFingerprint,
     })
-    expect(approved).toMatchObject({ workflowStatus: 'awaiting_approval', executionStarted: false, planFingerprint: plan.planFingerprint })
+    expect(approved).toMatchObject({ approved: true, workflowStatus: 'awaiting_approval', executionStarted: false, planFingerprint: plan.planFingerprint })
+    if (!approved.approved) throw new Error('unreachable')
+    expect(h.confirmations.map((request) => request.kind)).toEqual(['approve_plan'])
     const record = h.context.repositories.approvals.getById(approved.approvalId)!
     expect(record).toMatchObject({
       actionType: 'plan',
@@ -349,7 +352,7 @@ describe('plan read model, approval and execution start (BC-3, BC-4)', () => {
     expect((await getPlan()).approved).toBe(true)
     // Approving again is idempotent.
     const again = await h.invoke<ApprovePlanResult>(IpcChannels.workflowApprovePlan, { workflowId: created.workflowId, planFingerprint: plan.planFingerprint })
-    expect(again.approvalId).toBe(approved.approvalId)
+    expect(again.approved && again.approvalId).toBe(approved.approvalId)
   })
 
   it('rejects a stale or wrong fingerprint and a workflow that is not awaiting approval', async () => {
@@ -371,6 +374,7 @@ describe('plan read model, approval and execution start (BC-3, BC-4)', () => {
       workflowId: created.workflowId,
       planFingerprint: created.planFingerprint,
     })
+    if (!approved.approved) throw new Error('unreachable')
     expect(h.services.review.isApproved(created.workflowId)).toBe(true)
 
     // Expired.
@@ -404,7 +408,7 @@ describe('plan read model, approval and execution start (BC-3, BC-4)', () => {
     await h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: 'builtin:backend' })
     const refused = await h.invoke<WorkflowStartExecutionResult>(IpcChannels.workflowStartExecution, { workflowId: created.workflowId })
     expect(refused).toMatchObject({ started: false, reason: 'unassigned_tasks', dispatchEnabled: false })
-    if (refused.started) throw new Error('unreachable')
+    if (refused.started || refused.reason !== 'unassigned_tasks') throw new Error('unreachable')
     expect(refused.unassignedTasks.map((task) => task.title)).toEqual(['Build the UI', 'Test everything'])
     expect(h.context.repositories.workflows.getById(created.workflowId)!.status).toBe('awaiting_approval')
 
@@ -435,6 +439,7 @@ describe('plan read model, approval and execution start (BC-3, BC-4)', () => {
       workflowId: created.workflowId,
       planFingerprint: created.planFingerprint,
     })
+    if (!approved.approved) throw new Error('unreachable')
     const result = await h.invoke<WorkflowControlResult>(IpcChannels.workflowRejectPlan, { workflowId: created.workflowId, reason: 'Too broad' })
     expect(result.workflow).toMatchObject({ status: 'cancelled', failureReason: 'Plan rejected: Too broad' })
     expect(h.context.repositories.tasks.listByWorkflow(created.workflowId).every((task) => task.status === 'cancelled')).toBe(true)
@@ -466,7 +471,7 @@ describe('plan read model, approval and execution start (BC-3, BC-4)', () => {
     const mine = await h.invoke<Array<{ id: string }>>(IpcChannels.workflowList, { projectId })
     expect(mine).toHaveLength(1)
     await expectIpcError(h.invoke(IpcChannels.workflowList, { projectId, path: 'x' }), 'INVALID_ARGUMENT')
-    const projects = await h.invoke<Project[]>(IpcChannels.projectList)
+    const projects = await h.invoke<ProjectView[]>(IpcChannels.projectList)
     expect(projects.map((project) => project.id)).toEqual([projectId])
   })
 })

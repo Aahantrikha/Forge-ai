@@ -71,3 +71,50 @@ describe('OpencodeAdapter: planner answer text excludes reasoning', () => {
     expect(textOf(session.id)).toBe('We need produce JSON. {"ok":true}')
   })
 })
+
+describe('OpencodeAdapter: planner text filter is order-independent (review MINOR-2)', () => {
+  const part = (sessionID: string, id: string, type: string) => ({
+    type: 'message.part.updated',
+    properties: { sessionID, part: { id, type, sessionID } },
+  })
+  const delta = (sessionID: string, partID: string, text: string) => ({
+    type: 'message.part.delta',
+    properties: { sessionID, messageID: 'msg', partID, field: 'text', delta: text },
+  })
+
+  async function planner() {
+    const session = await adapter.createSession({ workspacePath: path.join(base, 'workspace'), executionProfile: 'planner', workflowId: 'w1' })
+    return { id: session.id, directory: runtime.mediator.getBinding(session.id)!.directory }
+  }
+
+  it('deltas that arrive BEFORE their part is announced are held, then dropped (reasoning) or released (text)', async () => {
+    const { id, directory } = await planner()
+    runtime.server.emit(directory, delta(id, 'prt_r', 'thinking first '))
+    runtime.server.emit(directory, delta(id, 'prt_t', '{"a":'))
+    expect(textOf(id)).toBe('')
+    runtime.server.emit(directory, part(id, 'prt_r', 'reasoning'))
+    runtime.server.emit(directory, part(id, 'prt_t', 'text'))
+    runtime.server.emit(directory, delta(id, 'prt_t', '1}'))
+    runtime.server.emit(directory, delta(id, 'prt_r', 'more thinking'))
+    expect(textOf(id)).toBe('{"a":1}')
+  })
+
+  it('never emits deltas of parts that are never announced, or of non-text parts', async () => {
+    const { id, directory } = await planner()
+    runtime.server.emit(directory, part(id, 'prt_tool', 'tool'))
+    runtime.server.emit(directory, delta(id, 'prt_tool', 'tool text'))
+    runtime.server.emit(directory, delta(id, 'prt_unknown', 'orphan text'))
+    runtime.server.emit(directory, { type: 'session.status', properties: { sessionID: id, status: { type: 'idle' } } })
+    // After settle the buffer is gone: a late announcement releases nothing.
+    runtime.server.emit(directory, part(id, 'prt_unknown', 'text'))
+    expect(textOf(id)).toBe('')
+  })
+
+  it('bounds the buffer of unannounced deltas', async () => {
+    const { id, directory } = await planner()
+    const chunk = 'x'.repeat(256 * 1024)
+    for (let index = 0; index < 6; index += 1) runtime.server.emit(directory, delta(id, 'prt_t', chunk))
+    runtime.server.emit(directory, part(id, 'prt_t', 'text'))
+    expect(textOf(id).length).toBe(4 * chunk.length)
+  })
+})

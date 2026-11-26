@@ -19,6 +19,7 @@ export const ApprovalActionSchema = z.enum([
   'remote_push',
   'command_execution',
   'worktree_cleanup',
+  'execution_start',
 ])
 
 export const ApprovalStatusSchema = z.enum([

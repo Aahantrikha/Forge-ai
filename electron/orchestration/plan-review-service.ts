@@ -21,7 +21,10 @@ import {
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { TypedEventBus } from '../coordination/event-bus'
 import type { Repositories } from '../persistence/repositories'
-import type { ApprovalService } from '../security/approval-service'
+import type { ForgeDatabase } from '../persistence/database'
+import { HUMAN_ACTOR, recordConfirmedApproval, revokeApprovedApprovals } from './confirmed-approvals'
+import type { ExecutionStartGate } from './execution-start-gate'
+import { displayText, type HumanConfirmation } from './human-confirmation'
 import { planFingerprint } from './plan-materialization-service'
 import { validatePlanArtifact } from './plan-validator'
 import type { PlanApprovalGate } from './ports'
@@ -39,9 +42,11 @@ export interface CurrentPlan {
 }
 
 export interface PlanReviewServiceOptions {
-  repositories: Pick<Repositories, 'workflows' | 'tasks' | 'artifacts' | 'approvals' | 'taskAssignments'>
+  database: ForgeDatabase
+  repositories: Pick<Repositories, 'workflows' | 'tasks' | 'artifacts' | 'approvals' | 'taskAssignments' | 'events'>
   events: TypedEventBus
-  approvals: Pick<ApprovalService, 'decide'>
+  /** Main-owned native confirmation; approval is recorded only on an explicit confirm. */
+  confirmation: HumanConfirmation
   approvalTtlMs?: number
   now?: () => number
 }
@@ -80,10 +85,16 @@ const DEFAULT_LIMITS: ExecutionLimits = { timeoutMs: 600_000, tokenBudget: 100_0
 export class PlanReviewService implements PlanApprovalGate {
   private readonly now: () => number
   private readonly approvalTtlMs: number
+  private executionGate: ExecutionStartGate | null = null
 
   constructor(private readonly options: PlanReviewServiceOptions) {
     this.now = options.now ?? Date.now
     this.approvalTtlMs = options.approvalTtlMs ?? DEFAULT_PLAN_APPROVAL_TTL_MS
+  }
+
+  /** Wired by the composition root (the execution gate depends on this service). */
+  setExecutionGate(gate: ExecutionStartGate): void {
+    this.executionGate = gate
   }
 
   private get repos() {
@@ -140,7 +151,7 @@ export class PlanReviewService implements PlanApprovalGate {
       approval.status === 'approved' &&
       approval.actionPayloadHash === current.fingerprint &&
       approval.proposedPatchRef === current.artifact.id &&
-      approval.decidedBy !== null &&
+      approval.decidedBy === HUMAN_ACTOR &&
       (approval.expiresAt === null || approval.expiresAt > this.now())
     )
   }
@@ -205,6 +216,7 @@ export class PlanReviewService implements PlanApprovalGate {
       unassignedTaskIds,
       approval: approvalView,
       approved: approvalView?.current ?? false,
+      executionApproved: this.executionGate?.isApproved(workflowId) ?? false,
       dispatchEnabled: false,
     }
   }
@@ -248,13 +260,11 @@ export class PlanReviewService implements PlanApprovalGate {
     return { workflow, tasks, planFingerprint: fingerprint, planningActive }
   }
 
-  /**
-   * Explicit user approval of the exact plan identified by `planFingerprint`.
-   * Never changes workflow status and never starts anything.
-   */
-  approve(workflowId: string, planFingerprintInput: string, actor = 'user'): ApprovePlanResult {
+
+  /** Throws unless the workflow awaits approval and `planFingerprintInput` is the CURRENT fingerprint. */
+  private approvable(workflowId: string, planFingerprintInput: string): CurrentPlan {
     const current = this.loadCurrentPlan(workflowId)
-    const { workflow, artifact, plan, fingerprint } = current
+    const { workflow, fingerprint } = current
     if (workflow.status !== 'awaiting_approval' || workflow.cancelRequestedAt) {
       throw new ForgeErrorImpl('CONFLICT', `A plan can only be approved while the workflow awaits approval (it is "${workflow.status}").`, {
         workflowId,
@@ -267,53 +277,84 @@ export class PlanReviewService implements PlanApprovalGate {
         reason: 'stale_fingerprint',
       })
     }
-    const existing = this.usableApproval(current)
-    if (existing) {
-      return { approvalId: existing.id, workflowId, planFingerprint: fingerprint, workflowStatus: workflow.status, executionStarted: false }
-    }
-
-    const affectedFiles = [...new Set(plan.tasks.flatMap((task) => task.fileOwnership))].slice(0, MAX_AFFECTED_FILES)
-    const pending = this.repos.approvals.create({
-      workflowId,
-      actionType: 'plan',
-      requestedAction: `Approve plan ${artifact.id} (${plan.tasks.length} task${plan.tasks.length === 1 ? '' : 's'})`,
-      reason: 'Explicit user approval of the exact plan shown for review.',
-      affectedFiles,
-      impact: 'Records approval only. Execution is not started; it requires a separate explicit start.',
-      actionPayloadHash: fingerprint,
-      proposedPatchRef: artifact.id,
-      requestedBy: actor,
-      expiresAt: this.now() + this.approvalTtlMs,
-    })
-    const decided = this.options.approvals.decide(pending.id, 'approved', actor, 'Plan approved by user.', fingerprint)
-    if (!decided || decided.status !== 'approved') {
-      throw new ForgeErrorImpl('INTERNAL', 'Plan approval could not be recorded.', { workflowId })
-    }
-    this.options.events.emitTyped({
-      workflowId,
-      type: 'workflow:plan_approved',
-      correlationId: decided.id,
-      payload: { artifactId: artifact.id, decidedBy: actor, approvalId: decided.id, planFingerprint: fingerprint },
-    })
-    const after = this.requireWorkflow(workflowId)
-    return { approvalId: decided.id, workflowId, planFingerprint: fingerprint, workflowStatus: after.status, executionStarted: false }
+    return current
   }
 
-  /** Revokes every approved (unused) plan approval of a workflow. Returns the revoked ids. */
-  revokeApprovals(workflowId: string, note: string): string[] {
-    const revoked: string[] = []
-    for (const approval of this.repos.approvals.listByWorkflow(workflowId)) {
-      if (approval.actionType !== 'plan' || approval.status !== 'approved') continue
-      const result = this.repos.approvals.revoke(approval.id, approval.actionPayloadHash, note)
-      if (result?.status !== 'cancelled') continue
-      revoked.push(approval.id)
-      this.options.events.emit({
-        workflowId,
-        type: 'approval:completed',
-        correlationId: approval.id,
-        payload: { approvalId: approval.id, actionType: 'plan', status: 'cancelled', hash: approval.actionPayloadHash, decisionNote: note },
-      })
+  /**
+   * Explicit approval of the exact plan identified by `planFingerprint`.
+   * The renderer can only ASK: main validates state + fingerprint, shows a
+   * native confirmation (goal, task count, fingerprint prefix) and records the
+   * approval (create + decide atomically) only on an explicit confirm.
+   * Never changes workflow status and never starts anything.
+   */
+  async approve(workflowId: string, planFingerprintInput: string): Promise<ApprovePlanResult> {
+    const shown = this.approvable(workflowId, planFingerprintInput)
+    const existing = this.usableApproval(shown)
+    if (existing) {
+      return { approved: true, approvalId: existing.id, workflowId, planFingerprint: shown.fingerprint, workflowStatus: shown.workflow.status, executionStarted: false }
     }
-    return revoked
+
+    const taskCount = shown.plan.tasks.length
+    const confirmed = await this.options.confirmation.confirm({
+      kind: 'approve_plan',
+      title: 'Approve plan',
+      message: `Approve the plan for "${displayText(shown.plan.goal, 160)}"?`,
+      detail: [
+        `${taskCount} task${taskCount === 1 ? '' : 's'}`,
+        `Plan fingerprint: ${shown.fingerprint.slice(0, 12)}`,
+        '',
+        'This records your approval of exactly this plan. It does NOT start execution:',
+        'starting requires a separate confirmation of the assigned agent profiles.',
+      ].join('\n'),
+      confirmLabel: 'Approve plan',
+    })
+
+    // Re-validate after the dialog: the plan or workflow may have changed meanwhile.
+    const current = this.approvable(workflowId, planFingerprintInput)
+    if (!confirmed) {
+      return { approved: false, reason: 'user_declined', workflowId, planFingerprint: current.fingerprint, workflowStatus: current.workflow.status, executionStarted: false }
+    }
+    const again = this.usableApproval(current)
+    if (again) {
+      return { approved: true, approvalId: again.id, workflowId, planFingerprint: current.fingerprint, workflowStatus: current.workflow.status, executionStarted: false }
+    }
+
+    const { artifact, plan, fingerprint } = current
+    const affectedFiles = [...new Set(plan.tasks.flatMap((task) => task.fileOwnership))].slice(0, MAX_AFFECTED_FILES)
+    const approval = recordConfirmedApproval(
+      { database: this.options.database, repositories: this.repos, events: this.options.events },
+      {
+        workflowId,
+        actionType: 'plan',
+        requestedAction: `Approve plan ${artifact.id} (${plan.tasks.length} task${plan.tasks.length === 1 ? '' : 's'})`,
+        reason: 'Explicit user approval of the exact plan shown for review, confirmed in a native dialog.',
+        affectedFiles,
+        impact: 'Records approval only. Execution is not started; it requires a separate explicit start.',
+        actionPayloadHash: fingerprint,
+        proposedPatchRef: artifact.id,
+        expiresAt: this.now() + this.approvalTtlMs,
+      },
+      'Plan approved by user.',
+      (decided) => [
+        {
+          workflowId,
+          type: 'workflow:plan_approved',
+          correlationId: decided.id,
+          payload: { artifactId: artifact.id, decidedBy: HUMAN_ACTOR, approvalId: decided.id, planFingerprint: fingerprint },
+        },
+      ]
+    )
+    const after = this.requireWorkflow(workflowId)
+    return { approved: true, approvalId: approval.id, workflowId, planFingerprint: fingerprint, workflowStatus: after.status, executionStarted: false }
+  }
+
+  /** Revokes every approved (unused) plan and execution_start approval of a workflow. Returns the revoked ids. */
+  revokeApprovals(workflowId: string, note: string): string[] {
+    return revokeApprovedApprovals(
+      { database: this.options.database, repositories: this.repos, events: this.options.events },
+      workflowId,
+      ['plan', 'execution_start'],
+      note
+    )
   }
 }

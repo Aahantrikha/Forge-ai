@@ -176,6 +176,7 @@ export const IpcArgs = {
   workflowPause: z.tuple([WorkflowDecisionRequestSchema]),
   workflowResume: z.tuple([WorkflowRefSchema]),
   workflowCancel: z.tuple([WorkflowDecisionRequestSchema]),
+  workflowRenewExecutionApproval: z.tuple([WorkflowRefSchema]),
 
   // Agent Profile channels (M5.2-H)
   profileList: z.tuple([ProfileListRequestSchema.optional()]),

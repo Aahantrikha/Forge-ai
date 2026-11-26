@@ -13,7 +13,7 @@ import type {
   CreatePlanCommandResult,
   ForgeEvent,
   PlanReadModel,
-  Project,
+  ProjectView,
   TaskAssignment,
 } from '../../../src/shared/domain'
 import { assignmentEventToDraft } from '../../../electron/orchestration/assignment-event-bridge'
@@ -77,8 +77,8 @@ describe('IPC wiring (BC-5)', () => {
     // No generic passthrough was added to the preload.
     expect(preload).not.toMatch(/invoke:\s*\(channel/)
     expect(preload).not.toContain('exposeInMainWorld(\'ipcRenderer\'')
-    expect(WORKFLOW_IPC_CHANNELS).toHaveLength(28)
-    for (const name of ['create-plan', 'cancel-planning', 'list', 'get', 'get-plan', 'approve-plan', 'reject-plan', 'start-execution', 'pause', 'resume', 'cancel']) {
+    expect(WORKFLOW_IPC_CHANNELS).toHaveLength(29)
+    for (const name of ['create-plan', 'cancel-planning', 'list', 'get', 'get-plan', 'approve-plan', 'reject-plan', 'start-execution', 'pause', 'resume', 'cancel', 'renew-execution-approval']) {
       expect(WORKFLOW_IPC_CHANNELS).toContain(`forge:workflow:${name}`)
     }
   })
@@ -88,14 +88,22 @@ describe('IPC wiring (BC-5)', () => {
     expect(h.counts().workflows).toBe(0)
     h.pickedDirectory = null
     expect(await h.invoke(IpcChannels.projectRegister)).toBeNull()
-    expect(await h.invoke<Project[]>(IpcChannels.projectList)).toEqual([])
+    expect(await h.invoke<ProjectView[]>(IpcChannels.projectList)).toEqual([])
 
     git(h.repo, 'remote', 'add', 'origin', 'https://user:ghp_secretsecret123@github.com/acme/demo.git?x=1')
     h.pickedDirectory = h.repo
-    const project = await h.invoke<Project>(IpcChannels.projectRegister)
-    expect(project).toMatchObject({ path: h.repo, name: 'repo', defaultBranch: 'main', repoRemote: 'https://github.com/acme/demo.git' })
+    const project = await h.invoke<ProjectView>(IpcChannels.projectRegister)
+    // NIT-1: no filesystem path crosses to the renderer.
+    expect(project).toEqual({
+      id: expect.any(String),
+      name: 'repo',
+      defaultBranch: 'main',
+      repoRemote: 'https://github.com/acme/demo.git',
+      lastOpenedAt: expect.any(Number),
+    })
+    expect(JSON.stringify(await h.invoke(IpcChannels.projectList))).not.toContain(h.base.slice(3))
     // Registering the same repository again is idempotent.
-    expect((await h.invoke<Project>(IpcChannels.projectRegister)).id).toBe(project.id)
+    expect((await h.invoke<ProjectView>(IpcChannels.projectRegister)).id).toBe(project.id)
 
     h.pickedDirectory = path.join(h.repo, 'src')
     await expectIpcError(h.invoke(IpcChannels.projectRegister), 'INVALID_ARGUMENT')
