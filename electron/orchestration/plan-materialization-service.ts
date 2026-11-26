@@ -82,8 +82,12 @@ function sameJson(left: unknown, right: unknown): boolean {
   return canonicalJson(left) === canonicalJson(right)
 }
 
-/** Excludes validation.validatedAt so retries with a refreshed timestamp are identical. */
-function planFingerprint(plan: PlanArtifact): string {
+/**
+ * SHA-256 of the canonical plan JSON. Excludes validation.validatedAt so
+ * retries with a refreshed timestamp are identical. Exported: plan approval
+ * is bound to exactly this fingerprint (PlanReviewService).
+ */
+export function planFingerprint(plan: PlanArtifact): string {
   return sha256(
     canonicalJson({
       version: plan.version,
@@ -428,16 +432,22 @@ export class PlanMaterializationService {
       })
     }
 
-    const updated = this.options.repositories.workflows.update(workflowId, {
-      status: 'awaiting_approval',
-      planArtifactId: artifact.id,
-    })
-    if (!updated) throw publicNotFound()
-
     const events: ForgeEvent[] = []
     for (const draft of this.eventDrafts(plan, artifact, timestamp)) {
       events.push(this.options.repositories.events.append(draft))
     }
+
+    // Guarded compare-and-set (planning -> awaiting_approval). A workflow that
+    // was cancelled or failed meanwhile is refused (CONFLICT) and the whole
+    // materialization rolls back. The transition appends the audit
+    // `workflow:updated` event in the same transaction.
+    const transition = this.options.repositories.workflows.transitionStatus(workflowId, 'planning', 'awaiting_approval', {
+      patch: { planArtifactId: artifact.id },
+      reason: 'plan materialized',
+      actor: 'system',
+      correlationId: artifact.id,
+    })
+    events.push(transition.event)
     return { artifact, events }
   }
 
@@ -479,13 +489,7 @@ export class PlanMaterializationService {
         payload: { taskId: proposed.id },
       })
     }
-
-    drafts.push({
-      ...common,
-      eventId: deterministicId('evt', artifact.id, 'workflow_updated'),
-      type: 'workflow:updated',
-      payload: { status: 'awaiting_approval', planArtifactId: artifact.id },
-    })
+    // The workflow:updated event is written by the guarded status transition.
     return drafts
   }
 

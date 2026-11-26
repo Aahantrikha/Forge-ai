@@ -14,6 +14,9 @@ import { AgentRuntime } from './agents/agent-runtime'
 import { LocalExecutionService } from './execution/local-execution-service'
 import { WorktreeManager } from './execution/worktree-manager'
 import { IpcArgs, validateArgs } from './ipc/validation'
+import { registerWorkflowIpc } from './ipc/workflow-ipc'
+import { createWorkflowServices } from './orchestration/workflow-services'
+import { isPlannerProviderEvent } from './orchestration/create-plan-command'
 import { ModelGateway } from './models/model-gateway'
 import { ProviderRegistry } from './models/provider-registry'
 import { OpencodeRuntime, securityRecordToEvent } from './opencode/opencode-runtime'
@@ -111,7 +114,12 @@ modelGateway
   .getRegistry()
   .register(new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event), opencodeRuntime))
 const agentService = new AgentService(() => win, modelGateway, chatHistoryService)
-modelGateway.setEventSink((event) => agentService.broadcastEvent(event))
+modelGateway.setEventSink((event) => {
+  // Planner sessions (workflow-bound, no agent) stream raw model output that
+  // must never reach the renderer: only the validated, persisted plan does.
+  if (isPlannerProviderEvent(event)) return
+  agentService.broadcastEvent(event)
+})
 const agentRegistry = new AgentRegistry()
 const agentFactory = new AgentFactory(forge.repositories, modelGateway, forge.events, forge.logger)
 const trustedSpawnRequestBuilder = new TrustedSpawnRequestBuilder(forge.repositories)
@@ -121,6 +129,14 @@ const trustedSpawnRequestBuilder = new TrustedSpawnRequestBuilder(forge.reposito
 const artifactDirectory = path.join(userDataPath, 'artifacts')
 const approvalService = new ApprovalService(forge.repositories, forge.events)
 const commandPolicy = new CommandPolicy(approvalService)
+// M5.2-H: trusted create-plan, plan review/approval (bound to E1's
+// PlanApprovalGate), profiles and assignments. Seeds built-in profiles and
+// fails planning runs orphaned by a previous process (both idempotent).
+const workflowServices = createWorkflowServices({
+  context: forge,
+  gateway: modelGateway,
+  approvals: approvalService,
+})
 const worktreeManager = new WorktreeManager({
   repositories: forge.repositories,
   events: forge.events,
@@ -359,6 +375,18 @@ function registerIpcHandlers() {
     const [executionId] = validateArgs(IpcArgs.executionCancel, args, IpcChannels.executionCancel)
     agentRuntime.cancelExecution(executionId)
   })
+
+  // Workflow / plan / profile / assignment / project channels (M5.2-H). Each
+  // channel has an explicit handler with a strict zod tuple (IpcArgs) and
+  // structured ForgeError mapping; see electron/ipc/workflow-ipc.ts.
+  registerWorkflowIpc(ipcMain, {
+    services: workflowServices,
+    repositories: forge.repositories,
+    // Project registration reuses the workspace folder-picker flow; the
+    // renderer never sends a raw path.
+    pickProjectDirectory: async () => (await workspaceService.openFolder())?.workspace.path ?? null,
+    log: (event, fields) => forge.logger.warn(event, fields),
+  })
 }
 
 function setupApplicationMenu() {
@@ -516,6 +544,7 @@ function createWindow() {
 // explicitly with Cmd + Q.
 app.on('window-all-closed', () => {
   clearInterval(heartbeatSweep)
+  void workflowServices.dispose()
   workspaceService.dispose()
   void agentService.dispose()
   localExecutionService.dispose()

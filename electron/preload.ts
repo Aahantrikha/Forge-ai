@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
-import { IpcChannels } from '../src/shared/ipc'
+import { IpcChannels, type IpcChannel } from '../src/shared/ipc'
+import { rethrowIpcError } from '../src/shared/ipc-errors'
 import type {
   ChatSessionDetail,
   ChatSessionSummary,
@@ -43,6 +44,15 @@ import type {
  * Only the whitelisted channels from `src/shared/ipc.ts` are reachable, and
  * each maps to an explicit handler in `electron/main.ts`.
  */
+
+/**
+ * Invokes one whitelisted M5.2-H channel and turns an encoded main-process
+ * ForgeError back into `{ code, message, details }`. Not exposed itself.
+ */
+function invokeForge<T>(channel: IpcChannel, ...args: unknown[]): Promise<T> {
+  return (ipcRenderer.invoke(channel, ...args) as Promise<T>).catch(rethrowIpcError)
+}
+
 const api: ForgeApi = {
   app: {
     getInfo: () => ipcRenderer.invoke(IpcChannels.appGetInfo),
@@ -155,6 +165,42 @@ const api: ForgeApi = {
     status: (id: string): Promise<ExecutionJobView | null> =>
       ipcRenderer.invoke(IpcChannels.executionStatus, id),
     cancel: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.executionCancel, id),
+  },
+  workflow: {
+    createPlan: (request) => invokeForge(IpcChannels.workflowCreatePlan, request),
+    cancelPlanning: (request) => invokeForge(IpcChannels.workflowCancelPlanning, request),
+    list: (request) => invokeForge(IpcChannels.workflowList, request),
+    get: (request) => invokeForge(IpcChannels.workflowGet, request),
+    getPlan: (request) => invokeForge(IpcChannels.workflowGetPlan, request),
+    approvePlan: (request) => invokeForge(IpcChannels.workflowApprovePlan, request),
+    rejectPlan: (request) => invokeForge(IpcChannels.workflowRejectPlan, request),
+    startExecution: (request) => invokeForge(IpcChannels.workflowStartExecution, request),
+    pause: (request) => invokeForge(IpcChannels.workflowPause, request),
+    resume: (request) => invokeForge(IpcChannels.workflowResume, request),
+    cancel: (request) => invokeForge(IpcChannels.workflowCancel, request),
+  },
+  profile: {
+    list: (request) => invokeForge(IpcChannels.profileList, request),
+    get: (request) => invokeForge(IpcChannels.profileGet, request),
+    create: (request) => invokeForge(IpcChannels.profileCreate, request),
+    update: (request) => invokeForge(IpcChannels.profileUpdate, request),
+    duplicate: (request) => invokeForge(IpcChannels.profileDuplicate, request),
+    archive: (request) => invokeForge(IpcChannels.profileArchive, request),
+    versions: (request) => invokeForge(IpcChannels.profileVersions, request),
+  },
+  assignment: {
+    suggest: (request) => invokeForge(IpcChannels.assignmentSuggest, request),
+    assignManual: (request) => invokeForge(IpcChannels.assignmentAssignManual, request),
+    acceptSuggestion: (request) => invokeForge(IpcChannels.assignmentAcceptSuggestion, request),
+    autoAssign: (request) => invokeForge(IpcChannels.assignmentAutoAssign, request),
+    setPolicy: (request) => invokeForge(IpcChannels.assignmentSetPolicy, request),
+    getPolicy: (request) => invokeForge(IpcChannels.assignmentGetPolicy, request),
+    revoke: (request) => invokeForge(IpcChannels.assignmentRevoke, request),
+    list: (request) => invokeForge(IpcChannels.assignmentList, request),
+  },
+  project: {
+    list: () => invokeForge(IpcChannels.projectList),
+    register: () => invokeForge(IpcChannels.projectRegister),
   },
   events: {
     onForgeEvent: (listener: (event: ForgeEvent) => void) => {

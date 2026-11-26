@@ -79,6 +79,12 @@ export class OpencodeAdapter implements ProviderAdapter {
   private readonly busy = new Map<string, string>()
   /** Tool calls already inspected per session, so each is judged once. */
   private readonly seenToolCalls = new Map<string, Set<string>>()
+  /**
+   * Reasoning parts of planner sessions, keyed by provider session ID. A
+   * planner's answer must be exactly its text output (strict JSON); model
+   * reasoning is not part of that answer and is not emitted as text (M5.2-H).
+   */
+  private readonly plannerReasoningParts = new Map<string, Set<string>>()
   private readonly unsubscribe: Array<() => void> = []
   private readonly streamReadyTimeoutMs: number
   private readonly streamRetryMs: number
@@ -105,6 +111,7 @@ export class OpencodeAdapter implements ProviderAdapter {
         this.eventStreams.clear()
         this.busy.clear()
         this.seenToolCalls.clear()
+        this.plannerReasoningParts.clear()
         for (const binding of bindings) {
           this.emit({
             type: 'error',
@@ -223,6 +230,19 @@ export class OpencodeAdapter implements ProviderAdapter {
   private settle(sessionId: string): void {
     this.busy.delete(sessionId)
     this.seenToolCalls.delete(sessionId)
+    this.plannerReasoningParts.delete(sessionId)
+  }
+
+  /** Records a planner session's reasoning part so its deltas are not emitted as answer text. */
+  private trackPlannerPart(sessionId: string, part: Record<string, unknown>): void {
+    if (part.type !== 'reasoning' || typeof part.id !== 'string') return
+    if (this.runtime.mediator.getBinding(sessionId)?.profile !== 'planner') return
+    let parts = this.plannerReasoningParts.get(sessionId)
+    if (!parts) {
+      parts = new Set()
+      this.plannerReasoningParts.set(sessionId, parts)
+    }
+    parts.add(part.id)
   }
 
   private handleRawEvent(raw: unknown, directory: string): void {
@@ -263,6 +283,7 @@ export class OpencodeAdapter implements ProviderAdapter {
       }
 
       case 'message.part.delta': {
+        if (this.plannerReasoningParts.get(String(props.sessionID ?? ''))?.has(String(props.partID ?? ''))) break
         if (props.sessionID && props.delta) {
           this.emit({
             type: 'text_delta',
@@ -276,6 +297,7 @@ export class OpencodeAdapter implements ProviderAdapter {
 
       case 'message.part.updated': {
         const part = props.part as Record<string, unknown> | undefined
+        if (part) this.trackPlannerPart(String(props.sessionID || part.sessionID || ''), part)
         if (part && part.type === 'tool') {
           const toolName = String(part.tool || 'generic')
           const toolSessionId = String(props.sessionID || part.sessionID || '')

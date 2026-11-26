@@ -130,6 +130,20 @@ export class ApprovalRepository {
     return this.getById(id)
   }
 
+  /**
+   * Revokes an APPROVED, not yet used decision (status -> cancelled) so it can
+   * no longer authorize anything. Bound to the expected action hash.
+   */
+  revoke(id: string, expectedHash: string, note: string | null): Approval | null {
+    const timestamp = now()
+    this.store.db
+      .prepare(
+        "UPDATE approvals SET status = 'cancelled', decision_note = COALESCE(?, decision_note), updated_at = ? WHERE id = ? AND status = 'approved' AND action_payload_hash = ?"
+      )
+      .run(note, timestamp, id, expectedHash)
+    return this.getById(id)
+  }
+
   expirePastDue(timestamp: number): number {
     const result = this.store.db
       .prepare("UPDATE approvals SET status = 'expired', updated_at = ? WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?")

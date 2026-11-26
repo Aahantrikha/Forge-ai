@@ -62,6 +62,12 @@ export const EventTypeSchema = z.enum([
   'security:attribution_failed',
   'security:mediator_failure',
   'security:profile_violation',
+  // M5.2-H: Agent Profile / task assignment audit events (mapped from AssignmentEvent).
+  'assignment:created',
+  'assignment:revoked',
+  'assignment:policy_updated',
+  'profile:version_created',
+  'profile:status_changed',
 ])
 
 export type EventType = z.infer<typeof EventTypeSchema>
@@ -126,6 +132,44 @@ const OrchestrationEventPayloadSchemas = {
   'task:failed': z.object({ taskId: TaskIdSchema, reason: z.string().min(1) }).passthrough(),
   'task:cancelled': z.object({ taskId: TaskIdSchema }).passthrough(),
   'checkpoint:created': z.object({ checkpointId: IdSchema, reason: z.string().min(1) }).passthrough(),
+  'assignment:created': z
+    .object({
+      assignmentId: IdSchema,
+      taskId: TaskIdSchema,
+      profileId: IdSchema,
+      profileVersion: z.number().int().positive(),
+      mode: z.enum(['manual', 'assisted', 'automatic']),
+      source: z.enum(['user', 'ai_suggestion_accepted', 'policy']),
+      snapshotHash: z.string().regex(/^[0-9a-f]{64}$/),
+      supersededAssignmentId: IdSchema.nullable(),
+    })
+    .strict(),
+  'assignment:revoked': z
+    .object({ assignmentId: IdSchema, taskId: TaskIdSchema, reason: z.string().min(1).max(500) })
+    .strict(),
+  'assignment:policy_updated': z
+    .object({
+      scope: z.enum(['workflow', 'global']),
+      actor: z.string().min(1).max(128),
+      policy: z
+        .object({
+          mode: z.enum(['manual', 'assisted', 'automatic']),
+          allowedProfileIds: z.array(IdSchema).max(200),
+          requireRoleMatch: z.boolean(),
+          maxAutoAssignmentsPerProfile: z.number().int().positive(),
+        })
+        .strict(),
+    })
+    .strict(),
+  'profile:version_created': z
+    .object({
+      profileId: IdSchema,
+      version: z.number().int().positive(),
+      definitionHash: z.string().regex(/^[0-9a-f]{64}$/),
+      builtIn: z.boolean(),
+    })
+    .strict(),
+  'profile:status_changed': z.object({ profileId: IdSchema, status: z.enum(['active', 'archived']) }).strict(),
 } as const
 
 export type OrchestrationEventType = keyof typeof OrchestrationEventPayloadSchemas

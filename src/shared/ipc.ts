@@ -41,12 +41,47 @@ import type {
 } from './workspace'
 import type { ModelCatalogEntry, ModelUsageSummary } from './model'
 import type {
+  AcceptSuggestionRequest,
   Agent,
+  AgentProfile,
+  AgentProfileVersionSummary,
+  ApprovePlanRequest,
+  ApprovePlanResult,
+  AssignManualRequest,
+  AssignmentCandidate,
+  AssignmentListRequest,
+  AssignmentPolicy,
+  AssignmentSuggestRequest,
+  AutoAssignRequest,
+  AutoAssignResult,
+  CancelPlanningResult,
+  CreatePlanCommandRequest,
+  CreatePlanCommandResult,
   CreateWorktreeInput,
   ExecutionJobView,
   ForgeEvent,
+  GetAssignmentPolicyRequest,
+  PlanReadModel,
+  ProfileCreateRequest,
+  ProfileDuplicateRequest,
+  ProfileGetRequest,
+  ProfileListRequest,
+  ProfileRef,
+  ProfileUpdateRequest,
+  Project,
+  RejectPlanRequest,
   RendererSpawnAgentRequest,
+  RevokeAssignmentRequest,
+  SetAssignmentPolicyRequest,
   StartExecutionRequest,
+  TaskAssignment,
+  Workflow,
+  WorkflowControlResult,
+  WorkflowDecisionRequest,
+  WorkflowDetail,
+  WorkflowListRequest,
+  WorkflowRef,
+  WorkflowStartExecutionResult,
   Worktree,
   WorktreeDiff,
   WorktreeInspection,
@@ -162,6 +197,42 @@ export const IpcChannels = {
   executionStart: 'forge:execution:start',
   executionStatus: 'forge:execution:status',
   executionCancel: 'forge:execution:cancel',
+
+  // Workflow / plan review channels (M5.2-H)
+  workflowCreatePlan: 'forge:workflow:create-plan',
+  workflowCancelPlanning: 'forge:workflow:cancel-planning',
+  workflowList: 'forge:workflow:list',
+  workflowGet: 'forge:workflow:get',
+  workflowGetPlan: 'forge:workflow:get-plan',
+  workflowApprovePlan: 'forge:workflow:approve-plan',
+  workflowRejectPlan: 'forge:workflow:reject-plan',
+  workflowStartExecution: 'forge:workflow:start-execution',
+  workflowPause: 'forge:workflow:pause',
+  workflowResume: 'forge:workflow:resume',
+  workflowCancel: 'forge:workflow:cancel',
+
+  // Agent Profile channels (M5.2-H)
+  profileList: 'forge:profile:list',
+  profileGet: 'forge:profile:get',
+  profileCreate: 'forge:profile:create',
+  profileUpdate: 'forge:profile:update',
+  profileDuplicate: 'forge:profile:duplicate',
+  profileArchive: 'forge:profile:archive',
+  profileVersions: 'forge:profile:versions',
+
+  // Task assignment channels (M5.2-H)
+  assignmentSuggest: 'forge:assignment:suggest',
+  assignmentAssignManual: 'forge:assignment:assign-manual',
+  assignmentAcceptSuggestion: 'forge:assignment:accept-suggestion',
+  assignmentAutoAssign: 'forge:assignment:auto-assign',
+  assignmentSetPolicy: 'forge:assignment:set-policy',
+  assignmentGetPolicy: 'forge:assignment:get-policy',
+  assignmentRevoke: 'forge:assignment:revoke',
+  assignmentList: 'forge:assignment:list',
+
+  // Project channels (M5.2-H)
+  projectList: 'forge:project:list',
+  projectRegister: 'forge:project:register',
 } as const
 
 export type IpcChannel = (typeof IpcChannels)[keyof typeof IpcChannels]
@@ -249,6 +320,52 @@ export interface ForgeApi {
     start(request: StartExecutionRequest): Promise<ExecutionJobView>
     status(id: string): Promise<ExecutionJobView | null>
     cancel(id: string): Promise<void>
+  }
+  /**
+   * Workflows and plan review (M5.2-H). Rejections carry a structured
+   * ForgeError (`code`, `message`, `details`). Planning runs only in main under
+   * the deny-all planner profile; the renderer supplies projectId + goal only.
+   */
+  workflow: {
+    createPlan(request: CreatePlanCommandRequest): Promise<CreatePlanCommandResult>
+    cancelPlanning(request: WorkflowRef): Promise<CancelPlanningResult>
+    list(request?: WorkflowListRequest): Promise<Workflow[]>
+    get(request: WorkflowRef): Promise<WorkflowDetail>
+    getPlan(request: WorkflowRef): Promise<PlanReadModel>
+    /** Explicit approval of the exact plan fingerprint. Never starts execution. */
+    approvePlan(request: ApprovePlanRequest): Promise<ApprovePlanResult>
+    rejectPlan(request: RejectPlanRequest): Promise<WorkflowControlResult>
+    /** Requires an approved plan and an active assignment per task. Dispatch is not enabled yet. */
+    startExecution(request: WorkflowRef): Promise<WorkflowStartExecutionResult>
+    pause(request: WorkflowDecisionRequest): Promise<WorkflowControlResult>
+    resume(request: WorkflowRef): Promise<WorkflowControlResult>
+    cancel(request: WorkflowDecisionRequest): Promise<WorkflowControlResult | CancelPlanningResult>
+  }
+  profile: {
+    list(request?: ProfileListRequest): Promise<AgentProfile[]>
+    get(request: ProfileGetRequest): Promise<AgentProfile>
+    create(request: ProfileCreateRequest): Promise<AgentProfile>
+    /** Records a new immutable version. */
+    update(request: ProfileUpdateRequest): Promise<AgentProfile>
+    duplicate(request: ProfileDuplicateRequest): Promise<AgentProfile>
+    archive(request: ProfileRef): Promise<AgentProfile>
+    versions(request: ProfileRef): Promise<AgentProfileVersionSummary[]>
+  }
+  assignment: {
+    suggest(request: AssignmentSuggestRequest): Promise<AssignmentCandidate[]>
+    assignManual(request: AssignManualRequest): Promise<TaskAssignment>
+    acceptSuggestion(request: AcceptSuggestionRequest): Promise<TaskAssignment>
+    /** Uses the STORED policy; `narrowing` can only restrict it. */
+    autoAssign(request: AutoAssignRequest): Promise<AutoAssignResult>
+    setPolicy(request: SetAssignmentPolicyRequest): Promise<AssignmentPolicy>
+    getPolicy(request: GetAssignmentPolicyRequest): Promise<AssignmentPolicy>
+    revoke(request: RevokeAssignmentRequest): Promise<TaskAssignment>
+    list(request: AssignmentListRequest): Promise<TaskAssignment[]>
+  }
+  project: {
+    list(): Promise<Project[]>
+    /** Opens the native folder picker in main; returns null if cancelled. No path is sent by the renderer. */
+    register(): Promise<Project | null>
   }
   events: {
     /** Subscribe to durable, enriched Forge domain events from the main process. */
