@@ -230,4 +230,19 @@ describe('WorkspaceService filesystem integration', () => {
     expect(removeRoot.ok).toBe(false)
     if (!removeRoot.ok) expect(removeRoot.error.code).toBe('INVALID_TARGET')
   })
+
+  it('reports recent projects and omits ones that no longer exist', () => {
+    const { base, root, service } = makeHarness()
+    const stale = path.join(base, 'stale-project')
+    fs.mkdirSync(stale, { recursive: true })
+    const realRoot = fs.realpathSync.native(root)
+    const realStale = fs.realpathSync.native(stale)
+
+    expect(service.setCurrent(stale)).not.toBeNull()
+    expect(service.setCurrent(root)).not.toBeNull()
+    expect(service.getRecentPaths()).toEqual([realRoot, realStale])
+
+    fs.rmSync(stale, { recursive: true, force: true })
+    expect(service.getRecentPaths()).toEqual([realRoot])
+  })
 })

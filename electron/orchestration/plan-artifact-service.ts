@@ -19,6 +19,7 @@ export interface PlanArtifactServiceOptions {
   repositories: Repositories
   events: TypedEventBus
   artifactDirectory: string
+  now?: () => number
 }
 
 export interface SavedPlan {
@@ -26,16 +27,79 @@ export interface SavedPlan {
   artifact: Artifact
 }
 
+/** Artifact content prepared on disk but not yet committed to the database. */
+export interface PreparedPlanArtifact {
+  plan: PlanArtifact
+  artifactId: string
+  name: string
+  filePath: string
+  tempFilePath: string
+  content: string
+  checksum: string
+  sizeBytes: number
+}
+
+export interface PreparePlanArtifactOptions {
+  artifactId?: string
+}
+
 /**
  * Persists validated plan output as a versioned JSON artifact and associates it
  * with Workflow.planArtifactId. Planning itself lives in a later milestone.
  */
 export class PlanArtifactService {
+  private readonly now: () => number
+
   constructor(private readonly options: PlanArtifactServiceOptions) {
     fs.mkdirSync(options.artifactDirectory, { recursive: true })
+    this.now = options.now ?? Date.now
   }
 
   save(input: unknown): SavedPlan {
+    const prepared = this.prepare(input)
+    let committed = false
+    try {
+      const artifact = this.options.database.transaction(() => {
+        this.renameArtifactFile(prepared)
+        const created = this.createArtifact(prepared)
+        const updated = this.options.repositories.workflows.update(prepared.plan.workflowId, {
+          planArtifactId: created.id,
+        })
+        if (!updated) {
+          throw new ForgeErrorImpl(
+            'NOT_FOUND',
+            `Workflow "${prepared.plan.workflowId}" disappeared while saving its plan.`,
+            { workflowId: prepared.plan.workflowId }
+          )
+        }
+        return created
+      })
+      committed = true
+
+      this.options.events.emitTyped({
+        workflowId: prepared.plan.workflowId,
+        type: 'workflow:plan_validated',
+        payload: { artifactId: artifact.id, valid: true, issues: [] },
+      })
+      this.options.events.emitTyped({
+        workflowId: prepared.plan.workflowId,
+        type: 'workflow:plan_created',
+        payload: { artifactId: artifact.id, version: prepared.plan.version },
+      })
+
+      return { plan: prepared.plan, artifact }
+    } catch (error) {
+      if (!committed) this.cleanupPrepared(prepared)
+      throw error
+    }
+  }
+
+  /**
+   * Validates a plan, resolves its workflow, and writes the versioned JSON to a
+   * temporary file. The caller must either commit the prepared artifact inside
+   * a transaction or call cleanupPrepared().
+   */
+  prepare(input: unknown, options: PreparePlanArtifactOptions = {}): PreparedPlanArtifact {
     const validation = validatePlanArtifact(input)
     if (!validation.valid) {
       throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Plan artifact failed validation.', {
@@ -52,45 +116,67 @@ export class PlanArtifactService {
 
     const plan: PlanArtifact = {
       ...validation.plan,
-      validation: { valid: true, issues: [], validatedAt: Date.now() },
+      validation: {
+        valid: true,
+        issues: [],
+        validatedAt: validation.plan.validation.validatedAt ?? this.now(),
+      },
     }
-    const artifactId = newId()
-    const name = `plan-${plan.workflowId}-${artifactId}-v${plan.version}.json`
+    const artifactId = options.artifactId ?? newId()
+    const name = `plan-${artifactId}-v${plan.version}.json`
     const filePath = path.join(this.options.artifactDirectory, name)
+    const tempFilePath = path.join(this.options.artifactDirectory, `.${name}.tmp`)
     const content = `${JSON.stringify(plan, null, 2)}\n`
-    fs.writeFileSync(filePath, content, 'utf8')
-
-    const artifact = this.options.database.transaction(() => {
-      const created = this.options.repositories.artifacts.create({
-        id: artifactId,
-        workflowId: plan.workflowId,
-        kind: 'plan',
-        name,
-        filePath,
-        checksum: createHash('sha256').update(content, 'utf8').digest('hex'),
-        sizeBytes: Buffer.byteLength(content, 'utf8'),
-      })
-      const updated = this.options.repositories.workflows.update(plan.workflowId, { planArtifactId: created.id })
-      if (!updated) {
-        throw new ForgeErrorImpl('NOT_FOUND', `Workflow "${plan.workflowId}" disappeared while saving its plan.`, {
-          workflowId: plan.workflowId,
-        })
+    try {
+      fs.writeFileSync(tempFilePath, content, 'utf8')
+    } catch (error) {
+      try {
+        fs.rmSync(tempFilePath, { force: true })
+      } catch {
+        // Preserve the original filesystem error.
       }
-      return created
-    })
+      throw error
+    }
 
-    this.options.events.emitTyped({
-      workflowId: plan.workflowId,
-      type: 'workflow:plan_validated',
-      payload: { artifactId: artifact.id, valid: true, issues: [] },
-    })
-    this.options.events.emitTyped({
-      workflowId: plan.workflowId,
-      type: 'workflow:plan_created',
-      payload: { artifactId: artifact.id, version: plan.version },
-    })
+    return {
+      plan,
+      artifactId,
+      name,
+      filePath,
+      tempFilePath,
+      content,
+      checksum: createHash('sha256').update(content, 'utf8').digest('hex'),
+      sizeBytes: Buffer.byteLength(content, 'utf8'),
+    }
+  }
 
-    return { plan, artifact }
+  /** Creates the artifact row. The caller must already be inside a transaction. */
+  createArtifact(prepared: PreparedPlanArtifact): Artifact {
+    return this.options.repositories.artifacts.create({
+      id: prepared.artifactId,
+      workflowId: prepared.plan.workflowId,
+      kind: 'plan',
+      name: prepared.name,
+      filePath: prepared.filePath,
+      checksum: prepared.checksum,
+      sizeBytes: prepared.sizeBytes,
+    })
+  }
+
+  /** Moves the prepared file into place. The caller must already be inside a transaction. */
+  renameArtifactFile(prepared: PreparedPlanArtifact): void {
+    fs.renameSync(prepared.tempFilePath, prepared.filePath)
+  }
+
+  /** Removes files created by a failed preparation or transaction. */
+  cleanupPrepared(prepared: PreparedPlanArtifact): void {
+    for (const filePath of [prepared.tempFilePath, prepared.filePath]) {
+      try {
+        fs.rmSync(filePath, { force: true })
+      } catch {
+        // Best-effort compensation; never mask the original failure.
+      }
+    }
   }
 
   load(artifactId: string): PlanArtifact {

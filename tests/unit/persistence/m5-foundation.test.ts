@@ -100,7 +100,7 @@ describe('M5 foundation persistence', () => {
       expect(tasksSql.sql).toContain('REFERENCES tasks(id)')
       expect(tasksSql.sql).toContain("'awaiting_approval'")
       expect(workflowsSql.sql).toContain("'paused'")
-      expect(upgraded.db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()).toMatchObject({ count: 3 })
+      expect(upgraded.db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()).toMatchObject({ count: 4 })
     } finally {
       upgraded.close()
       fs.rmSync(dir, { recursive: true, force: true })

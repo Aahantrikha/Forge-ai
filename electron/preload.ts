@@ -2,6 +2,12 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import { IpcChannels } from '../src/shared/ipc'
 import type {
+  ChatSessionDetail,
+  ChatSessionSummary,
+  PersistedChatMessage,
+  SaveChatMessageInput,
+} from '../src/shared/chat'
+import type {
   Agent,
   AgentAuthStatus,
   AgentEvent,
@@ -47,6 +53,7 @@ const api: ForgeApi = {
     selectDirectory: () => ipcRenderer.invoke(IpcChannels.workspaceSelectDirectory),
     selectFile: () => ipcRenderer.invoke(IpcChannels.workspaceOpenFile),
     getCurrent: () => ipcRenderer.invoke(IpcChannels.workspaceGetCurrent),
+    getRecents: () => ipcRenderer.invoke(IpcChannels.workspaceGetRecents),
     setCurrent: (dirPath: string) => ipcRenderer.invoke(IpcChannels.workspaceSetCurrent, dirPath),
     getTree: (rootPath?: string) => ipcRenderer.invoke(IpcChannels.workspaceGetTree, rootPath),
     readDirectory: (rootPath?: string) => ipcRenderer.invoke(IpcChannels.workspaceGetTree, rootPath),
@@ -116,6 +123,15 @@ const api: ForgeApi = {
         ipcRenderer.off(IpcChannels.agentEvent, wrapped)
       }
     },
+  },
+  chat: {
+    listSessions: (): Promise<ChatSessionSummary[]> => ipcRenderer.invoke(IpcChannels.chatListSessions),
+    getSession: (sessionId: string): Promise<ChatSessionDetail | null> =>
+      ipcRenderer.invoke(IpcChannels.chatGetSession, sessionId),
+    getMessages: (sessionId: string): Promise<PersistedChatMessage[]> =>
+      ipcRenderer.invoke(IpcChannels.chatGetMessages, sessionId),
+    saveMessage: (input: SaveChatMessageInput): Promise<PersistedChatMessage> =>
+      ipcRenderer.invoke(IpcChannels.chatSaveMessage, input),
   },
   model: {
     list: (providerId?: ProviderId): Promise<ModelCatalogEntry[]> =>

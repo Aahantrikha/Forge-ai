@@ -6,6 +6,7 @@ import { IpcChannels, type AppInfo } from '../src/shared/ipc'
 import { ForgeErrorImpl } from '../src/shared/errors'
 import { WorkspaceService } from './workspace'
 import { AgentService } from './agent-service'
+import { ChatHistoryService } from './chat-history-service'
 import { OpencodeAdapter } from './agents/opencode'
 import { AgentFactory } from './agents/agent-factory'
 import { AgentRegistry } from './agents/agent-registry'
@@ -72,6 +73,7 @@ const SECURITY_STATUS: AppInfo['security'] = {
 let win: BrowserWindow | null = null
 const userDataPath = app.getPath('userData')
 const forge = createForgeContext(userDataPath)
+const chatHistoryService = new ChatHistoryService(forge.repositories.chatHistory)
 const workspaceService = new WorkspaceService({
   userDataPath,
   getWindow: () => win,
@@ -89,7 +91,7 @@ const modelGateway = new ModelGateway(
   forge.logger
 )
 modelGateway.getRegistry().register(new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event)))
-const agentService = new AgentService(() => win, modelGateway)
+const agentService = new AgentService(() => win, modelGateway, chatHistoryService)
 modelGateway.setEventSink((event) => agentService.broadcastEvent(event))
 const agentRegistry = new AgentRegistry()
 const agentFactory = new AgentFactory(forge.repositories, modelGateway, forge.events, forge.logger)
@@ -191,6 +193,10 @@ function registerIpcHandlers() {
   })
   ipcMain.handle(IpcChannels.workspaceSelectDirectory, () => workspaceService.selectDirectory())
   ipcMain.handle(IpcChannels.workspaceGetCurrent, () => workspaceService.getWorkspaceInfo())
+  ipcMain.handle(IpcChannels.workspaceGetRecents, (_event, ...args: unknown[]) => {
+    validateArgs(IpcArgs.getRecents, args, IpcChannels.workspaceGetRecents)
+    return workspaceService.getRecentPaths()
+  })
   ipcMain.handle(IpcChannels.workspaceSetCurrent, (_event, ...args: unknown[]) => {
     const [dirPath] = validateArgs(IpcArgs.setCurrent, args, IpcChannels.workspaceSetCurrent)
     return workspaceService.setCurrent(dirPath)
@@ -220,6 +226,22 @@ function registerIpcHandlers() {
   ipcMain.handle(IpcChannels.agentCancel, (_event, ...args: unknown[]) => {
     const [agentId, sessionId, workspacePath] = validateArgs(IpcArgs.cancel, args, IpcChannels.agentCancel)
     return agentService.cancel(agentId, sessionId, workspacePath)
+  })
+
+  // Persisted chat history — every argument is validated at the trust boundary.
+  ipcMain.handle(IpcChannels.chatListSessions, () => chatHistoryService.listSessions())
+  ipcMain.handle(IpcChannels.chatGetSession, (_event, ...args: unknown[]) => {
+    const [sessionId] = validateArgs(IpcArgs.chatGetSession, args, IpcChannels.chatGetSession)
+    const session = chatHistoryService.getSession(sessionId)
+    return session ? { ...session, messages: chatHistoryService.getMessages(sessionId) } : null
+  })
+  ipcMain.handle(IpcChannels.chatGetMessages, (_event, ...args: unknown[]) => {
+    const [sessionId] = validateArgs(IpcArgs.chatGetMessages, args, IpcChannels.chatGetMessages)
+    return chatHistoryService.getMessages(sessionId)
+  })
+  ipcMain.handle(IpcChannels.chatSaveMessage, (_event, ...args: unknown[]) => {
+    const [input] = validateArgs(IpcArgs.chatSaveMessage, args, IpcChannels.chatSaveMessage)
+    return chatHistoryService.saveMessage(input)
   })
 
   // Dynamic agent runtime channels — every argument is validated at the trust boundary.

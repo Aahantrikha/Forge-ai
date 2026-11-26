@@ -138,6 +138,8 @@ export interface AgentSession {
   modelId: string
   title?: string
   createdAt: number
+  /** Durable chat-history session ID; absent for legacy/provider-only sessions. */
+  chatSessionId?: string
 }
 
 export interface CreateSessionOptions {

@@ -101,4 +101,32 @@ export class FakeProviderAdapter implements ProviderAdapter {
       usage,
     })
   }
+
+  emitDone(sessionId: string, fullText?: string): void {
+    this.onEvent({
+      type: 'done',
+      sessionId,
+      providerId: this.id,
+      ...(fullText === undefined ? {} : { fullText }),
+    })
+  }
+
+  emitError(sessionId: string, error: string): void {
+    this.onEvent({
+      type: 'error',
+      sessionId,
+      providerId: this.id,
+      error,
+    })
+  }
+
+  emitStatus(sessionId: string, status: 'generating' | 'idle' | 'aborted' | 'error', message?: string): void {
+    this.onEvent({
+      type: 'status',
+      sessionId,
+      providerId: this.id,
+      status,
+      ...(message === undefined ? {} : { message }),
+    })
+  }
 }

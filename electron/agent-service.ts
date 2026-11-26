@@ -9,15 +9,18 @@ import type {
   CreateSessionOptions,
   SubmitPromptOptions,
 } from '../src/shared/agent'
+import type { ChatHistoryService } from './chat-history-service'
 import type { GatewaySession, ModelGateway } from './models/model-gateway'
 
 export class AgentService {
   private readonly getWindow: () => BrowserWindow | null
   private readonly gateway: ModelGateway
+  private readonly history: ChatHistoryService
 
-  constructor(getWindow: () => BrowserWindow | null, gateway: ModelGateway) {
+  constructor(getWindow: () => BrowserWindow | null, gateway: ModelGateway, history: ChatHistoryService) {
     this.getWindow = getWindow
     this.gateway = gateway
+    this.history = history
   }
 
   broadcastEvent(event: AgentEvent): void {
@@ -60,7 +63,16 @@ export class AgentService {
       modelId: options.modelId,
       title: options.title,
     })
-    return this.toAgentSession(session)
+    const chatSession = this.history.createSession({
+      modelSessionId: session.id,
+      providerSessionId: session.providerSessionId,
+      title: options.title?.trim() || 'New chat',
+      agentId,
+      providerId: session.providerId,
+      workspacePath: session.workspacePath,
+      modelId: session.modelId,
+    })
+    return this.toAgentSession(session, chatSession.id)
   }
 
   async submitPrompt(agentId: AgentId, options: SubmitPromptOptions): Promise<void> {
@@ -82,7 +94,7 @@ export class AgentService {
     await this.gateway.dispose()
   }
 
-  private toAgentSession(session: GatewaySession): AgentSession {
+  private toAgentSession(session: GatewaySession, chatSessionId?: string): AgentSession {
     return {
       id: session.providerSessionId,
       agentId: session.providerId as AgentId,
@@ -90,6 +102,7 @@ export class AgentService {
       workspacePath: session.workspacePath,
       modelId: session.modelId,
       createdAt: session.record.createdAt,
+      chatSessionId,
     }
   }
 }

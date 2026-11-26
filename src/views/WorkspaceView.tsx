@@ -26,6 +26,7 @@ import {
 
 export interface WorkspaceViewProps {
   workspace: WorkspaceInfo | null
+  recentProjects: string[]
   tree: FileTreeNode | null
   activeFile: OpenedFile | null
   content: string
@@ -86,6 +87,7 @@ function getFileBadgeColor(ext?: string): string {
 
 export function WorkspaceView({
   workspace,
+  recentProjects,
   tree,
   activeFile,
   content,
@@ -129,10 +131,12 @@ export function WorkspaceView({
           )}
         </div>
         <div className="view-header-actions">
-          <button type="button" className="btn btn-sm" onClick={onOpenFile} title="Open a single file (Ctrl+Shift+O)">
-            <FileIcon size={14} />
-            Open File
-          </button>
+          {workspace ? (
+            <button type="button" className="btn btn-sm" onClick={onOpenFile} title="Open a single file (Ctrl+Shift+O)">
+              <FileIcon size={14} />
+              Open File
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn-sm btn-primary"
@@ -140,7 +144,7 @@ export function WorkspaceView({
             title="Open project directory (Ctrl+O)"
           >
             <FolderPlusIcon size={14} />
-            {workspace ? 'Switch Folder' : 'Open Folder'}
+            {workspace ? 'Switch Project' : 'Open Project'}
           </button>
         </div>
       </header>
@@ -185,12 +189,12 @@ export function WorkspaceView({
             </p>
           </div>
 
-          {workspace.recentPaths.filter((path) => path !== workspace.path).length > 0 ? (
+          {recentProjects.filter((path) => path !== workspace.path).length > 0 ? (
             <div className="feature-list" style={{ marginTop: '12px' }}>
               <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
-                RECENT WORKSPACES
+                RECENT PROJECTS
               </div>
-              {workspace.recentPaths
+              {recentProjects
                 .filter((path) => path !== workspace.path)
                 .slice(0, 3)
                 .map((path) => {
@@ -212,47 +216,45 @@ export function WorkspaceView({
           ) : null}
         </div>
       ) : (
-        <div className="centered-content">
+        <div className="centered-content launcher-surface">
           <div className="panel project-launcher">
             <span className="launcher-icon">
               <FolderIcon size={34} />
             </span>
             <h2>Open a project</h2>
             <p className="launcher-body">
-              Agents operate in exactly one local workspace at a time. All file browsing, code edits, terminal commands,
-              and agent actions are safely scoped to your selected project folder.
+              Choose a local project folder to begin. Forge scopes files, edits, and agent work to that project.
             </p>
-            <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
-              <button type="button" className="btn btn-primary" onClick={onOpenFolder}>
-                <FolderPlusIcon size={16} />
-                Open folder…
-              </button>
-              <button type="button" className="btn" onClick={onOpenFile}>
-                <FileIcon size={16} />
-                Open file…
-              </button>
-            </div>
-            <p className="launcher-hint">Select any folder or file on your machine to begin.</p>
+            <button type="button" className="btn btn-primary" onClick={onOpenFolder}>
+              <FolderPlusIcon size={16} />
+              Open Project
+            </button>
           </div>
 
-          <ul className="feature-list">
-            <li>
-              <FeatureBullet />
-              Native folder &amp; file selection with directory traversal guard
-            </li>
-            <li>
-              <FeatureBullet />
-              Sidebar file tree explorer with real-time file viewing in workspace
-            </li>
-            <li>
-              <FeatureBullet />
-              Scoped workspace boundaries for agent operations
-            </li>
-            <li>
-              <FeatureBullet />
-              Integrated terminal (Milestone 6) &amp; Diff review (Milestone 7)
-            </li>
-          </ul>
+          {recentProjects.length > 0 ? (
+            <div className="panel recent-projects-panel">
+              <div className="launcher-section-title">Recent projects</div>
+              <div className="recent-projects-list">
+                {recentProjects.slice(0, 5).map((projectPath) => {
+                  const name = projectPath.split(/[/\\]/).filter(Boolean).pop() || projectPath
+                  return (
+                    <button
+                      key={projectPath}
+                      type="button"
+                      className="recent-project-item"
+                      onClick={() => void onSwitchWorkspace(projectPath)}
+                      title={projectPath}
+                    >
+                      <div className="recent-project-main">
+                        <span className="recent-project-name">{name}</span>
+                        <span className="recent-project-path">{projectPath}</span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ) : null}
         </div>
       )}
     </section>
@@ -512,24 +514,28 @@ export function WorkspaceSidebar({
               </button>
             </>
           ) : null}
-          <button
-            type="button"
-            className="icon-btn-sm"
-            onClick={onOpenFolder}
-            title="Open Folder (Ctrl+O)"
-            aria-label="Open Folder"
-          >
-            <FolderPlusIcon size={14} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn-sm"
-            onClick={onOpenFile}
-            title="Open File (Ctrl+Shift+O)"
-            aria-label="Open File"
-          >
-            <FileIcon size={14} />
-          </button>
+          {workspace ? (
+            <>
+              <button
+                type="button"
+                className="icon-btn-sm"
+                onClick={onOpenFolder}
+                title="Switch Project (Ctrl+O)"
+                aria-label="Switch Project"
+              >
+                <FolderPlusIcon size={14} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn-sm"
+                onClick={onOpenFile}
+                title="Open File (Ctrl+Shift+O)"
+                aria-label="Open File"
+              >
+                <FileIcon size={14} />
+              </button>
+            </>
+          ) : null}
           {workspace ? (
             <button
               type="button"
@@ -577,15 +583,9 @@ export function WorkspaceSidebar({
             <EmptyState
               compact
               icon={<FolderIcon size={26} />}
-              title="No folder opened"
-              body="Open a directory to explore files and start agent sessions."
+              title="No project open"
+              body="Open a project from the workspace area to explore files and start agent sessions."
             />
-            <div style={{ textAlign: 'center', marginTop: '10px' }}>
-              <button type="button" className="btn btn-sm btn-primary" onClick={onOpenFolder}>
-                <FolderPlusIcon size={13} />
-                Open Folder…
-              </button>
-            </div>
           </div>
         )}
 

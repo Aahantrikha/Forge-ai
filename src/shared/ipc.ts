@@ -24,6 +24,12 @@ import type {
   SubmitPromptOptions,
 } from './agent'
 import type {
+  ChatSessionDetail,
+  ChatSessionSummary,
+  PersistedChatMessage,
+  SaveChatMessageInput,
+} from './chat'
+import type {
   FileChangeEvent,
   FileState,
   FileTreeNode,
@@ -105,6 +111,7 @@ export const IpcChannels = {
   workspaceSaveFile: 'forge:workspace:save-file',
   workspaceSelectDirectory: 'forge:workspace:select-directory',
   workspaceGetCurrent: 'forge:workspace:get-current',
+  workspaceGetRecents: 'forge:workspace:get-recents',
   workspaceSetCurrent: 'forge:workspace:set-current',
   workspaceGetTree: 'forge:workspace:get-tree',
   workspaceGetFileState: 'forge:workspace:get-file-state',
@@ -125,6 +132,12 @@ export const IpcChannels = {
   agentSubmitPrompt: 'forge:agent:submit-prompt',
   agentCancel: 'forge:agent:cancel',
   agentEvent: 'forge:agent:event',
+
+  // Persisted chat history (narrow lifecycle fix)
+  chatListSessions: 'forge:chat:list-sessions',
+  chatGetSession: 'forge:chat:get-session',
+  chatGetMessages: 'forge:chat:get-messages',
+  chatSaveMessage: 'forge:chat:save-message',
 
   // Agent runtime channels (Milestone 3)
   agentSpawn: 'forge:agent:spawn',
@@ -181,6 +194,7 @@ export interface ForgeApi {
     selectDirectory(): Promise<WorkspaceInfo | null>
     selectFile(): Promise<OpenedFile | null>
     getCurrent(): Promise<WorkspaceInfo | null>
+    getRecents(): Promise<string[]>
     setCurrent(path: string): Promise<WorkspaceInfo | null>
     getTree(rootPath?: string): Promise<FileTreeNode | null>
     readDirectory(rootPath?: string): Promise<FileTreeNode | null>
@@ -213,6 +227,12 @@ export interface ForgeApi {
     inspect(agentId: AgentId): Promise<Agent | null>
     execute(agentId: AgentId, prompt: string): Promise<Agent>
     terminate(agentId: AgentId): Promise<Agent>
+  }
+  chat: {
+    listSessions(): Promise<ChatSessionSummary[]>
+    getSession(sessionId: string): Promise<ChatSessionDetail | null>
+    getMessages(sessionId: string): Promise<PersistedChatMessage[]>
+    saveMessage(input: SaveChatMessageInput): Promise<PersistedChatMessage>
   }
   model: {
     list(providerId?: ProviderId): Promise<ModelCatalogEntry[]>

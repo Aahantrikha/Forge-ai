@@ -1,5 +1,6 @@
 import type { ViewId } from '../app/navigation'
 import type { AgentSession } from '../shared/agent'
+import type { ChatSessionSummary } from '../shared/chat'
 import type { FileTreeNode, OpenedFile, WorkspaceEntry, WorkspaceInfo, WorkspaceResult } from '../shared/workspace'
 import { ChatSidebar } from '../views/ChatView'
 import { HistorySidebar } from '../views/HistoryView'
@@ -16,6 +17,9 @@ interface SidebarProps {
   onNewChat: () => void
   activeSession: AgentSession | null
   newChatDisabled: boolean
+  chatSessions: ChatSessionSummary[]
+  historyLoading: boolean
+  onOpenHistorySession: (session: ChatSessionSummary) => void
   onOpenFolder: () => Promise<void>
   onOpenFile: () => Promise<void>
   onSelectFile: (node: FileTreeNode) => Promise<void>
@@ -35,6 +39,9 @@ export function Sidebar({
   loading,
   activeSession,
   newChatDisabled,
+  chatSessions,
+  historyLoading,
+  onOpenHistorySession,
   onNewChat,
   onOpenFolder,
   onOpenFile,
@@ -65,7 +72,11 @@ export function Sidebar({
           onDeleteEntry={onDeleteEntry}
         />
       ) : view === 'history' ? (
-        <HistorySidebar />
+        <HistorySidebar
+          sessions={chatSessions}
+          loading={historyLoading}
+          onOpenSession={onOpenHistorySession}
+        />
       ) : (
         <SettingsSidebar />
       )}

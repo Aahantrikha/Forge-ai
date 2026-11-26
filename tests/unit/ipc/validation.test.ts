@@ -23,6 +23,13 @@ function expectInvalid(schema: (typeof IpcArgs)[keyof typeof IpcArgs], args: unk
   expect(() => validateArgs(schema, args, 'test:channel')).toThrow(IpcValidationError)
 }
 
+describe('IPC argument validation — workspace channels', () => {
+  it('accepts only an empty argument list for get-recents', () => {
+    expect(validateArgs(IpcArgs.getRecents, [], IpcChannels.workspaceGetRecents)).toEqual([])
+    expectInvalid(IpcArgs.getRecents, ['unexpected'])
+  })
+})
+
 describe('IPC argument validation — worktree channels', () => {
   it('accepts a minimal and a fully populated worktree create input', () => {
     const minimal = { sourceRepository: 'C:\\repo\\project' }
@@ -105,6 +112,41 @@ describe('IPC argument validation — execution channels', () => {
     expectInvalid(IpcArgs.executionStatus, [null])
     expectInvalid(IpcArgs.executionCancel, [''])
     expectInvalid(IpcArgs.executionCancel, ['exec-1', true])
+  })
+})
+
+describe('IPC argument validation — chat history channels', () => {
+  const message = {
+    id: 'msg-1',
+    sessionId: 'chat-1',
+    role: 'user',
+    content: 'Hello',
+    status: 'done',
+  }
+
+  it('validates chat session lookup tuples', () => {
+    expect(validateArgs(IpcArgs.chatListSessions, [], IpcChannels.chatListSessions)).toEqual([])
+    expectInvalid(IpcArgs.chatListSessions, ['extra'])
+    expect(validateArgs(IpcArgs.chatGetSession, ['chat-1'], IpcChannels.chatGetSession)).toEqual(['chat-1'])
+    expect(validateArgs(IpcArgs.chatGetMessages, ['chat-1'], IpcChannels.chatGetMessages)).toEqual(['chat-1'])
+    expectInvalid(IpcArgs.chatGetSession, [])
+    expectInvalid(IpcArgs.chatGetMessages, [42])
+  })
+
+  it('validates persisted message writes and rejects streaming statuses', () => {
+    expect(validateArgs(IpcArgs.chatSaveMessage, [message], IpcChannels.chatSaveMessage)[0]).toEqual(message)
+    expect(
+      validateArgs(
+        IpcArgs.chatSaveMessage,
+        [{ ...message, role: 'assistant', status: 'error', error: 'boom', createdAt: 1 }],
+        IpcChannels.chatSaveMessage
+      )[0]
+    ).toMatchObject({ role: 'assistant', status: 'error', error: 'boom', createdAt: 1 })
+    expectInvalid(IpcArgs.chatSaveMessage, [])
+    expectInvalid(IpcArgs.chatSaveMessage, [{ ...message, status: 'streaming' }])
+    expectInvalid(IpcArgs.chatSaveMessage, [{ ...message, role: 'system' }])
+    expectInvalid(IpcArgs.chatSaveMessage, [{ ...message, content: 42 }])
+    expectInvalid(IpcArgs.chatSaveMessage, [{ ...message, surprise: true }])
   })
 })
 

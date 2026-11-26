@@ -280,8 +280,21 @@ export class WorkspaceService {
     return {
       path: this.currentPath,
       name: path.basename(this.currentPath) || this.currentPath,
-      recentPaths: [...this.recentPaths],
+      recentPaths: this.getRecentPaths(),
     }
+  }
+
+  /** Returns a bounded copy of recent directories that still exist on disk. */
+  public getRecentPaths(): string[] {
+    return this.recentPaths
+      .filter((projectPath) => {
+        try {
+          return fs.statSync(projectPath).isDirectory()
+        } catch {
+          return false
+        }
+      })
+      .slice(0, 10)
   }
 
   public async openFolder(): Promise<WorkspaceOpenResult | null> {

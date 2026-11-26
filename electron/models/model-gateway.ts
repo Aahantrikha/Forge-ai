@@ -31,6 +31,25 @@ export interface GatewaySubmitPromptOptions extends SubmitPromptOptions {
   correlationId?: string
 }
 
+/**
+ * Main-process-only text generation request. It reuses an existing provider
+ * session and never sends provider or security configuration from the renderer.
+ */
+export type GenerateTextOptions = Omit<GatewaySubmitPromptOptions, 'workspacePath'> & {
+  workspacePath?: string
+  timeoutMs?: number
+  maxOutputBytes?: number
+  signal?: AbortSignal
+}
+
+export interface GenerateTextResult {
+  sessionId: string
+  providerId: ProviderId
+  providerSessionId: string
+  text: string
+  truncated: boolean
+}
+
 export interface GatewaySession {
   id: string
   providerId: ProviderId
@@ -54,6 +73,24 @@ interface SessionContext extends GatewaySession {
   correlationId?: string
 }
 
+interface GenerationState {
+  session: SessionContext
+  maxOutputBytes: number
+  text: string
+  truncated: boolean
+  settled: boolean
+  cancelRequested: boolean
+  resolve(result: GenerateTextResult): void
+  reject(error: ForgeErrorImpl): void
+}
+
+type GenerationListener = (event: AgentEvent) => void
+
+const DEFAULT_GENERATE_TIMEOUT_MS = 120_000
+const MAX_GENERATE_TIMEOUT_MS = 60 * 60 * 1000
+const DEFAULT_GENERATE_MAX_OUTPUT_BYTES = 256 * 1024
+const MAX_GENERATE_OUTPUT_BYTES = 1024 * 1024
+
 function providerKey(providerId: ProviderId, sessionId: string): string {
   return `${providerId}:${sessionId}`
 }
@@ -62,9 +99,26 @@ function maxValue(current: number, incoming: number | undefined): number {
   return Math.max(current, incoming ?? 0)
 }
 
+function boundedText(value: string, maxBytes: number): { text: string; truncated: boolean } {
+  const bytes = Buffer.from(value, 'utf8')
+  if (bytes.length <= maxBytes) return { text: value, truncated: false }
+  return { text: bytes.subarray(0, maxBytes).toString('utf8'), truncated: true }
+}
+
+function positiveOption(value: number | undefined, name: string, maximum: number, fallback: number): number {
+  if (value === undefined) return fallback
+  if (!Number.isInteger(value) || value <= 0 || value > maximum) {
+    throw new ForgeErrorImpl('INVALID_ARGUMENT', `${name} must be a positive integer no greater than ${maximum}.`, {
+      [name]: value,
+    })
+  }
+  return value
+}
+
 export class ModelGateway {
   private readonly sessionsById = new Map<string, SessionContext>()
   private readonly sessionsByProvider = new Map<string, SessionContext>()
+  private readonly generationListeners = new Set<GenerationListener>()
   private readonly timeoutMs: number
   private readonly maxAttempts: number
   private readonly retryDelayMs: number
@@ -77,7 +131,7 @@ export class ModelGateway {
     private readonly logger: StructuredLogger,
     config: ModelGatewayConfig = {}
   ) {
-    this.timeoutMs = config.timeoutMs ?? 120_000
+    this.timeoutMs = config.timeoutMs ?? DEFAULT_GENERATE_TIMEOUT_MS
     this.maxAttempts = Math.max(1, config.maxAttempts ?? 2)
     this.retryDelayMs = config.retryDelayMs ?? 500
     this.eventSink = config.eventSink ?? (() => undefined)
@@ -123,6 +177,8 @@ export class ModelGateway {
       providerId: options.providerId,
       modelId: providerSession.modelId,
       providerSessionId: providerSession.id,
+      workspacePath: options.workspacePath,
+      title: options.title ?? null,
     })
 
     const session: SessionContext = {
@@ -217,6 +273,93 @@ export class ModelGateway {
     throw forgeError
   }
 
+  /**
+   * Submits a prompt and resolves with the bounded text emitted by the target
+   * session. The temporary listener is session-scoped; the configured global
+   * event sink is never replaced or bypassed.
+   */
+  async generateText(options: GenerateTextOptions): Promise<GenerateTextResult> {
+    const session = this.resolveSession(options.sessionId, options.providerId)
+    const timeoutMs = positiveOption(options.timeoutMs, 'timeoutMs', MAX_GENERATE_TIMEOUT_MS, this.timeoutMs)
+    const maxOutputBytes = positiveOption(
+      options.maxOutputBytes,
+      'maxOutputBytes',
+      MAX_GENERATE_OUTPUT_BYTES,
+      DEFAULT_GENERATE_MAX_OUTPUT_BYTES
+    )
+
+    if (options.signal?.aborted) {
+      await this.cancelGenerationProvider(session)
+      throw new ForgeErrorImpl('CONFLICT', 'Text generation was cancelled.', this.generationErrorDetails(session))
+    }
+
+    let state!: GenerationState
+    const completion = new Promise<GenerateTextResult>((resolve, reject) => {
+      state = {
+        session,
+        maxOutputBytes,
+        text: '',
+        truncated: false,
+        settled: false,
+        cancelRequested: false,
+        resolve: (result) => {
+          if (state.settled) return
+          state.settled = true
+          resolve(result)
+        },
+        reject: (error) => {
+          if (state.settled) return
+          state.settled = true
+          reject(error)
+        },
+      }
+    })
+
+    const listener: GenerationListener = (event) => this.handleGenerationEvent(state, event)
+    this.generationListeners.add(listener)
+
+    const timer = setTimeout(() => {
+      this.requestGenerationCancel(state)
+      state.reject(
+        new ForgeErrorImpl('TIMEOUT', `Text generation timed out after ${timeoutMs}ms.`, {
+          ...this.generationErrorDetails(session),
+          timeoutMs,
+        })
+      )
+    }, timeoutMs)
+    timer.unref?.()
+
+    const onAbort = () => {
+      this.requestGenerationCancel(state)
+      state.reject(new ForgeErrorImpl('CONFLICT', 'Text generation was cancelled.', this.generationErrorDetails(session)))
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+
+    void Promise.resolve()
+      .then(() =>
+        this.submitPrompt({
+          sessionId: options.sessionId,
+          prompt: options.prompt,
+          workspacePath: options.workspacePath ?? session.workspacePath,
+          ...(options.providerId ? { providerId: options.providerId } : {}),
+          ...(options.modelId ? { modelId: options.modelId } : {}),
+          ...(options.workflowId ? { workflowId: options.workflowId } : {}),
+          ...(options.agentId ? { agentId: options.agentId } : {}),
+          ...(options.taskId ? { taskId: options.taskId } : {}),
+          ...(options.correlationId ? { correlationId: options.correlationId } : {}),
+        })
+      )
+      .catch((error) => state.reject(this.toForgeError(error, session, 'generate')))
+
+    try {
+      return await completion
+    } finally {
+      clearTimeout(timer)
+      options.signal?.removeEventListener('abort', onAbort)
+      this.generationListeners.delete(listener)
+    }
+  }
+
   async cancel(sessionId: string, providerId?: ProviderId): Promise<void> {
     const session = this.resolveSession(sessionId, providerId)
     const adapter = this.registry.get(session.providerId)
@@ -295,13 +438,107 @@ export class ModelGateway {
       })
     }
 
-    this.eventSink(enriched)
+    try {
+      this.eventSink(enriched)
+    } finally {
+      for (const listener of [...this.generationListeners]) {
+        listener(enriched)
+      }
+    }
   }
 
   async dispose(): Promise<void> {
     this.sessionsById.clear()
     this.sessionsByProvider.clear()
+    this.generationListeners.clear()
     await this.registry.dispose()
+  }
+
+  private handleGenerationEvent(state: GenerationState, event: AgentEvent): void {
+    if (event.providerId !== state.session.providerId) return
+    if (event.sessionId !== state.session.providerSessionId && event.sessionId !== state.session.id) return
+
+    if (event.type === 'text_delta') {
+      const appended = boundedText(state.text + event.delta, state.maxOutputBytes)
+      state.text = appended.text
+      state.truncated = state.truncated || appended.truncated
+      return
+    }
+
+    if (event.type === 'done') {
+      if (typeof event.fullText === 'string') {
+        const finalText = boundedText(event.fullText, state.maxOutputBytes)
+        state.resolve({
+          sessionId: state.session.id,
+          providerId: state.session.providerId,
+          providerSessionId: state.session.providerSessionId,
+          text: finalText.text,
+          truncated: finalText.truncated,
+        })
+        return
+      }
+      state.resolve({
+        sessionId: state.session.id,
+        providerId: state.session.providerId,
+        providerSessionId: state.session.providerSessionId,
+        text: state.text,
+        truncated: state.truncated,
+      })
+      return
+    }
+
+    if (event.type === 'error') {
+      state.reject(
+        new ForgeErrorImpl('PROVIDER_ERROR', event.error, {
+          ...this.generationErrorDetails(state.session),
+        })
+      )
+      return
+    }
+
+    if (event.type === 'status' && event.status === 'aborted') {
+      state.reject(
+        new ForgeErrorImpl('CONFLICT', 'Text generation was aborted.', this.generationErrorDetails(state.session))
+      )
+      return
+    }
+
+    if (event.type === 'status' && event.status === 'error') {
+      state.reject(
+        new ForgeErrorImpl(
+          'PROVIDER_ERROR',
+          event.message ?? 'Text generation failed.',
+          this.generationErrorDetails(state.session)
+        )
+      )
+    }
+  }
+
+  private requestGenerationCancel(state: GenerationState): void {
+    if (state.cancelRequested) return
+    state.cancelRequested = true
+    void this.cancelGenerationProvider(state.session)
+  }
+
+  private async cancelGenerationProvider(session: SessionContext): Promise<void> {
+    try {
+      const adapter = this.registry.get(session.providerId)
+      await adapter.cancel(session.providerSessionId, session.workspacePath)
+    } catch (error) {
+      this.logger.warn('model:text-generation-cancel-failed', {
+        sessionId: session.id,
+        providerId: session.providerId,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  private generationErrorDetails(session: SessionContext): Record<string, unknown> {
+    return {
+      providerId: session.providerId,
+      sessionId: session.id,
+      providerSessionId: session.providerSessionId,
+    }
   }
 
   private async runAttempt(
@@ -371,6 +608,30 @@ export class ModelGateway {
 
     for (const [key, value] of this.sessionsByProvider.entries()) {
       if (key.endsWith(`:${sessionId}`)) return value
+    }
+
+    // After an app restart the in-memory registry is empty. Rehydrate the
+    // session from its durable model-session record so an existing provider
+    // session can still receive prompts.
+    const restored = this.sessions.getResumeContext(sessionId)
+    if (restored) {
+      if (providerId && restored.providerId !== providerId) {
+        throw new ForgeErrorImpl('NOT_FOUND', `Model session "${sessionId}" belongs to a different provider.`, {
+          sessionId,
+          providerId,
+        })
+      }
+      const record = this.sessions.getById(restored.id)
+      if (!record) {
+        throw new ForgeErrorImpl('NOT_FOUND', `Model session "${sessionId}" has no persisted record.`, {
+          sessionId,
+          providerId,
+        })
+      }
+      const session: SessionContext = { ...restored, record }
+      this.sessionsById.set(session.id, session)
+      this.sessionsByProvider.set(providerKey(session.providerId, session.providerSessionId), session)
+      return session
     }
 
     throw new ForgeErrorImpl('NOT_FOUND', `Model session "${sessionId}" is not registered.`, {

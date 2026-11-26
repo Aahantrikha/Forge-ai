@@ -12,6 +12,7 @@ import { ModelSessionRepository } from './model-session-repository'
 import { ExecutionRecordRepository } from './execution-record-repository'
 import { CheckpointRepository } from './checkpoint-repository'
 import { WorktreeRepository } from './worktree-repository'
+import { ChatHistoryRepository } from './chat-history-repository'
 
 export interface Repositories {
   projects: ProjectRepository
@@ -27,6 +28,7 @@ export interface Repositories {
   executions: ExecutionRecordRepository
   checkpoints: CheckpointRepository
   worktrees: WorktreeRepository
+  chatHistory: ChatHistoryRepository
 }
 
 export function createRepositories(store: ForgeDatabase): Repositories {
@@ -44,6 +46,7 @@ export function createRepositories(store: ForgeDatabase): Repositories {
     executions: new ExecutionRecordRepository(store),
     checkpoints: new CheckpointRepository(store),
     worktrees: new WorktreeRepository(store),
+    chatHistory: new ChatHistoryRepository(store),
   }
 }
 
@@ -60,3 +63,4 @@ export * from './model-session-repository'
 export * from './execution-record-repository'
 export * from './checkpoint-repository'
 export * from './worktree-repository'
+export * from './chat-history-repository'

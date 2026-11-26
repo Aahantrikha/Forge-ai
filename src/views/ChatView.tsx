@@ -8,14 +8,12 @@ import {
   ChevronDownIcon,
   ForgeMark,
   FolderIcon,
-  PaperclipIcon,
   PlusIcon,
   SendIcon,
   StopIcon,
   UserIcon,
 } from '../components/icons'
 import type {
-  AgentAuthStatus,
   AgentEvent,
   AgentModel,
   AgentSession,
@@ -47,6 +45,7 @@ interface ChatViewProps {
   onSelectModel: (modelId: string) => void
   workspace: WorkspaceInfo | null
   onOpenFolder: () => void
+  onHistoryChanged?: () => void
 }
 
 /**
@@ -67,11 +66,11 @@ export function ChatView({
   onSelectModel,
   workspace,
   onOpenFolder,
+  onHistoryChanged,
 }: ChatViewProps) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [models, setModels] = useState<AgentModel[]>([])
-  const [authStatus, setAuthStatus] = useState<AgentAuthStatus | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [isGenerating, setIsGenerating] = useState(false)
   const [draft, setDraft] = useState('')
@@ -79,8 +78,52 @@ export function ChatView({
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const noticeTimer = useRef<number | null>(null)
+  const activeSessionRef = useRef(activeSession)
+  const activeTurnRef = useRef<{
+    providerSessionId: string
+    chatSessionId: string
+    assistantId: string
+    content: string
+    finalized: boolean
+  } | null>(null)
 
   const agent = getAgent(selectedAgent)
+
+  activeSessionRef.current = activeSession
+
+  const showNotice = useCallback((msg: string) => {
+    setNotice(msg)
+    if (noticeTimer.current !== null) {
+      window.clearTimeout(noticeTimer.current)
+    }
+    noticeTimer.current = window.setTimeout(() => setNotice(null), 6000)
+  }, [])
+
+  const persistActiveAssistant = useCallback(
+    async (status: 'done' | 'aborted' | 'error', content?: string, error?: string): Promise<void> => {
+      const turn = activeTurnRef.current
+      if (!turn || turn.finalized) return
+      turn.finalized = true
+      try {
+        await forgeApi!.chat.saveMessage({
+          id: turn.assistantId,
+          sessionId: turn.chatSessionId,
+          role: 'assistant',
+          content: content ?? turn.content,
+          status,
+          error,
+        })
+        onHistoryChanged?.()
+      } catch (saveError) {
+        showNotice(
+          `Assistant response could not be saved: ${saveError instanceof Error ? saveError.message : String(saveError)}`
+        )
+      } finally {
+        activeTurnRef.current = null
+      }
+    },
+    [onHistoryChanged, showNotice]
+  )
 
   // Scroll to bottom on new messages or deltas
   const scrollToBottom = useCallback(() => {
@@ -107,20 +150,11 @@ export function ChatView({
     }
   }, [selectedAgent, onSelectAgent])
 
-  // Load models and auth status when OpenCode is active
+  // Load models when OpenCode is active
   useEffect(() => {
     if (!forgeApi?.agent || selectedAgent !== 'opencode') return
 
     let active = true
-    void forgeApi.agent
-      .checkAuth('opencode')
-      .then((status) => {
-        if (active) setAuthStatus(status)
-      })
-      .catch(() => {
-        // Auth check error
-      })
-
     void forgeApi.agent
       .listModels('opencode')
       .then((modelList) => {
@@ -143,20 +177,62 @@ export function ChatView({
     }
   }, [selectedAgent, selectedModel, onSelectModel])
 
+  // Restore persisted messages whenever the active chat session changes.
+  useEffect(() => {
+    const chatSessionId = activeSession?.chatSessionId
+    if (!forgeApi?.chat || !chatSessionId) {
+      setMessages([])
+      activeTurnRef.current = null
+      return
+    }
+
+    let active = true
+    void forgeApi.chat
+      .getMessages(chatSessionId)
+      .then((records) => {
+        // A send can create a new session while this effect is in flight; do
+        // not replace the optimistic turn with a stale snapshot.
+        if (!active || (activeTurnRef.current && !activeTurnRef.current.finalized)) return
+        setMessages(
+          records.map((record) => ({
+            id: record.id,
+            role: record.role,
+            content: record.content,
+            timestamp: record.createdAt,
+            status: record.status,
+            error: record.error ?? undefined,
+            activities: [],
+          }))
+        )
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        showNotice(`Could not load chat history: ${error instanceof Error ? error.message : String(error)}`)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [activeSession?.chatSessionId, showNotice])
+
   // Subscribe to real agent events from the main process
   useEffect(() => {
-    if (!forgeApi?.agent) return
+    if (!forgeApi?.agent || !forgeApi.chat) return
 
     const unsubscribe = forgeApi.agent.onEvent((event: AgentEvent) => {
+      const turn = activeTurnRef.current
+      if (!turn || event.sessionId !== turn.providerSessionId || turn.finalized) return
+
       switch (event.type) {
         case 'text_delta': {
+          turn.content += event.delta
           setMessages((prev) => {
             const copy = [...prev]
             const last = copy[copy.length - 1]
-            if (last && last.role === 'assistant') {
+            if (last && last.role === 'assistant' && last.id === turn.assistantId) {
               copy[copy.length - 1] = {
                 ...last,
-                content: last.content + event.delta,
+                content: turn.content,
                 status: 'streaming',
               }
               return copy
@@ -170,7 +246,7 @@ export function ChatView({
           setMessages((prev) => {
             const copy = [...prev]
             const last = copy[copy.length - 1]
-            if (last && last.role === 'assistant') {
+            if (last && last.role === 'assistant' && last.id === turn.assistantId) {
               const existingActivities = last.activities ? [...last.activities] : []
               const idx = existingActivities.findIndex((a) => a.id === event.activity.id)
               if (idx >= 0) {
@@ -199,27 +275,30 @@ export function ChatView({
             setMessages((prev) => {
               const copy = [...prev]
               const last = copy[copy.length - 1]
-              if (last && last.role === 'assistant') {
+              if (last && last.role === 'assistant' && last.id === turn.assistantId) {
                 copy[copy.length - 1] = { ...last, status: 'aborted' }
                 return copy
               }
               return prev
             })
+            void persistActiveAssistant('aborted')
           }
           break
         }
 
         case 'done': {
+          const content = event.fullText || turn.content
           setIsGenerating(false)
           setMessages((prev) => {
             const copy = [...prev]
             const last = copy[copy.length - 1]
-            if (last && last.role === 'assistant') {
-              copy[copy.length - 1] = { ...last, status: 'done' }
+            if (last && last.role === 'assistant' && last.id === turn.assistantId) {
+              copy[copy.length - 1] = { ...last, content, status: 'done' }
               return copy
             }
             return prev
           })
+          void persistActiveAssistant('done', content)
           break
         }
 
@@ -228,7 +307,7 @@ export function ChatView({
           setMessages((prev) => {
             const copy = [...prev]
             const last = copy[copy.length - 1]
-            if (last && last.role === 'assistant') {
+            if (last && last.role === 'assistant' && last.id === turn.assistantId) {
               copy[copy.length - 1] = {
                 ...last,
                 status: 'error',
@@ -238,6 +317,7 @@ export function ChatView({
             }
             return prev
           })
+          void persistActiveAssistant('error', undefined, event.error)
           break
         }
       }
@@ -246,15 +326,7 @@ export function ChatView({
     return () => {
       unsubscribe()
     }
-  }, [])
-
-  const showNotice = (msg: string) => {
-    setNotice(msg)
-    if (noticeTimer.current !== null) {
-      window.clearTimeout(noticeTimer.current)
-    }
-    noticeTimer.current = window.setTimeout(() => setNotice(null), 6000)
-  }
+  }, [persistActiveAssistant, showNotice])
 
   const handleSend = async () => {
     const text = draft.trim()
@@ -275,33 +347,13 @@ export function ChatView({
       return
     }
 
-    if (!forgeApi?.agent) {
-      showNotice('Forge AI agent service is unavailable in browser preview mode.')
+    if (!forgeApi?.agent || !forgeApi.chat) {
+      showNotice('Forge AI chat service is unavailable in browser preview mode.')
       return
     }
 
-    const userMessage: ChatMessage = {
-      id: `user_${Date.now()}`,
-      role: 'user',
-      content: text,
-      timestamp: Date.now(),
-    }
-
-    const assistantPlaceholder: ChatMessage = {
-      id: `assistant_${Date.now()}`,
-      role: 'assistant',
-      content: '',
-      timestamp: Date.now(),
-      status: 'pending',
-      activities: [],
-    }
-
-    setMessages((prev) => [...prev, userMessage, assistantPlaceholder])
-    setDraft('')
-    setIsGenerating(true)
-
+    let session = activeSession
     try {
-      let session = activeSession
       if (!session || session.workspacePath !== workspace.path) {
         session = await forgeApi.agent.createSession('opencode', {
           workspacePath: workspace.path,
@@ -310,7 +362,60 @@ export function ChatView({
         })
         onActiveSessionChange(session)
       }
+      if (!session.chatSessionId) {
+        throw new Error('This session has no durable chat history. Start a new chat.')
+      }
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : String(err))
+      return
+    }
 
+    const now = Date.now()
+    const userMessage: ChatMessage = {
+      id: `user_${globalThis.crypto.randomUUID()}`,
+      role: 'user',
+      content: text,
+      timestamp: now,
+    }
+
+    const assistantPlaceholder: ChatMessage = {
+      id: `assistant_${globalThis.crypto.randomUUID()}`,
+      role: 'assistant',
+      content: '',
+      timestamp: now,
+      status: 'pending',
+      activities: [],
+    }
+
+    activeTurnRef.current = {
+      providerSessionId: session.id,
+      chatSessionId: session.chatSessionId,
+      assistantId: assistantPlaceholder.id,
+      content: '',
+      finalized: false,
+    }
+
+    setMessages((prev) => [...prev, userMessage, assistantPlaceholder])
+    setDraft('')
+    setIsGenerating(true)
+
+    try {
+      await forgeApi.chat!.saveMessage({
+        id: userMessage.id,
+        sessionId: session.chatSessionId,
+        role: 'user',
+        content: text,
+        status: 'done',
+        createdAt: userMessage.timestamp,
+      })
+      onHistoryChanged?.()
+    } catch (saveError) {
+      showNotice(
+        `User message could not be saved: ${saveError instanceof Error ? saveError.message : String(saveError)}`
+      )
+    }
+
+    try {
       await forgeApi.agent.submitPrompt('opencode', {
         sessionId: session.id,
         prompt: text,
@@ -323,7 +428,7 @@ export function ChatView({
       setMessages((prev) => {
         const copy = [...prev]
         const last = copy[copy.length - 1]
-        if (last && last.role === 'assistant') {
+        if (last && last.role === 'assistant' && last.id === assistantPlaceholder.id) {
           copy[copy.length - 1] = {
             ...last,
             status: 'error',
@@ -333,6 +438,7 @@ export function ChatView({
         }
         return prev
       })
+      void persistActiveAssistant('error', undefined, errorMsg)
     }
   }
 
@@ -508,31 +614,6 @@ export function ChatView({
             <p className="welcome-sub">
               Interact with autonomous coding agents using your local subscriptions and free community models.
             </p>
-            <div className="agent-cards">
-              {AGENTS.map((entry) => (
-                <div
-                  key={entry.id}
-                  className={`agent-card${entry.id === selectedAgent ? ' selected' : ''}`}
-                  onClick={() => onSelectAgent(entry.id)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <div className="agent-card-top">
-                    <span className="agent-card-name">{entry.name}</span>
-                    <span className={`badge ${entry.status === 'available' ? 'badge-primary' : 'badge-planned'}`}>
-                      {entry.status === 'available' ? 'Ready' : entry.plannedMilestone}
-                    </span>
-                  </div>
-                  <span className="agent-card-integration">
-                    {entry.integration} · {entry.needsApiKey ? 'API key required' : 'zero API billing'}
-                  </span>
-                </div>
-              ))}
-            </div>
-            {authStatus && (
-              <p className="welcome-footnote">
-                Engine Status: {authStatus.details}
-              </p>
-            )}
           </div>
         ) : (
           <div className="chat-conversation">
@@ -587,15 +668,6 @@ export function ChatView({
       <div className="composer-wrap">
         {notice ? <div className="composer-notice" role="status">{notice}</div> : null}
         <div className="composer">
-          <button
-            type="button"
-            className="composer-btn"
-            disabled
-            title="Prompt attachments arrive in Milestone 6"
-            aria-label="Attach files (planned for Milestone 6)"
-          >
-            <PaperclipIcon size={16} />
-          </button>
           <textarea
             className="composer-textarea"
             placeholder={

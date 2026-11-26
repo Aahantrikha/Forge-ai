@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { ForgeErrorImpl } from '../errors'
 import { AgentIdSchema, IdSchema, TaskIdSchema, WorkflowIdSchema, TimestampSchema } from './ids'
+import {
+  MAX_PLAN_FAILURE_ISSUE_LENGTH,
+  MAX_PLAN_FAILURE_ISSUES,
+  MAX_PLAN_FAILURE_REASON_LENGTH,
+} from './planning'
 import { TaskStatusSchema } from './task'
 import { WorkflowStatusSchema } from './workflow'
 
@@ -9,6 +14,7 @@ export const EventTypeSchema = z.enum([
   'workflow:updated',
   'workflow:plan_created',
   'workflow:plan_validated',
+  'workflow:plan_failed',
   'workflow:plan_approved',
   'workflow:started',
   'workflow:paused',
@@ -88,6 +94,16 @@ const OrchestrationEventPayloadSchemas = {
   'workflow:updated': z.object({ status: WorkflowStatusSchema }).passthrough(),
   'workflow:plan_created': z.object({ artifactId: IdSchema, version: z.number().int().positive() }).passthrough(),
   'workflow:plan_validated': z.object({ artifactId: IdSchema, valid: z.boolean() }).passthrough(),
+  'workflow:plan_failed': z
+    .object({
+      reason: z.string().min(1).max(MAX_PLAN_FAILURE_REASON_LENGTH),
+      attempts: z.number().int().nonnegative().optional(),
+      issues: z
+        .array(z.string().min(1).max(MAX_PLAN_FAILURE_ISSUE_LENGTH))
+        .max(MAX_PLAN_FAILURE_ISSUES)
+        .optional(),
+    })
+    .passthrough(),
   'workflow:plan_approved': z.object({ artifactId: IdSchema, decidedBy: z.string().min(1) }).passthrough(),
   'workflow:started': z.object({}).passthrough(),
   'workflow:paused': z.object({ reason: z.string().min(1), pausedAt: TimestampSchema }).passthrough(),

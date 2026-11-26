@@ -6,6 +6,7 @@ import { TitleBar } from './components/TitleBar'
 import type { AgentId } from './app/agents'
 import type { ViewId } from './app/navigation'
 import type { AgentSession } from './shared/agent'
+import type { ChatSessionSummary } from './shared/chat'
 import type {
   FileChangeEvent,
   FileState,
@@ -28,13 +29,14 @@ function normalizePath(value: string): string {
 }
 
 export default function App() {
-  const [view, setView] = useState<ViewId>('chat')
+  const [view, setView] = useState<ViewId>('workspace')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [selectedAgent, setSelectedAgent] = useState<AgentId | null>(null)
   const [activeSession, setActiveSession] = useState<AgentSession | null>(null)
   const [selectedModel, setSelectedModel] = useState('opencode/big-pickle')
   const [creatingSession, setCreatingSession] = useState(false)
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null)
+  const [recentProjects, setRecentProjects] = useState<string[]>([])
   const [tree, setTree] = useState<FileTreeNode | null>(null)
   const [activeFile, setActiveFile] = useState<OpenedFile | null>(null)
   const [draftPath, setDraftPath] = useState<string | null>(null)
@@ -43,6 +45,9 @@ export default function App() {
   const [savePhase, setSavePhase] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [externalConflict, setExternalConflict] = useState<FileState | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
   const [sessionKey, setSessionKey] = useState(0)
   const saveInFlightRef = useRef(false)
   const newChatInFlightRef = useRef(false)
@@ -65,6 +70,27 @@ export default function App() {
       setLoadingTree(false)
     }
   }, [])
+
+  const refreshHistory = useCallback(async () => {
+    if (!forgeApi?.chat) {
+      setHistoryError('Chat history is unavailable in browser preview mode.')
+      return
+    }
+    setHistoryLoading(true)
+    try {
+      const sessions = await forgeApi.chat.listSessions()
+      setChatSessions(sessions)
+      setHistoryError(null)
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error.message : 'Could not load chat history.')
+    } finally {
+      setHistoryLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshHistory()
+  }, [refreshHistory])
 
   const adoptFile = useCallback((file: OpenedFile | null) => {
     setActiveFile(file)
@@ -99,10 +125,20 @@ export default function App() {
     void forgeApi.workspace
       .getCurrent()
       .then((current) => {
-        if (active && current) {
+        if (!active) return
+        if (current) {
           setWorkspace(current)
+          setRecentProjects(current.recentPaths)
           void loadTree(current.path)
         }
+      })
+      .catch(() => {
+        return
+      })
+    void forgeApi.workspace
+      .getRecents()
+      .then((paths) => {
+        if (active) setRecentProjects(paths)
       })
       .catch(() => {
         return
@@ -183,6 +219,7 @@ export default function App() {
       const result = await forgeApi.workspace.openFolder()
       if (result) {
         setWorkspace(result.workspace)
+        setRecentProjects(result.workspace.recentPaths)
         setTree(result.tree)
         adoptFile(null)
         setView('workspace')
@@ -350,6 +387,7 @@ export default function App() {
         const updated = await forgeApi.workspace.setCurrent(targetPath)
         if (updated) {
           setWorkspace(updated)
+          setRecentProjects(updated.recentPaths)
           await loadTree(targetPath)
           adoptFile(null)
           setView('workspace')
@@ -426,6 +464,41 @@ export default function App() {
     }
   }
 
+  const openHistorySession = useCallback(
+    async (session: ChatSessionSummary) => {
+      try {
+        if (!forgeApi?.workspace) throw new Error('Workspace service is unavailable.')
+        if (!workspace || normalizePath(workspace.path) !== normalizePath(session.workspacePath)) {
+          const current = await forgeApi.workspace.setCurrent(session.workspacePath)
+          if (!current) throw new Error('That chat workspace is no longer available.')
+          setWorkspace(current)
+          setRecentProjects(current.recentPaths)
+          void loadTree(current.path)
+          adoptFile(null)
+        }
+        setActiveSession({
+          id: session.providerSessionId,
+          agentId: session.agentId as AgentId,
+          providerId: session.providerId,
+          workspacePath: session.workspacePath,
+          modelId: session.modelId,
+          title: session.title,
+          createdAt: session.createdAt,
+          chatSessionId: session.id,
+        })
+        setSessionKey((key) => key + 1)
+        setView('chat')
+        setNotice({ tone: 'success', text: `Reopened “${session.title}”.` })
+      } catch (error) {
+        setNotice({
+          tone: 'error',
+          text: error instanceof Error ? error.message : 'Could not reopen that chat.',
+        })
+      }
+    },
+    [adoptFile, loadTree, workspace]
+  )
+
   return (
     <div className="shell">
       <TitleBar
@@ -452,6 +525,9 @@ export default function App() {
             loading={loadingTree}
             activeSession={activeSession}
             newChatDisabled={creatingSession}
+            chatSessions={chatSessions}
+            historyLoading={historyLoading}
+            onOpenHistorySession={(session) => void openHistorySession(session)}
             onNewChat={() => void startNewSession()}
             onOpenFolder={handleOpenFolder}
             onOpenFile={handleOpenFile}
@@ -480,11 +556,13 @@ export default function App() {
               onSelectModel={setSelectedModel}
               workspace={workspace}
               onOpenFolder={handleOpenFolder}
+              onHistoryChanged={() => void refreshHistory()}
             />
           ) : null}
           {view === 'workspace' ? (
             <WorkspaceView
               workspace={workspace}
+              recentProjects={recentProjects}
               tree={tree}
               activeFile={activeFile}
               content={draftContent}
@@ -503,7 +581,15 @@ export default function App() {
               onSwitchWorkspace={handleSwitchWorkspace}
             />
           ) : null}
-          {view === 'history' ? <HistoryView /> : null}
+          {view === 'history' ? (
+            <HistoryView
+              sessions={chatSessions}
+              loading={historyLoading}
+              error={historyError}
+              onOpenSession={(session) => void openHistorySession(session)}
+              onRefresh={() => void refreshHistory()}
+            />
+          ) : null}
           {view === 'settings' ? <SettingsView /> : null}
         </main>
       </div>

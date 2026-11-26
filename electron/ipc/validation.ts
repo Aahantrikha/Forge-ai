@@ -57,6 +57,21 @@ export const SubmitPromptOptionsSchema = z.object({
   workspacePath: DirectoryPathSchema,
 })
 
+export const ChatRoleSchema = z.enum(['user', 'assistant'])
+export const PersistedChatMessageStatusSchema = z.enum(['done', 'aborted', 'error'])
+
+export const SaveChatMessageSchema = z
+  .object({
+    id: SessionIdSchema,
+    sessionId: SessionIdSchema,
+    role: ChatRoleSchema,
+    content: z.string(),
+    status: PersistedChatMessageStatusSchema,
+    error: z.string().optional(),
+    createdAt: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+
 export const CreateWorktreeInputSchema = z
   .object({
     workflowId: WorkflowIdSchema.nullable().optional(),
@@ -97,12 +112,17 @@ export const IpcArgs = {
   renameEntry: z.tuple([FilePathSchema, FileNameSchema]),
   deleteEntry: z.tuple([FilePathSchema]),
   setCurrent: z.tuple([DirectoryPathSchema]),
+  getRecents: z.tuple([]),
   getTree: z.tuple([DirectoryPathSchema.optional()]),
   checkAuth: z.tuple([ProviderIdArgSchema]),
   listModels: z.tuple([ProviderIdArgSchema]),
   createSession: z.tuple([ProviderIdArgSchema, CreateSessionOptionsSchema]),
   submitPrompt: z.tuple([ProviderIdArgSchema, SubmitPromptOptionsSchema]),
   cancel: z.tuple([ProviderIdArgSchema, SessionIdSchema, DirectoryPathSchema.optional()]),
+  chatListSessions: z.tuple([]),
+  chatGetSession: z.tuple([SessionIdSchema]),
+  chatGetMessages: z.tuple([SessionIdSchema]),
+  chatSaveMessage: z.tuple([SaveChatMessageSchema]),
   agentSpawn: z.tuple([RendererSpawnAgentRequestSchema]),
   agentList: z.tuple([WorkflowIdArgSchema]),
   agentInspect: z.tuple([AgentIdSchema]),
