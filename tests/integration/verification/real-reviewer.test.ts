@@ -89,10 +89,12 @@ describe.skipIf(!live)('real independent reviewer (OpenCode, read-only chat prof
           console.info('security records:', JSON.stringify(records.map((record) => `${record.kind}:${record.permission}`)))
 
           expect(review, 'a review record must exist').toBeTruthy()
-          expect(review.reviewerAgentId).toMatch(/^opencode-session:/)
-          expect(review.reviewerAgentId).not.toBe(prepared.subject.implementerAgentId)
+          // A provider failure (e.g. quota) must never pass: the task stays in review.
+          if (review.status === 'error') expect(outcome).toMatchObject({ passed: false, taskStatus: 'review' })
           // The contract: the model output must parse strictly.
           expect(review.status, `review was ${review.status}: ${review.problem}`).toBe('valid')
+          expect(review.reviewerAgentId).toMatch(/^opencode-session:/)
+          expect(review.reviewerAgentId).not.toBe(prepared.subject.implementerAgentId)
           expect(review.criteria.map((criterion) => criterion.criterion)).toEqual(['src/math.js exports a function add(a, b)', 'add returns a + b'])
           // Read-only: the reviewer changed nothing in the worktree.
           expect(snapshot(prepared.worktree.path)).toEqual(before)
