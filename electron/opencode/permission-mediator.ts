@@ -31,6 +31,7 @@ export type SecurityRecordKind =
   | 'ticket_rejected'
   | 'reply_failed'
   | 'profile_violation'
+  | 'profile_mismatch'
 
 export interface SecurityRecord {
   kind: SecurityRecordKind
@@ -56,6 +57,8 @@ export interface PermissionMediatorOptions {
   ticketArrivalMs?: number
   /** Upper bound on how long one Forge tool call may hold the serialization lock. */
   ticketMaxHoldMs?: number
+  /** Directories always polled for pending requests, even when no session is registered there. */
+  pollDirectories?: () => readonly string[]
   now?: () => number
 }
 
@@ -142,7 +145,32 @@ export class PermissionMediator {
   }
 
   unregisterSession(providerSessionId: string): void {
+    this.revokeTicket(providerSessionId, 'Session was unregistered.')
     this.sessions.delete(providerSessionId)
+  }
+
+  /**
+   * Releases every binding and revokes any outstanding ticket. Used when the
+   * server process is gone: nothing it started may still be attributed, and a
+   * tool call arriving afterwards finds no ticket and no session.
+   */
+  releaseAll(reason: string): SessionBinding[] {
+    const released = [...this.sessions.values()]
+    this.revokeTicket(null, reason)
+    this.sessions.clear()
+    return released
+  }
+
+  /**
+   * Fails a session for a violation detected outside the permission flow
+   * (for example a tool invocation in a deny-all session that the server
+   * refused by rule). Pending requests are rejected before the abort.
+   */
+  async flagViolation(providerSessionId: string, reason: string): Promise<void> {
+    const binding = this.sessions.get(providerSessionId)
+    if (!binding) return
+    this.violate(binding, reason)
+    await this.abortSession(providerSessionId)
   }
 
   getBinding(providerSessionId: string): SessionBinding | null {
@@ -179,7 +207,8 @@ export class PermissionMediator {
       const client = this.options.getClient()
       if (!client) return
       const directories = new Map<string, string>()
-      for (const directory of [...extraDirectories, ...[...this.sessions.values()].map((entry) => entry.directory)]) {
+      const always = this.options.pollDirectories?.() ?? []
+      for (const directory of [...always, ...extraDirectories, ...[...this.sessions.values()].map((entry) => entry.directory)]) {
         directories.set(path.resolve(directory).toLowerCase(), directory)
       }
       for (const directory of directories.values()) {
@@ -240,6 +269,8 @@ export class PermissionMediator {
 
   /** Reject-then-abort. A bare abort would leave an approvable request behind. */
   async abortSession(providerSessionId: string): Promise<void> {
+    // An approved-but-unclaimed call must not be able to run after the stop.
+    this.revokeTicket(providerSessionId, 'Session was stopped before the approved call arrived.')
     const binding = this.sessions.get(providerSessionId)
     const client = this.options.getClient()
     if (!binding || !client) return
@@ -416,6 +447,26 @@ export class PermissionMediator {
     })
     if (binding) this.violate(binding, 'A permission rejection could not be delivered.')
     return false
+  }
+
+  /**
+   * Invalidates the outstanding ticket (for one session, or any when null) if
+   * its call has not been claimed yet. A claimed call is already executing in
+   * main and completes normally.
+   */
+  private revokeTicket(providerSessionId: string | null, reason: string): void {
+    const ticket = this.active
+    if (!ticket || ticket.claimed || ticket.finished) return
+    if (providerSessionId !== null && ticket.binding.providerSessionId !== providerSessionId) return
+    ticket.finish()
+    this.active = null
+    this.options.record({
+      kind: 'ticket_expired',
+      permission: `${FORGE_PERMISSION_PREFIX}${ticket.tool}`,
+      providerSessionId: ticket.binding.providerSessionId,
+      binding: ticket.binding,
+      detail: `Ticket revoked: ${reason}`,
+    })
   }
 
   private violate(binding: SessionBinding, reason: string): void {

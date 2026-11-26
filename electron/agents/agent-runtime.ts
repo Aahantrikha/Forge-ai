@@ -229,6 +229,8 @@ export class AgentRuntime {
       if (agent.status !== 'running') this.transition(agentId, 'running')
       await this.gateway.submitPrompt({
         sessionId: agent.modelSessionId,
+        // Platform ceiling for agent sessions; the provider refuses any other binding.
+        executionProfile: 'worker',
         prompt,
         workspacePath: agent.workingDirectory,
         modelId: agent.modelConfig.modelId,

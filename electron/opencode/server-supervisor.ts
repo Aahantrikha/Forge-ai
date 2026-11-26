@@ -131,7 +131,7 @@ export class OpencodeServerSupervisor {
     const endpoint: OpencodeEndpoint = { url, username: SERVER_USERNAME, password }
     const client = new OpencodeClient(endpoint)
     try {
-      await this.verify(client)
+      await this.verify(client, endpoint)
     } catch (error) {
       this.failStart(child)
       throw error
@@ -149,10 +149,15 @@ export class OpencodeServerSupervisor {
   }
 
   /** Fail closed unless the server is ours, authenticated, and the pinned version. */
-  private async verify(client: OpencodeClient): Promise<void> {
+  private async verify(client: OpencodeClient, endpoint: OpencodeEndpoint): Promise<void> {
     const anonymous = await client.healthStatusWithoutCredentials()
     if (anonymous !== 401) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'OpenCode server accepted an unauthenticated request; refusing to use it.')
+    }
+    // A server that accepts any credential is not one holding our per-launch password.
+    const impostor = new OpencodeClient({ ...endpoint, password: randomBytes(32).toString('base64url') })
+    if ((await impostor.healthStatus()) !== 401) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'OpenCode server accepted a wrong password; refusing to use it.')
     }
     const health = await client.health()
     if (!health.healthy) {

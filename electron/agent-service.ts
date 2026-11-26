@@ -9,6 +9,7 @@ import type {
   CreateSessionOptions,
   SubmitPromptOptions,
 } from '../src/shared/agent'
+import { ForgeErrorImpl } from '../src/shared/errors'
 import type { ChatHistoryService } from './chat-history-service'
 import type { GatewaySession, ModelGateway } from './models/model-gateway'
 
@@ -78,19 +79,38 @@ export class AgentService {
   }
 
   async submitPrompt(agentId: AgentId, options: SubmitPromptOptions): Promise<void> {
+    this.requireChatSession(agentId, options.sessionId)
     await this.gateway.submitPrompt({
       providerId: agentId,
       sessionId: options.sessionId,
       prompt: options.prompt,
       modelId: options.modelId,
+      // Chat can only ever drive a chat-profile session. Worker and planner
+      // sessions are refused here and again by the gateway and the provider.
+      executionProfile: 'chat',
       // The workspace root is the one persisted when main created the session.
       // A renderer-supplied path on a later prompt must not be able to change it.
     })
   }
 
   async cancel(agentId: AgentId, sessionId: string, workspacePath?: string): Promise<void> {
-    await this.gateway.cancel(sessionId, agentId)
+    this.requireChatSession(agentId, sessionId)
+    await this.gateway.cancel(sessionId, agentId, 'chat')
     void workspacePath
+  }
+
+  /**
+   * The renderer names sessions by ID. Only sessions main itself created
+   * through the chat entry point (and recorded in chat history) qualify; an
+   * agent's or the planner's session ID is refused before any provider call.
+   */
+  private requireChatSession(agentId: AgentId, sessionId: string): void {
+    const owned = this.history
+      .listSessions()
+      .some((session) => session.providerSessionId === sessionId && session.agentId === agentId)
+    if (!owned) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'Chat can only act on chat sessions it created.', { sessionId })
+    }
   }
 
   async dispose(): Promise<void> {

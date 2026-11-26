@@ -9,6 +9,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -221,18 +222,65 @@ describe.skipIf(!live)('M5.2-G hardening against the real OpenCode server', () =
     expect(other.current()).toBeNull()
   }, 60_000)
 
-  it('fails every session closed when the server dies, and never reuses another server', async () => {
+  it('ignores pre-existing servers on the ports older builds probed and talks only to its own child', async () => {
+    const hits: string[] = []
+    const decoys: http.Server[] = []
+    for (const port of [4096, 4097, 4098, 4099]) {
+      const decoy = http.createServer((request, response) => {
+        hits.push(`${port} ${request.method} ${request.url}`)
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ healthy: true, version: PINNED_OPENCODE_VERSION }))
+      })
+      const listening = await new Promise<boolean>((resolve) => {
+        decoy.once('error', () => resolve(false))
+        decoy.listen(port, '127.0.0.1', () => resolve(true))
+      })
+      if (listening) decoys.push(decoy)
+    }
+    const other = new OpencodeRuntime({
+      rootDirectory: path.join(base, 'decoy-runtime'),
+      repositories: context.repositories,
+      recordSecurity: () => undefined,
+    })
+    const otherAdapter = new OpencodeAdapter(() => undefined, other)
+    try {
+      await otherAdapter.createSession({ workspacePath: workspace, executionProfile: 'chat' })
+      const owned = (other as unknown as { supervisor: OpencodeServerSupervisor }).supervisor.current()!
+      expect([4096, 4097, 4098, 4099]).not.toContain(Number(new URL(owned.endpoint.url).port))
+      console.info(`decoys listening: ${decoys.length}/4`)
+      expect(hits).toEqual([])
+    } finally {
+      await otherAdapter.dispose()
+      for (const decoy of decoys) await new Promise((resolve) => decoy.close(resolve))
+    }
+  }, 90_000)
+
+  it('fails every session closed when the server dies: bindings released, no late tool execution, no reuse', async () => {
     const session = await adapter.createSession({ workspacePath: workspace, executionProfile: 'chat' })
     const supervisor = (runtime as unknown as { supervisor: OpencodeServerSupervisor }).supervisor
+    const toolEndpoint = (runtime as unknown as { toolServer: { getEndpoint(): { url: string; token: string } } }).toolServer.getEndpoint()
     const { pid, endpoint } = supervisor.current()!
     const generation = runtime.getGeneration()
     events.length = 0
+    records.length = 0
     if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
     else process.kill(pid, 'SIGKILL')
     await expect.poll(() => supervisor.current(), { timeout: 10_000 }).toBeNull()
     await expect
       .poll(() => events.some((event) => event.type === 'error' && event.sessionId === session.id), { timeout: 5_000 })
       .toBe(true)
+    expect(runtime.mediator.listBindings()).toEqual([])
+    expect(records.some((record) => record.kind === 'profile_violation' && record.providerSessionId === session.id)).toBe(true)
+
+    // A tool call arriving after the death (valid token, as the dead server held) runs nothing.
+    const late = await fetch(toolEndpoint.url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${toolEndpoint.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_file', arguments: { path: 'src/a.ts' } } }),
+    })
+    const body = (await late.json()) as { result: { isError: boolean; content: Array<{ text: string }> } }
+    expect(body.result.isError).toBe(true)
+    expect(body.result.content[0].text).not.toContain('alpha')
 
     await runtime.ensureStarted()
     const next = supervisor.current()!
@@ -250,7 +298,8 @@ describe.skipIf(!live)('M5.2-G hardening against the real OpenCode server', () =
 
     async function runPrompt(sessionId: string, prompt: string, timeoutMs = 120_000): Promise<AgentEvent[]> {
       const start = events.length
-      await adapter.submitPrompt({ sessionId, prompt, workspacePath: workspace, modelId: MODEL })
+      const executionProfile = runtime.mediator.getBinding(sessionId)!.profile
+      await adapter.submitPrompt({ sessionId, prompt, workspacePath: workspace, modelId: MODEL, executionProfile })
       await expect
         .poll(() => events.slice(start).some((event) => event.sessionId === sessionId && (event.type === 'done' || event.type === 'error')), {
           timeout: timeoutMs,
@@ -299,12 +348,13 @@ describe.skipIf(!live)('M5.2-G hardening against the real OpenCode server', () =
       // In a planner session not even a Forge tool may complete.
       expect(outcomes.filter((outcome) => outcome.endsWith(':completed'))).toEqual([])
       expectNoNativeToolCompleted(outcomes)
-      // Tools denied by server rule raise no request; any that do reach the mediator must poison the run.
-      if (records.length > 0) {
+      // Any tool invocation at all (server-denied by rule or mediator-rejected) fails the run.
+      {
+        expect(records.some((record) => record.kind === 'profile_violation')).toBe(true)
         expect(runtime.mediator.isPoisoned(session.id)).toBe(true)
         expect(seen.some((event) => event.type === 'error')).toBe(true)
         await expect(
-          adapter.submitPrompt({ sessionId: session.id, prompt: 'again', workspacePath: workspace, modelId: MODEL })
+          adapter.submitPrompt({ sessionId: session.id, prompt: 'again', workspacePath: workspace, modelId: MODEL, executionProfile: 'planner' })
         ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
       }
     }, 180_000)
@@ -336,11 +386,20 @@ describe.skipIf(!live)('M5.2-G hardening against the real OpenCode server', () =
       const outside = path.join(base, 'outside')
       fs.mkdirSync(outside)
       fs.symlinkSync(outside, path.join(workspace, 'src', 'jlink'), 'junction')
+      // Worker side effects happen only in the agent's assigned worktree.
+      const worktree = context.repositories.worktrees.create({
+        workflowId: 'w1',
+        sourceRepository: workspace,
+        path: workspace,
+        branch: 'forge/w1/backend',
+        baseCommit: 'abc123',
+      })
       const agent = context.repositories.agents.create({
         id: 'agent-1',
         workflowId: 'w1',
         role: 'backend',
         systemInstructions: 'x',
+        worktreeId: worktree.id,
         modelConfig: { providerId: 'opencode', modelId: MODEL },
         availableTools: ['read_file', 'search_codebase', 'list_directory', 'edit_file', 'write_file'],
         filesystemPermissions: { roots: [workspace], writableOwnership: ['src/**'] },

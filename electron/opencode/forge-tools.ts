@@ -33,8 +33,12 @@ export type CommandRunner = (
   options: { tool: 'execute_command'; approvalId?: string }
 ) => Promise<ExecutionJobView>
 
+/** Tools with side effects; for workers they only ever run inside the agent's assigned worktree. */
+const SIDE_EFFECT_TOOLS: ReadonlySet<ForgeToolName> = new Set(['write_file', 'edit_file', 'run_command'])
+const UNUSABLE_WORKTREE_STATUSES = new Set(['removing', 'removed', 'error'])
+
 export interface ForgeToolExecutorOptions {
-  repositories: Pick<Repositories, 'agents'>
+  repositories: Pick<Repositories, 'agents' | 'worktrees'>
   toolRegistry?: ToolRegistry
   /** Late-bound so the composition root can wire AgentRuntime after construction. */
   getCommandRunner: () => CommandRunner | null
@@ -128,6 +132,7 @@ export class ForgeToolExecutor {
     if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw invalid('Tool arguments must be an object.')
     const args = rawArgs as Record<string, unknown>
     const scope = this.resolveScope(binding)
+    if (scope.agent && SIDE_EFFECT_TOOLS.has(tool)) this.assertWorktreeRoot(scope.agent, scope.root)
 
     switch (tool) {
       case 'read_file':
@@ -160,6 +165,32 @@ export class ForgeToolExecutor {
       return { root: binding.toolRoot, agent: null }
     }
     throw denied('This session may not use tools.')
+  }
+
+  /**
+   * A worker's writes and commands happen only in its own worktree, never in
+   * the user's repository. The agent must have an assigned, usable worktree
+   * owned by it and its workflow, and its tool root must be exactly that
+   * worktree's real path.
+   */
+  private assertWorktreeRoot(agent: Agent, root: string): void {
+    if (!agent.worktreeId) throw denied('Writes and commands require an assigned worktree; this agent has none.')
+    const worktree = this.options.repositories.worktrees.getById(agent.worktreeId)
+    if (!worktree || UNUSABLE_WORKTREE_STATUSES.has(worktree.status)) {
+      throw denied('The assigned worktree is not available.')
+    }
+    if (worktree.workflowId !== agent.workflowId || (worktree.agentId !== null && worktree.agentId !== agent.id)) {
+      throw denied('The assigned worktree is not owned by this agent and workflow.')
+    }
+    let worktreeReal: string
+    let rootReal: string
+    try {
+      worktreeReal = fs.realpathSync.native(worktree.path)
+      rootReal = fs.realpathSync.native(root)
+    } catch {
+      throw denied('The assigned worktree is not available.')
+    }
+    if (!samePath(worktreeReal, rootReal)) throw denied("The agent's workspace root is not its assigned worktree.")
   }
 
   /**
@@ -338,6 +369,9 @@ export class ForgeToolExecutor {
     if (exists) {
       const stats = fs.lstatSync(expected)
       if (!stats.isFile()) throw denied('Target is not a regular file.')
+      // A hard link has no single real location: writing through it would also
+      // change the same file under every other name, possibly outside the root.
+      if (stats.nlink > 1) throw denied('Target has multiple hard links; refusing to write through it.')
       const fd = fs.openSync(expected, 'r+')
       try {
         if (!samePath(fs.realpathSync.native(expected), expected)) throw denied('Target resolved outside its authorized path.')
