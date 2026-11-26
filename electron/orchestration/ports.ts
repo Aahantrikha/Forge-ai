@@ -53,6 +53,12 @@ export interface TaskExecutionResult {
 /**
  * Runtime contract for executor results (executors are untrusted). Anything
  * that does not parse is an `executor_contract_violation` (non-retryable).
+ *
+ * Deliberately `.strict()`: unknown keys are rejected, so an executor that
+ * adds an extra field (e.g. token usage) FAILS its attempt, non-retryably,
+ * until the field is added here. This fails closed on purpose. Executor
+ * authors must return exactly { outcome, summary, failureClass? }; report
+ * usage/telemetry through events or model-session records, not this result.
  */
 export const TaskExecutionResultSchema = z
   .object({

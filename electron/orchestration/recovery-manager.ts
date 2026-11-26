@@ -42,10 +42,12 @@ export class RecoveryManager {
   private readonly outbox: EventOutbox
   private readonly ledger: DispatchLedger
   private readonly workflows: WorkflowStateMachine
+  private readonly clock: Clock
 
   constructor(private readonly options: RecoveryManagerOptions) {
     this.outbox = new EventOutbox(options.events)
     const clock = options.clock ?? systemClock
+    this.clock = clock
     this.ledger = new DispatchLedger({
       database: options.database,
       repositories: options.repositories,
@@ -63,15 +65,22 @@ export class RecoveryManager {
   }
 
   /**
-   * Throws CONFLICT if an ExecutionScheduler for the same database file is
-   * still live in this process: recovery is boot-time only and would
-   * otherwise abandon that scheduler's live attempts (double execution).
+   * Throws CONFLICT if an ExecutionScheduler registered in this process for
+   * the same database file still holds an attempt with an UNEXPIRED lease:
+   * recovery is boot-time only and would otherwise abandon live work (double
+   * execution). A registered scheduler that holds no live lease (idle, or
+   * dropped without shutdown and no longer heart-beating) does not block.
    */
   recover(): RecoveryReport {
-    const live = liveSchedulerOwners(this.options.database)
-    if (live.length > 0) {
-      throw new ForgeErrorImpl('CONFLICT', 'Startup recovery refused: a scheduler is running in this process.', {
-        owners: live,
+    const live = new Set(liveSchedulerOwners(this.options.database))
+    const now = this.clock.now()
+    const liveWork = this.options.repositories.dispatch
+      .listActive()
+      .filter((attempt) => attempt.leaseOwner !== null && live.has(attempt.leaseOwner) && (attempt.leaseExpiresAt ?? 0) > now)
+    if (liveWork.length > 0) {
+      throw new ForgeErrorImpl('CONFLICT', 'Startup recovery refused: a scheduler in this process holds live leases.', {
+        owners: [...new Set(liveWork.map((attempt) => attempt.leaseOwner))],
+        attempts: liveWork.map((attempt) => attempt.id),
       })
     }
     const isAlive = this.options.isOwnerAlive ?? (() => false)

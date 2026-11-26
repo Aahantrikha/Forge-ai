@@ -126,6 +126,8 @@ export interface RevokeResult {
   revokedRetry: boolean
   /** A newer attempt that was already running was failed (caller should abort it locally). */
   failedNewerAttemptId: string | null
+  /** A task already in review (a later attempt succeeded) was failed (review -> failed). */
+  failedReview?: boolean
 }
 
 /** Effective attempt bound: min(task.maxAttempts, budgets.maxRetries + 1). */
@@ -404,8 +406,9 @@ export class DispatchLedger {
    * violation, …) surfaced for `attemptId`, possibly AFTER it settled as
    * timed_out / abandoned with a retry scheduled. Fail closed:
    * - still active => settle failed with the non-retryable class;
-   * - terminal => reclassify it, revoke a pending retry (ready -> failed), or
-   *   fail the newer attempt that is already active for the task.
+   * - terminal => reclassify it, then stop the task: fail a newer active
+   *   attempt; otherwise ready -> failed (regardless of attemptCount) or
+   *   review -> failed with the classified reason.
    */
   revokeRetry(attemptId: string, failureClass: DispatchFailureClass, reason: string): RevokeResult {
     if (isRetryableFailure(failureClass)) {
@@ -425,23 +428,29 @@ export class DispatchLedger {
 
       const task = this.options.repositories.tasks.getById(attempt.taskId)
       if (!task) return result
-      if (task.status === 'ready' && task.attemptCount === attempt.attempt) {
-        this.tasks.transition(task.id, 'ready', 'failed', {
-          reason: `retry revoked: ${failureClass}`,
-          patch: { failureReason: `${failureClass}: ${safeReason}` },
-        })
-        result.revokedRetry = true
-        return result
-      }
+      const classified = `attempt ${attempt.attempt} reported ${failureClass}: ${safeReason}`
+      // A non-retryable class reported for ANY older attempt stops the task,
+      // whatever happened to later attempts in the meantime.
       const newer = this.repo.activeForTask(task.id)
       if (newer && newer.attempt > attempt.attempt) {
-        this.settle({
-          attemptId: newer.id,
-          state: 'failed',
-          failureClass,
-          reason: `attempt ${attempt.attempt} reported ${failureClass}: ${safeReason}`,
-        })
+        this.settle({ attemptId: newer.id, state: 'failed', failureClass, reason: classified })
         result.failedNewerAttemptId = newer.id
+        return result
+      }
+      if (task.status === 'ready') {
+        // queued retry (any attemptCount: later attempts may already have failed and re-queued)
+        this.tasks.transition(task.id, 'ready', 'failed', {
+          reason: `retry revoked: ${failureClass}`,
+          patch: { failureReason: `${failureClass}: ${classified}` },
+        })
+        result.revokedRetry = true
+      } else if (task.status === 'review') {
+        // a later attempt "succeeded", but an earlier one violated policy: never accept it
+        this.tasks.transition(task.id, 'review', 'failed', {
+          reason: `review rejected: ${failureClass}`,
+          patch: { failureReason: `${failureClass}: ${classified}` },
+        })
+        result.failedReview = true
       }
       return result
     })

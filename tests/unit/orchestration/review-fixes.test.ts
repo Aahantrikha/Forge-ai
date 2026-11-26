@@ -8,6 +8,7 @@ import { createForgeContext, disposeForgeContext } from '../../../electron/conte
 import { DispatchLedger } from '../../../electron/orchestration/dispatch-ledger'
 import { TaskExecutionError, type ProvisionedWorktree, type TaskExecutor, type WorktreeProvisioner } from '../../../electron/orchestration/ports'
 import { RecoveryManager } from '../../../electron/orchestration/recovery-manager'
+import { classifyReleaseError } from '../../../electron/orchestration/scheduler'
 import { TaskStateMachine } from '../../../electron/orchestration/task-state-machine'
 import { canMakeProgress, WorkflowStateMachine } from '../../../electron/orchestration/workflow-state-machine'
 import { ForgeErrorImpl } from '../../../src/shared/errors'
@@ -290,7 +291,10 @@ describe('m4: capacity is re-checked inside the claim transaction', () => {
     try {
       const a = h.scheduler({ ownerId: 'A', globalConcurrency: 1 })
       const b = h.scheduler({ ownerId: 'B', globalConcurrency: 1, database: other.database, repositories: other.repositories })
-      // both decide on the same empty snapshot; the claim transaction is the guarantee
+      // NOTE (re-review NIT-2): tick() has no await before its claims, so A
+      // finishes before B snapshots; this asserts the end-to-end outcome only.
+      // The in-transaction cap itself is proven by the ledger test above and by
+      // review-regressions-2 "a stale snapshot hitting the in-tx cap…".
       const [ra, rb] = await Promise.all([a.tick(h.workflowId), b.tick(h.workflowId)])
       expect(ra.dispatched.length + rb.dispatched.length).toBe(1)
       expect(h.context.repositories.dispatch.listActive()).toHaveLength(1)
@@ -341,20 +345,146 @@ describe('m6: worktree release policy', () => {
   })
 })
 
-describe('NITs', () => {
-  it('RecoveryManager refuses to run while a scheduler for the same DB is live in-process', async () => {
+describe('re-review R1: a non-retryable class for ANY older attempt stops the task', () => {
+  function failedTwiceThenQueued(h: Harness) {
+    h.approveAndStart()
+    readyTask(h, 't1', undefined, 5)
+    const ledger = ledgerFor(h)
+    const first = ledger.claim({ taskId: 't1', attempt: 1, assignment: assignment(), leaseOwner: 'A' }).attempt!
+    ledger.settle({ attemptId: first.id, state: 'timed_out' })
+    h.clock.advance(1_000)
+    const second = ledger.claim({ taskId: 't1', attempt: 2, assignment: assignment(), leaseOwner: 'A' }).attempt!
+    return { ledger, first, second }
+  }
+
+  it('ready with a HIGHER attemptCount (a later attempt already failed and re-queued) -> failed', () => {
     const h = makeHarness()
-    const scheduler = h.scheduler({ ownerId: 'live' })
+    const { ledger, first, second } = failedTwiceThenQueued(h)
+    ledger.settle({ attemptId: second.id, state: 'failed', reason: 'flaky' })
+    expect(h.task('t1')).toMatchObject({ status: 'ready', attemptCount: 2 })
+
+    const result = ledger.revokeRetry(first.id, 'security_violation', 'late PERMISSION_DENIED')
+    expect(result).toMatchObject({ revokedRetry: true, failedNewerAttemptId: null })
+    expect(h.task('t1').status).toBe('failed')
+    expect(h.task('t1').failureReason).toContain('security_violation: attempt 1 reported security_violation')
+    expect(h.context.repositories.dispatch.getById(first.id)).toMatchObject({ failureClass: 'security_violation', retryNotBefore: null })
+    expect(() => ledger.claim({ taskId: 't1', attempt: 3, assignment: assignment(), leaseOwner: 'A' })).toThrow(ForgeErrorImpl)
+  })
+
+  it('review (a later attempt succeeded) -> review -> failed with the classified reason', () => {
+    const h = makeHarness()
+    const { ledger, first, second } = failedTwiceThenQueued(h)
+    ledger.markProvisioning(second.id)
+    ledger.markRunning(second.id, 'provisioning')
+    ledger.settle({ attemptId: second.id, state: 'succeeded', summary: 'done' })
+    expect(h.task('t1').status).toBe('review')
+
+    const result = ledger.revokeRetry(first.id, 'profile_violation', 'tool outside profile')
+    expect(result).toMatchObject({ failedReview: true, revokedRetry: false })
+    expect(h.task('t1')).toMatchObject({ status: 'failed' })
+    expect(h.task('t1').failureReason).toBe('profile_violation: attempt 1 reported profile_violation: tool outside profile')
+    const audit = h.context.repositories.events.listByWorkflow(h.workflowId).filter((e) => e.type === 'task:updated').at(-1)!
+    expect(audit.payload).toMatchObject({ from: 'review', status: 'failed', reason: 'review rejected: profile_violation' })
+  })
+
+  it('scheduler level: a late violation of attempt 1 fails a task that a later attempt moved to review', async () => {
+    const h = makeHarness()
+    h.addTask({ id: 'a', maxAttempts: 5 })
+    h.assignments.set('a', assignment({ budgets: { timeoutMs: 1_000, maxRetries: 4 } }))
+    h.executor.on('a', { kind: 'manual' }, { kind: 'succeed' })
+    h.approveAndStart()
+    const scheduler = h.scheduler({ abortGraceMs: 5_000 })
+    await scheduler.tick(h.workflowId)
+    await waitFor(() => h.executor.pending.has('a'))
+    const firstCall = h.executor.pending.get('a')!
+    h.clock.advance(1_001)
+    scheduler.detectStuck() // attempt 1 timed_out (in grace), retry queued
+    await scheduler.tick(h.workflowId) // attempt 2 succeeds -> review
+    await waitFor(() => h.task('a').status === 'review')
+    firstCall.reject(new ForgeErrorImpl('PERMISSION_DENIED', 'wrote outside its worktree'))
+    await scheduler.whenIdle()
+    expect(h.task('a').status).toBe('failed')
+    expect(attempts(h, 'a').map((x) => [x.state, x.failureClass])).toEqual([
+      ['timed_out', 'security_violation'],
+      ['succeeded', null],
+    ])
+  })
+})
+
+describe('re-review R3: exhausted ready tasks are not progress', () => {
+  it('a manually retried task with no attempts left blocks the workflow (and dooms dependents)', () => {
+    const h = makeHarness()
+    h.addTask({ id: 'a', maxAttempts: 2 })
+    h.addTask({ id: 'b', dependencies: ['a'] })
+    h.approveAndStart()
+    h.context.repositories.tasks.update('a', { status: 'ready', attemptCount: 2 }) // human retry after final failure
+    const machine = new WorkflowStateMachine({ database: h.context.database, repositories: h.context.repositories, approvalGate: h.gate })
+    machine.recompute(h.workflowId)
+    expect(workflowStatus(h)).toBe('blocked')
+  })
+
+  it('exhaustion also honours the attempt bound snapshotted at claim time (budgets.maxRetries)', async () => {
+    const h = makeHarness()
+    h.addTask({ id: 'a', maxAttempts: 5 })
+    h.assignments.set('a', assignment({ budgets: { maxRetries: 0 } })) // effective bound 1
+    h.executor.on('a', { kind: 'fail', summary: 'x' })
+    h.approveAndStart()
+    const scheduler = h.scheduler()
+    await scheduler.tick(h.workflowId)
+    await scheduler.whenIdle()
+    expect(h.task('a')).toMatchObject({ status: 'failed', attemptCount: 1 })
+    scheduler.tasks.transition('a', 'failed', 'ready', { reason: 'human retry' })
+    scheduler.workflows.recompute(h.workflowId)
+    expect(workflowStatus(h)).toBe('blocked')
+    expect(canMakeProgress([h.task('a')], () => true)).toBe(false)
+    expect(canMakeProgress([h.task('a')])).toBe(true)
+  })
+})
+
+describe('re-review NIT-1: release error classification', () => {
+  it('only dirty-worktree refusals are retained_dirty', () => {
+    expect(classifyReleaseError(new ForgeErrorImpl('CONFLICT', 'Worktree has uncommitted changes; cleanup requires force authorization.', { gitState: 'modified' }))).toBe('retained_dirty')
+    expect(classifyReleaseError(new ForgeErrorImpl('APPROVAL_REQUIRED', 'Force cleanup requires approval'))).toBe('retained_dirty')
+    expect(classifyReleaseError(new ForgeErrorImpl('CONFLICT', 'Worktree has already been removed.'))).toBe('released')
+    expect(classifyReleaseError(new ForgeErrorImpl('CONFLICT', 'Branch name is already in use.'))).toBe('release_failed')
+    expect(classifyReleaseError(new ForgeErrorImpl('NOT_FOUND', 'Worktree is not registered.'))).toBe('release_failed')
+    expect(classifyReleaseError(new Error('EBUSY'))).toBe('release_failed')
+  })
+})
+
+describe('NITs', () => {
+  it('RecoveryManager refuses while an in-process scheduler holds a live lease; idle/expired registrations do not block', async () => {
+    const h = makeHarness()
+    h.addTask({ id: 'a' })
+    h.assignments.set('a')
+    h.executor.defaultBehaviour = { kind: 'manual' }
+    h.approveAndStart()
     const recovery = new RecoveryManager({ database: h.context.database, repositories: h.context.repositories, clock: h.clock })
-    let code: string | null = null
-    try {
-      recovery.recover()
-    } catch (error) {
-      code = error instanceof ForgeErrorImpl ? error.code : 'NON_FORGE'
+    const codeOf = () => {
+      try {
+        recovery.recover()
+        return null
+      } catch (error) {
+        return error instanceof ForgeErrorImpl ? error.code : 'NON_FORGE'
+      }
     }
-    expect(code).toBe('CONFLICT')
-    await scheduler.shutdown()
-    expect(recovery.recover().abandonedAttempts).toEqual([])
+
+    // NIT-3: registered but idle (never shut down) => does not block recovery
+    const idle = h.scheduler({ ownerId: 'idle-never-shut-down' })
+    expect(codeOf()).toBeNull()
+
+    // live work with an unexpired lease => refused
+    const busy = h.scheduler({ ownerId: 'busy', leaseMs: 60_000 })
+    await busy.tick(h.workflowId)
+    await waitFor(() => h.executor.pending.has('a'))
+    expect(codeOf()).toBe('CONFLICT')
+    expect(attempts(h, 'a')[0].state).toBe('running') // untouched
+
+    // lease expired (owner stopped heart-beating) => recovery may abandon it
+    h.clock.advance(60_001)
+    expect(recovery.recover().abandonedAttempts).toEqual([attempts(h, 'a')[0].id])
+    await busy.shutdown()
+    await idle.shutdown()
   })
 
   it('completeReview stamps completedAt from the injected clock', () => {

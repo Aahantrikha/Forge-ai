@@ -1,4 +1,10 @@
-import { isTerminalWorkflowStatus, type Task, type Workflow, type WorkflowStatus } from '../../src/shared/domain'
+import {
+  isTerminalWorkflowStatus,
+  type DispatchAttempt,
+  type Task,
+  type Workflow,
+  type WorkflowStatus,
+} from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type {
@@ -12,7 +18,8 @@ import { EventOutbox, runInTransaction } from './task-state-machine'
 
 export interface WorkflowStateMachineOptions {
   database: ForgeDatabase
-  repositories: Pick<Repositories, 'workflows' | 'tasks'>
+  /** `dispatch` (optional) lets recompute honour attempt bounds snapshotted at claim time. */
+  repositories: Pick<Repositories, 'workflows' | 'tasks'> & Partial<Pick<Repositories, 'dispatch'>>
   approvalGate: PlanApprovalGate
   outbox?: EventOutbox
   clock?: Clock
@@ -22,17 +29,30 @@ export interface WorkflowStateMachineOptions {
 const ACTIVE_STATUSES = new Set<Task['status']>(['ready', 'assigned', 'running', 'awaiting_approval', 'review'])
 
 /**
- * True if some task can still make progress: an active task, or a pending /
+ * True if some task can still make progress: an active task that is not a
+ * ready/assigned task with exhausted attempts, or a pending /
  * dependency-blocked task none of whose (transitive) dependencies is
- * permanently broken.
+ * permanently broken (failed, cancelled, missing or exhausted).
  */
-export function canMakeProgress(tasks: readonly Task[]): boolean {
-  const doomed = computeDoomed(tasks)
+export function canMakeProgress(tasks: readonly Task[], isExhausted: (task: Task) => boolean = () => false): boolean {
+  const byId = new Map(tasks.map((task) => [task.id, task]))
+  const exhausted = (task: Task) => (task.status === 'ready' || task.status === 'assigned') && isExhausted(task)
+  const doomed = computeDoomed(tasks, { isExhausted: (ref) => exhausted(byId.get(ref.id)!) })
   return tasks.some(
     (task) =>
-      ACTIVE_STATUSES.has(task.status) ||
+      (ACTIVE_STATUSES.has(task.status) && !exhausted(task)) ||
       ((task.status === 'pending' || isDependencyBlocked(task)) && !doomed.has(task.id))
   )
+}
+
+/**
+ * Attempt exhaustion as the scheduler sees it: the task's own bound, or the
+ * effective bound snapshotted on its latest dispatch attempt
+ * (min(task.maxAttempts, budgets.maxRetries + 1)).
+ */
+export function attemptsExhausted(task: Task, latestAttempt: DispatchAttempt | null): boolean {
+  if (task.attemptCount >= task.maxAttempts) return true
+  return latestAttempt !== null && latestAttempt.attempt >= latestAttempt.maxAttempts && task.attemptCount >= latestAttempt.attempt
 }
 
 /** Workflow states in which new dispatch is permitted. */
@@ -150,9 +170,11 @@ export class WorkflowStateMachine {
    * all completed -> integration_review; any progress possible -> executing;
    * otherwise (no task can EVER progress, including transitively blocked
    * chains) -> blocked with a reason. `blocked` is chosen over `failed`
-   * because it is recoverable: an explicit human retry (failed -> ready)
-   * makes progress possible again and the next recompute returns to
-   * executing. Paused/terminal/pre-execution workflows are untouched.
+   * because it is recoverable: an explicit human retry (failed -> ready) of a
+   * task that still has attempts left makes progress possible again and the
+   * next recompute returns to executing. A ready task whose attempts are
+   * exhausted is NOT progress (it can never be dispatched). Paused /
+   * terminal / pre-execution workflows are untouched.
    */
   recompute(workflowId: string): WorkflowTransitionResult[] {
     return runInTransaction(this.options.database, this.outbox, () => {
@@ -163,7 +185,8 @@ export class WorkflowStateMachine {
       if (tasks.length === 0) return records
 
       const allCompleted = tasks.every((task) => task.status === 'completed')
-      const progress = canMakeProgress(tasks)
+      const dispatch = this.options.repositories.dispatch
+      const progress = canMakeProgress(tasks, (task) => attemptsExhausted(task, dispatch?.latestForTask(task.id) ?? null))
       let status: WorkflowStatus = workflow.status
 
       if (allCompleted || progress) {

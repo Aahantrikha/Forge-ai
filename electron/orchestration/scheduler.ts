@@ -5,6 +5,7 @@ import {
   type BackoffPolicy,
   type DispatchAttempt,
   type DispatchFailureClass,
+  type WorktreeDisposition,
   type Task,
   type TaskType,
 } from '../../src/shared/domain'
@@ -48,11 +49,23 @@ export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000
 // In-process registry of live schedulers (guards RecoveryManager)
 // ---------------------------------------------------------------------------
 
+/**
+ * Entries are removed by shutdown(). A scheduler dropped without shutdown()
+ * stays listed, but RecoveryManager only refuses when a listed owner still
+ * holds an attempt with an UNEXPIRED lease (lease liveness), so an idle or
+ * abandoned registration never blocks recovery for long.
+ */
 const liveSchedulers = new Map<string, Set<string>>()
 
 function databaseKey(database: ForgeDatabase): string {
   const resolved = path.resolve(database.filePath)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function unregisterScheduler(key: string, ownerId: string): void {
+  const owners = liveSchedulers.get(key)
+  owners?.delete(ownerId)
+  if (owners && owners.size === 0) liveSchedulers.delete(key)
 }
 
 /** Owner ids of schedulers in this process that have not been shut down for this database file. */
@@ -255,6 +268,25 @@ const EMPTY_TICK: TickResult = { dispatched: [], skipped: [], promoted: [], bloc
 
 const RELEASABLE_STATES = new Set<DispatchAttempt['state']>(['failed', 'cancelled', 'timed_out', 'abandoned'])
 
+/**
+ * Maps a release failure to a disposition. Only a refusal because the
+ * worktree has uncommitted changes (or needs force approval) is
+ * retained_dirty; "already removed" means the worktree is gone (released);
+ * anything else is release_failed (eligible to retry).
+ */
+export function classifyReleaseError(error: unknown): WorktreeDisposition {
+  if (!(error instanceof ForgeErrorImpl)) return 'release_failed'
+  const message = error.message.toLowerCase()
+  if (error.code === 'CONFLICT' && message.includes('already been removed')) return 'released'
+  if (error.code === 'APPROVAL_REQUIRED') return 'retained_dirty'
+  if (error.code === 'CONFLICT') {
+    const details = error.details ?? {}
+    const gitState = typeof details.gitState === 'string' ? details.gitState : null
+    if (message.includes('uncommitted') || (gitState !== null && gitState !== 'clean')) return 'retained_dirty'
+  }
+  return 'release_failed'
+}
+
 function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
   return promise.then(
     (value) => ({ kind: 'result', value }) as const,
@@ -322,6 +354,11 @@ export class ExecutionScheduler {
     const owners = liveSchedulers.get(this.registryKey) ?? new Set<string>()
     owners.add(this.ownerId)
     liveSchedulers.set(this.registryKey, owners)
+  }
+
+  /** False once shutdown() was called. */
+  get isLive(): boolean {
+    return !this.stopped
   }
 
   private tx<T>(fn: () => T): T {
@@ -662,9 +699,9 @@ export class ExecutionScheduler {
         await this.options.provisioner.release(attempt.worktreeId)
         this.options.repositories.dispatch.setWorktreeDisposition(attempt.id, 'released', this.clock.now())
       } catch (error) {
-        const dirty = error instanceof ForgeErrorImpl && (error.code === 'CONFLICT' || error.code === 'APPROVAL_REQUIRED')
-        this.options.repositories.dispatch.setWorktreeDisposition(attempt.id, dirty ? 'retained_dirty' : 'release_failed', this.clock.now())
-        if (!dirty) this.reportError(error, 'release-worktree')
+        const disposition = classifyReleaseError(error)
+        this.options.repositories.dispatch.setWorktreeDisposition(attempt.id, disposition, this.clock.now())
+        if (disposition === 'release_failed') this.reportError(error, 'release-worktree')
       } finally {
         this.releasing.delete(attempt.id)
       }
@@ -774,9 +811,7 @@ export class ExecutionScheduler {
   async shutdown(timeoutMs: number = this.shutdownTimeoutMs): Promise<boolean> {
     if (!this.stopped) {
       this.stopped = true
-      const owners = liveSchedulers.get(this.registryKey)
-      owners?.delete(this.ownerId)
-      if (owners && owners.size === 0) liveSchedulers.delete(this.registryKey)
+      unregisterScheduler(this.registryKey, this.ownerId)
     }
     if (this.monitor) clearInterval(this.monitor)
     this.monitor = null

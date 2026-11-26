@@ -59,13 +59,20 @@ const NOT_STARTED = new Set<TaskStatus>(['pending', 'ready', 'assigned'])
  *   tasks are never doomed by their dependencies.
  * Cycles (rejected by plan validation) are treated as not doomed.
  */
-export function computeDoomed(tasks: readonly ReadySetTask[]): Map<string, string> {
+export function computeDoomed(
+  tasks: readonly ReadySetTask[],
+  options: { isExhausted?: (task: ReadySetTask) => boolean } = {}
+): Map<string, string> {
   const byId = new Map(tasks.map((task) => [task.id, task]))
   const memo = new Map<string, boolean>()
   const reasons = new Map<string, string>()
   const visiting = new Set<string>()
 
-  const isRoot = (task: ReadySetTask) => task.status === 'failed' || task.status === 'cancelled'
+  /** ready/assigned tasks that have used up their attempts can never run again. */
+  const exhausted = (task: ReadySetTask) =>
+    (task.status === 'ready' || task.status === 'assigned') && Boolean(options.isExhausted?.(task))
+  const rootStatus = (task: ReadySetTask) => (exhausted(task) ? 'exhausted' : task.status)
+  const isRoot = (task: ReadySetTask) => task.status === 'failed' || task.status === 'cancelled' || exhausted(task)
 
   const doomed = (id: string): boolean => {
     const cached = memo.get(id)
@@ -88,7 +95,7 @@ export function computeDoomed(tasks: readonly ReadySetTask[]): Map<string, strin
         break
       }
       if (isRoot(dependency)) {
-        reasons.set(id, `${DEPENDENCY_BLOCK_PREFIX}${dependencyId} is ${dependency.status}`)
+        reasons.set(id, `${DEPENDENCY_BLOCK_PREFIX}${dependencyId} is ${rootStatus(dependency)}`)
         result = true
         break
       }
@@ -104,7 +111,10 @@ export function computeDoomed(tasks: readonly ReadySetTask[]): Map<string, strin
   }
 
   for (const task of tasks) {
-    if (isRoot(task)) continue
+    if (isRoot(task)) {
+      if (exhausted(task)) reasons.set(task.id, `${task.id} has exhausted its attempts`)
+      continue
+    }
     doomed(task.id)
   }
   for (const [id, value] of memo) if (!value) reasons.delete(id)
