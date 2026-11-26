@@ -533,6 +533,9 @@ export class OpencodeAdapter implements ProviderAdapter {
       this.busy.set(binding.providerSessionId, binding.directory)
       await client.promptAsync(options.sessionId, binding.directory, parseModel(options.modelId), options.prompt)
     } catch (err) {
+      // The new run never started: restore the stop so a late request from an
+      // earlier (cancelled) run cannot be granted while nothing is in flight.
+      this.runtime.mediator.markStopped(binding.providerSessionId)
       this.settle(binding.providerSessionId)
       this.emit({
         type: 'error',

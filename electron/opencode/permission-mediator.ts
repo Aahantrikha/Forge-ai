@@ -166,6 +166,11 @@ export class PermissionMediator {
     this.stopped.delete(providerSessionId)
   }
 
+  /** Marks a registered session stopped without aborting (for example a new prompt that failed to send). */
+  markStopped(providerSessionId: string): void {
+    if (this.sessions.has(providerSessionId)) this.stopped.add(providerSessionId)
+  }
+
   /**
    * Releases every binding and revokes any outstanding ticket. Used when the
    * server process is gone: nothing it started may still be attributed, and a
