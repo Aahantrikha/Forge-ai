@@ -26,7 +26,10 @@ export const ASSIGNMENT_SOURCE_FOR_MODE: Readonly<Record<AssignmentMode, Assignm
 })
 
 export const ASSIGNMENT_LIMITS = Object.freeze({
-  rationaleMax: 2_000,
+  /** Stored rationale bound: large enough for a full policy allow-list. */
+  rationaleMax: 32_000,
+  /** Bound for rationale text supplied by a user. */
+  userRationaleMax: 2_000,
   reasonMax: 500,
   actorMax: 128,
   allowedProfilesMax: 200,
@@ -71,6 +74,11 @@ export const TaskAssignmentSchema = z
 
 export type TaskAssignment = z.infer<typeof TaskAssignmentSchema>
 
+/**
+ * Governs AUTOMATIC assignment only. Manual assignment and accepting a
+ * suggestion are explicit user actions and are not restricted by `mode` or
+ * the allow-list (review N3); the suggestion set is every active profile.
+ */
 export const AssignmentPolicySchema = z
   .object({
     mode: AssignmentModeSchema,
@@ -157,6 +165,13 @@ export type AssignmentEvent =
       type: 'profile:status_changed'
       profileId: string
       status: 'active' | 'archived'
+    }
+  | {
+      type: 'policy:updated'
+      /** null = global default policy. */
+      workflowId: string | null
+      actor: string
+      policy: AssignmentPolicy
     }
 
 export type AssignmentEventListener = (event: AssignmentEvent) => void

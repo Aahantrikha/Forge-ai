@@ -28,7 +28,9 @@ import type { Repositories, TaskAssignmentRepository } from '../../persistence/r
 import {
   DeterministicAssignmentRanker,
   eligibleProfilesForPolicy,
+  narrowPolicy,
   type AssignmentRanker,
+  type PolicyNarrowing,
 } from './assignment-policy'
 
 /** Task statuses that accept (re)assignment or revocation. */
@@ -146,7 +148,7 @@ export class AssignmentService {
       version: options.version,
       mode: 'manual',
       actor: normalizeActor(actor),
-      rationale: boundedText(options.rationale, ASSIGNMENT_LIMITS.rationaleMax, 'rationale') || 'Assigned manually by user.',
+      rationale: boundedText(options.rationale, ASSIGNMENT_LIMITS.userRationaleMax, 'rationale') || 'Assigned manually by user.',
     })
   }
 
@@ -176,7 +178,8 @@ export class AssignmentService {
   /**
    * The user accepts a suggestion. The profile must be one the current
    * suggestion set offers for this task (any active profile), at the version
-   * that was suggested when given.
+   * that was suggested when given. Accepting is an explicit user action, so
+   * it is not gated by the workflow policy's mode or allow-list (review N3).
    */
   acceptSuggestion(
     taskId: string,
@@ -211,15 +214,26 @@ export class AssignmentService {
   }
 
   /**
-   * Assigns tasks with no active assignment strictly within policy. Never
-   * replaces an active assignment and never re-fills a task whose last
-   * assignment was explicitly revoked. When no policy is passed, the stored
-   * workflow policy, then the global policy, then the manual-only default
-   * applies.
+   * Assigns tasks with no active assignment strictly within the STORED user
+   * policy (workflow policy, else global policy, else the manual-only
+   * default). Policy changes go through setPolicy (persisted and audited).
+   * The optional `narrowing` can only restrict the stored policy (see
+   * narrowPolicy); it can never widen it. Never replaces an active
+   * assignment and never re-fills a task whose last assignment was revoked.
    */
-  autoAssign(workflowId: string, policy?: AssignmentPolicy): AutoAssignResult {
+  autoAssign(workflowId: string, narrowing?: PolicyNarrowing): AutoAssignResult {
     const id = requireId(workflowId, 'Workflow id')
-    const effective = AssignmentPolicySchema.parse(policy ?? this.getEffectivePolicy(id))
+    const parsedNarrowing = narrowing === undefined ? undefined : AssignmentPolicySchema.partial().strict().safeParse(narrowing)
+    if (parsedNarrowing && !parsedNarrowing.success) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Assignment policy narrowing is invalid.')
+    }
+    const stored = this.resolveStoredPolicy(id)
+    const effective = narrowPolicy(stored.policy, parsedNarrowing?.data)
+    const policyDescription = [
+      `Automatic assignment within the stored ${stored.scope} policy${parsedNarrowing ? ' (narrowed by caller)' : ''}:`,
+      `mode ${effective.mode}; allowedProfileIds [${effective.allowedProfileIds.join(', ')}];`,
+      `requireRoleMatch ${effective.requireRoleMatch}; cap ${effective.maxAutoAssignmentsPerProfile}/profile.`,
+    ].join(' ')
     const result: AutoAssignResult = { workflowId: id, assigned: [], skipped: [], unassigned: [] }
     const events: AssignmentEvent[] = []
 
@@ -286,14 +300,13 @@ export class AssignmentService {
           result.unassigned.push(this.unassigned(task.id, ['Ranker returned no eligible candidate.']))
           continue
         }
-        const rationale = truncate(
-          [
-            `Automatic assignment within policy (mode automatic, allow-list of ${allowedProfiles.size}, requireRoleMatch ${effective.requireRoleMatch}, cap ${effective.maxAutoAssignmentsPerProfile}/profile).`,
-            `Selected "${choice.name}" v${choice.version} with score ${choice.score}.`,
-            ...choice.reasons,
-          ].join(' '),
-          ASSIGNMENT_LIMITS.rationaleMax
-        )
+        // The policy description (with the full allow-list) is always kept
+        // whole; only the ranking explanation may be truncated.
+        const explanation = [`Selected "${choice.name}" v${choice.version} with score ${choice.score}.`, ...choice.reasons].join(' ')
+        const rationale = `${policyDescription} ${truncate(
+          explanation,
+          Math.max(1, ASSIGNMENT_LIMITS.rationaleMax - policyDescription.length - 1)
+        )}`
         const outcome = this.commitInTransaction({
           taskId: task.id,
           profileId: choice.profileId,
@@ -351,18 +364,34 @@ export class AssignmentService {
 
   /** Stored workflow policy, else global policy, else manual-only default. */
   getEffectivePolicy(workflowId: string | null): AssignmentPolicy {
-    return (
-      (workflowId === null ? null : this.repos.taskAssignments.getPolicy(workflowId)) ??
-      this.repos.taskAssignments.getPolicy(null) ??
-      DEFAULT_ASSIGNMENT_POLICY
-    )
+    return this.resolveStoredPolicy(workflowId).policy
   }
 
-  setPolicy(workflowId: string | null, policy: unknown): AssignmentPolicy {
+  /** Persists a user policy and emits a `policy:updated` audit event. */
+  setPolicy(workflowId: string | null, policy: unknown, actor = 'user'): AssignmentPolicy {
     const parsed = AssignmentPolicySchema.safeParse(policy)
     if (!parsed.success) throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Assignment policy is invalid.')
+    const who = normalizeActor(actor)
     if (workflowId !== null) this.requireWorkflow(workflowId)
-    return this.repos.taskAssignments.setPolicy(workflowId, parsed.data)
+    const stored = this.repos.taskAssignments.setPolicy(workflowId, parsed.data)
+    this.options.onEvent?.({
+      type: 'policy:updated',
+      workflowId,
+      actor: who,
+      policy: { ...stored, allowedProfileIds: [...stored.allowedProfileIds] },
+    })
+    return stored
+  }
+
+  private resolveStoredPolicy(workflowId: string | null): {
+    policy: AssignmentPolicy
+    scope: 'workflow' | 'global' | 'default'
+  } {
+    const workflowPolicy = workflowId === null ? null : this.repos.taskAssignments.getPolicy(workflowId)
+    if (workflowPolicy) return { policy: workflowPolicy, scope: 'workflow' }
+    const globalPolicy = this.repos.taskAssignments.getPolicy(null)
+    if (globalPolicy) return { policy: globalPolicy, scope: 'global' }
+    return { policy: DEFAULT_ASSIGNMENT_POLICY, scope: 'default' }
   }
 
   private commit(request: AssignRequest): TaskAssignment {
@@ -398,7 +427,16 @@ export class AssignmentService {
       active.profileVersion === profile.version &&
       active.mode === request.mode
     ) {
-      return { assignment: active, event: null }
+      // Review N2: an identical re-assignment is refused explicitly rather
+      // than silently dropping the new actor/rationale. To change the
+      // rationale, revoke and assign again.
+      throw new ForgeErrorImpl('CONFLICT', 'Task already has this exact active assignment.', {
+        taskId: task.id,
+        assignmentId: active.id,
+        profileId: profile.id,
+        profileVersion: profile.version,
+        mode: request.mode,
+      })
     }
 
     const assignmentId = newId()

@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { EXECUTION_PROFILES, FORGE_TOOL_NAMES, type ForgeToolName } from '../../../electron/opencode/execution-profiles'
 import { AgentRoleSchema } from './agent'
+import { FORGE_TOOL_NAMES, WORKER_TOOL_CEILING, type ForgeToolName } from './forge-tools'
 import { TimestampSchema } from './ids'
 
 /**
@@ -10,15 +10,22 @@ import { TimestampSchema } from './ids'
  * NARROW the `worker` execution ceiling; it can never widen it.
  */
 
-/** Canonical Forge tool names, imported from the platform ceiling definition. */
+/** Canonical Forge tool names (single source: ./forge-tools). */
 export const PROFILE_TOOL_NAMES = FORGE_TOOL_NAMES
 export type ProfileToolName = ForgeToolName
 
-/** The widest tool set any user profile may request. */
-export const PROFILE_TOOL_CEILING: readonly ForgeToolName[] = EXECUTION_PROFILES.worker.forgeTools
+/** The widest tool set any user profile may request (the worker ceiling). */
+export const PROFILE_TOOL_CEILING: readonly ForgeToolName[] = WORKER_TOOL_CEILING
 
-/** Tools that mutate the filesystem directly; forbidden for read-only profiles. */
-export const PROFILE_WRITE_TOOLS: readonly ForgeToolName[] = ['write_file', 'edit_file']
+/**
+ * Write-capable tools; all are forbidden for `readOnly` profiles.
+ * `run_command` is included because a shell can mutate the worktree
+ * (write, delete, git), so "read-only" must exclude it (review R1).
+ */
+export const PROFILE_WRITE_TOOLS: readonly ForgeToolName[] = ['write_file', 'edit_file', 'run_command']
+
+/** Tools that write files directly (subset of PROFILE_WRITE_TOOLS); used for ranking only. */
+export const PROFILE_FILE_WRITE_TOOLS: readonly ForgeToolName[] = ['write_file', 'edit_file']
 
 /**
  * Hard execution ceilings. These mirror HARD_EXECUTION_LIMITS in
@@ -67,6 +74,7 @@ export function writableGlobIssue(glob: string): string | null {
   if (glob.length === 0) return 'Glob must not be empty.'
   if (glob.length > PROFILE_LIMITS.globMax) return `Glob must be at most ${PROFILE_LIMITS.globMax} characters.`
   if (glob.trim() !== glob) return 'Glob must not have leading or trailing whitespace.'
+  if (glob.startsWith('!')) return 'Negation globs are not allowed.'
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f]/.test(glob)) return 'Glob must not contain control characters.'
   if (glob.includes('\\')) return 'Glob must use forward slashes.'
@@ -79,7 +87,27 @@ export function writableGlobIssue(glob: string): string | null {
   if (segments.some((segment, index) => segment === '' && index !== segments.length - 1)) {
     return 'Glob must not contain empty segments.'
   }
+  if (segments.some(segmentTargetsGitDir)) return 'Glob must not target the .git directory.'
   return null
+}
+
+/**
+ * True when a segment that explicitly starts with "." could match ".git"
+ * (case-insensitive, for Windows/macOS filesystems), e.g. ".git", ".GIT",
+ * ".g*", ".git?". Generic wildcards ("*", "**") are not dot-explicit and are
+ * intersected with task file ownership by enforcement.
+ */
+function segmentTargetsGitDir(segment: string): boolean {
+  if (!segment.startsWith('.')) return false
+  // Bracket/brace classes could expand to ".git" in other glob engines: fail closed.
+  if (/[[\]{}]/.test(segment)) return true
+  let source = ''
+  for (const char of segment.toLowerCase()) {
+    if (char === '*') source += '.*'
+    else if (char === '?') source += '.'
+    else source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+  }
+  return new RegExp(`^${source}$`).test('.git')
 }
 
 export const WritableGlobSchema = z.string().superRefine((value, ctx) => {

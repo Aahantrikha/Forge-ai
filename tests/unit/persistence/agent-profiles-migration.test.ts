@@ -45,8 +45,17 @@ describe('migration 005 agent-profiles', () => {
           'trg_agent_profiles_head_monotonic',
           'trg_agent_profiles_built_in_fixed',
           'trg_task_assignments_immutable',
+          'trg_task_assignments_no_delete',
         ])
       )
+      const assignmentsSql = (
+        db.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'task_assignments'").get() as {
+          sql: string
+        }
+      ).sql
+      expect(assignmentsSql).toContain('REFERENCES workflows(id) ON DELETE RESTRICT')
+      expect(assignmentsSql).toContain('REFERENCES tasks(id) ON DELETE RESTRICT')
+      expect(assignmentsSql).not.toMatch(/CASCADE/)
       expect(db.db.prepare('SELECT name FROM schema_migrations WHERE version = 5').get()).toEqual({ name: 'agent-profiles' })
       expect(db.db.pragma('foreign_keys', { simple: true })).toBe(1)
     } finally {

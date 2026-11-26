@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { canonicalJson } from '../../../../src/shared/domain'
 import { canonicalSha256 } from '../../../../electron/persistence/repositories'
 import { AgentProfileService } from '../../../../electron/agents/profiles/agent-profile-service'
 import { builtInProfileSeeds } from '../../../../electron/agents/profiles/built-in-profiles'
@@ -70,6 +71,32 @@ describe('AgentProfileService', () => {
       expect(() =>
         context.database.db.prepare('UPDATE agent_profiles SET built_in = 1 WHERE id = ?').run(created.id)
       ).toThrow(/built_in/)
+    })
+  })
+
+  it('fails closed on version rows whose hash or cross-field rules do not verify (review R4)', () => {
+    withTempContext((context) => {
+      const { profiles } = harness(context)
+      const db = context.database.db
+      const insert = db.prepare(
+        'INSERT INTO agent_profile_versions (profile_id, version, name, role, definition, definition_hash, created_at) VALUES (?, 2, ?, ?, ?, ?, 0)'
+      )
+
+      // Hash mismatch on an otherwise valid definition.
+      const a = profiles.create(definition({ name: 'A' }))
+      const changed = definition({ name: 'A', maxConcurrentInstances: 8 })
+      insert.run(a.id, changed.name, changed.role, canonicalJson(changed), canonicalSha256(definition({ name: 'A' })))
+      db.prepare('UPDATE agent_profiles SET head_version = 2 WHERE id = ?').run(a.id)
+      expect(expectForgeError(() => profiles.get(a.id), 'INTERNAL').details).toMatchObject({ reason: 'hash_mismatch' })
+      expect(profiles.getVersion(a.id, 1).version).toBe(1)
+
+      // Correct hash, but cross-field invalid (readOnly + write_file).
+      const b = profiles.create(definition({ name: 'B' }))
+      const invalid = { ...definition({ name: 'B' }), toolPermissions: ['read_file', 'write_file'], filesystem: { writableGlobs: [], readOnly: true } }
+      insert.run(b.id, invalid.name, invalid.role, canonicalJson(invalid), canonicalSha256(invalid))
+      db.prepare('UPDATE agent_profiles SET head_version = 2 WHERE id = ?').run(b.id)
+      expect(expectForgeError(() => profiles.get(b.id), 'INTERNAL').details).toMatchObject({ reason: 'invalid_definition' })
+      expectForgeError(() => profiles.list(), 'INTERNAL')
     })
   })
 

@@ -1,7 +1,10 @@
 import {
+  AgentProfileDefinitionSchema,
+  AgentProfileSchema,
   AssignmentPolicySchema,
   TaskAssignmentSchema,
   canonicalJson,
+  definitionOf,
   type AgentProfile,
   type AssignmentMode,
   type AssignmentPolicy,
@@ -49,13 +52,29 @@ export function hashProfileSnapshot(profile: AgentProfile): string {
   return canonicalSha256(profile)
 }
 
+/**
+ * Fail-closed read. The snapshot must still hash to snapshot_hash and satisfy
+ * the full profile definition rules. The hash is stored next to the data, so
+ * this is a corruption / out-of-band-edit check, not tamper-proofing against
+ * an attacker with full database write access (review N1).
+ */
 function map(row: AssignmentRow): TaskAssignment {
-  const profile = JSON.parse(row.profile_snapshot) as AgentProfile
-  // Integrity check: the stored snapshot must still hash to the recorded value.
-  if (hashProfileSnapshot(profile) !== row.snapshot_hash) {
-    throw new ForgeErrorImpl('INTERNAL', 'Task assignment snapshot failed integrity verification.', {
+  const fail = (reason: string) =>
+    new ForgeErrorImpl('INTERNAL', 'Task assignment snapshot failed integrity verification.', {
       assignmentId: row.id,
+      reason,
     })
+  let profile: AgentProfile
+  try {
+    profile = JSON.parse(row.profile_snapshot) as AgentProfile
+    if (hashProfileSnapshot(profile) !== row.snapshot_hash) throw fail('hash_mismatch')
+  } catch (error) {
+    if (error instanceof ForgeErrorImpl) throw error
+    throw fail('unparseable_snapshot')
+  }
+  const shape = AgentProfileSchema.safeParse(profile)
+  if (!shape.success || !AgentProfileDefinitionSchema.safeParse(definitionOf(shape.data)).success) {
+    throw fail('invalid_snapshot')
   }
   return TaskAssignmentSchema.parse({
     id: row.id,

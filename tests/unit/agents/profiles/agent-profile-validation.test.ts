@@ -92,14 +92,43 @@ describe('Agent profile definition validation', () => {
     rejects({ executionProfile: 'worker' })
   })
 
-  it('forbids write tools and writable globs on read-only profiles', () => {
+  it('forbids write-capable tools (including run_command) and writable globs on read-only profiles', () => {
     rejects({ filesystem: { writableGlobs: [], readOnly: true }, toolPermissions: ['read_file', 'write_file'] })
+    rejects({ filesystem: { writableGlobs: [], readOnly: true }, toolPermissions: ['read_file', 'edit_file'] })
     rejects({ filesystem: { writableGlobs: ['src/**'], readOnly: true }, toolPermissions: ['read_file'] })
+    // Review R1: a shell can mutate the worktree, so read-only excludes run_command.
+    rejects({ filesystem: { writableGlobs: [], readOnly: true }, toolPermissions: ['read_file', 'run_command'] })
     expect(
       AgentProfileDefinitionSchema.safeParse(
-        definition({ filesystem: { writableGlobs: [], readOnly: true }, toolPermissions: ['read_file', 'run_command'] })
+        definition({
+          filesystem: { writableGlobs: [], readOnly: true },
+          toolPermissions: ['read_file', 'list_directory', 'search_codebase'],
+        })
       ).success
     ).toBe(true)
+  })
+
+  it.each(['.git', '.git/**', '**/.git/**', 'src/.git/config', '.GIT/**', '.g*/**', '.gi?', '.[g]it/**', '!src/**', '!**'])(
+    'rejects .git-targeting or negation glob %j (review N4)',
+    (glob) => {
+      expect(writableGlobIssue(glob)).not.toBeNull()
+      rejects({ filesystem: { writableGlobs: [glob], readOnly: false } })
+    }
+  )
+
+  it.each(['.github/**', '.gitignore', 'src/.eslintrc', '.vscode/*'])('accepts dot paths that are not .git: %j', (glob) => {
+    expect(writableGlobIssue(glob)).toBeNull()
+  })
+
+  it('keeps Forge tool names in one zero-dependency shared module (review R5)', () => {
+    const root = path.join(__dirname, '../../../../')
+    const shared = fs.readFileSync(path.join(root, 'src/shared/domain/forge-tools.ts'), 'utf8')
+    expect(shared).not.toMatch(/^\s*import\s/m)
+    const profileSource = fs.readFileSync(path.join(root, 'src/shared/domain/agent-profile.ts'), 'utf8')
+    expect(profileSource).not.toMatch(/from\s+['"][^'"]*electron\//)
+    const executionProfiles = fs.readFileSync(path.join(root, 'electron/opencode/execution-profiles.ts'), 'utf8')
+    expect(executionProfiles).toContain("from '../../src/shared/domain/forge-tools'")
+    expect(executionProfiles).not.toMatch(/const FORGE_TOOL_NAMES\s*=/)
   })
 
   it('uses the canonical Forge tool list and can never exceed the worker ceiling', () => {

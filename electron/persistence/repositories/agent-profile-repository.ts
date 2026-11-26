@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
+import { ForgeErrorImpl } from '../../../src/shared/errors'
 import {
+  AgentProfileDefinitionSchema,
   AgentProfileSchema,
   AgentProfileVersionSummarySchema,
   canonicalJson,
@@ -45,8 +47,38 @@ const SELECT_JOIN = `
   JOIN agent_profile_versions v ON v.profile_id = p.id
 `
 
+function integrityFailure(row: ProfileJoinRow, reason: string): ForgeErrorImpl {
+  return new ForgeErrorImpl('INTERNAL', 'Agent profile version failed integrity verification.', {
+    profileId: row.id,
+    version: row.version,
+    reason,
+  })
+}
+
+/**
+ * Fail-closed read: the stored definition must still hash to definition_hash
+ * and satisfy the full definition schema, including cross-field rules.
+ * Note: the hash sits next to the data, so this detects corruption and
+ * out-of-band edits that did not also recompute the hash; it is not
+ * tamper-proofing against an attacker with full database write access.
+ */
 function map(row: ProfileJoinRow): AgentProfile {
-  const definition = JSON.parse(row.definition) as AgentProfileDefinition
+  let raw: unknown
+  try {
+    raw = JSON.parse(row.definition)
+  } catch {
+    throw integrityFailure(row, 'unparseable_definition')
+  }
+  let hash: string
+  try {
+    hash = canonicalSha256(raw)
+  } catch {
+    throw integrityFailure(row, 'unencodable_definition')
+  }
+  if (hash !== row.definition_hash) throw integrityFailure(row, 'hash_mismatch')
+  const parsed = AgentProfileDefinitionSchema.safeParse(raw)
+  if (!parsed.success) throw integrityFailure(row, 'invalid_definition')
+  const definition: AgentProfileDefinition = parsed.data
   return AgentProfileSchema.parse({
     ...definition,
     id: row.id,

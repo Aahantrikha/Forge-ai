@@ -9,6 +9,11 @@
  * - An assignment's identity and snapshot are immutable; only the
  *   active -> superseded/revoked transition (with its metadata) is permitted.
  * - mode/source pairing is fixed.
+ * - Assignment history is append-only: DELETE always aborts, and task /
+ *   workflow references are ON DELETE RESTRICT. Deleting a task or workflow
+ *   that has assignment history is therefore NOT supported (review R3).
+ *
+ * Edited in place during D1 review fixes because 005 was never released.
  */
 export const AGENT_PROFILES_MIGRATION = `
 CREATE TABLE IF NOT EXISTS agent_profiles (
@@ -56,8 +61,8 @@ END;
 
 CREATE TABLE IF NOT EXISTS task_assignments (
   id TEXT PRIMARY KEY,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE RESTRICT,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
   profile_id TEXT NOT NULL,
   profile_version INTEGER NOT NULL,
   profile_snapshot TEXT NOT NULL,
@@ -107,6 +112,12 @@ WHEN OLD.status <> 'active'
   OR NEW.created_at IS NOT OLD.created_at
 BEGIN
   SELECT RAISE(ABORT, 'task assignments are immutable except for ending an active assignment');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_task_assignments_no_delete
+BEFORE DELETE ON task_assignments
+BEGIN
+  SELECT RAISE(ABORT, 'task assignment history is append-only');
 END;
 
 CREATE TABLE IF NOT EXISTS assignment_policies (

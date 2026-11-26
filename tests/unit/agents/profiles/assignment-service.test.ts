@@ -3,7 +3,12 @@ import { TaskAssignmentSchema, canonicalJson, type AssignmentPolicy } from '../.
 import { canonicalSha256, hashProfileSnapshot } from '../../../../electron/persistence/repositories'
 import { AssignmentService, createAssignmentLookup } from '../../../../electron/agents/profiles/assignment-service'
 import { withTempContext } from '../../../helpers'
-import { definition, expectForgeError, harness } from './helpers'
+import { definition, expectForgeError, harness, type Harness } from './helpers'
+
+function auto(h: Harness, policy: AssignmentPolicy) {
+  h.assignments.setPolicy(h.workflowId, policy)
+  return h.assignments.autoAssign(h.workflowId)
+}
 
 function automatic(overrides: Partial<AssignmentPolicy> = {}): AssignmentPolicy {
   return { mode: 'automatic', allowedProfileIds: [], requireRoleMatch: false, maxAutoAssignmentsPerProfile: 10, ...overrides }
@@ -84,8 +89,10 @@ describe('AssignmentService — manual', () => {
       const b = h.profiles.create(definition({ name: 'B' }))
       const task = h.task('Implement payments API')
       const first = h.assignments.assignManual(task.id, a.id)
-      // Same profile/version/mode is idempotent.
-      expect(h.assignments.assignManual(task.id, a.id).id).toBe(first.id)
+      // Same profile/version/mode is refused explicitly (review N2); nothing is dropped silently.
+      const conflict = expectForgeError(() => h.assignments.assignManual(task.id, a.id, 'user', { rationale: 'again' }), 'CONFLICT')
+      expect(conflict.details).toMatchObject({ assignmentId: first.id })
+      expect(h.assignments.getHistory(task.id)).toHaveLength(1)
       const second = h.assignments.assignManual(task.id, b.id, 'user', { rationale: 'B is better suited.' })
 
       const history = h.assignments.getHistory(task.id)
@@ -303,7 +310,7 @@ describe('AssignmentService — automatic within policy', () => {
       const manual = h.assignments.assignManual(manualTask.id, userPick.id)
       const assisted = h.assignments.acceptSuggestion(assistedTask.id, userPick.id)
 
-      const result = h.assignments.autoAssign(h.workflowId, automatic({ allowedProfileIds: [policyPick.id] }))
+      const result = auto(h, automatic({ allowedProfileIds: [policyPick.id] }))
       expect(result.assigned.map((entry) => entry.taskId)).toEqual([freeTask.id])
       expect(result.skipped.map((entry) => entry.taskId).sort()).toEqual([manualTask.id, assistedTask.id].sort())
       expect(result.skipped[0].reasons[0]).toMatch(/never replaces/)
@@ -312,7 +319,7 @@ describe('AssignmentService — automatic within policy', () => {
       expect(h.assignments.getHistory(manualTask.id)).toHaveLength(1)
 
       // Running it again changes nothing.
-      const again = h.assignments.autoAssign(h.workflowId, automatic({ allowedProfileIds: [policyPick.id] }))
+      const again = auto(h, automatic({ allowedProfileIds: [policyPick.id] }))
       expect(again.assigned).toHaveLength(0)
       expect(again.skipped).toHaveLength(3)
     })
@@ -325,7 +332,7 @@ describe('AssignmentService — automatic within policy', () => {
       const allowed = h.profiles.create(definition({ name: 'Allowed', specialization: 'generic work', skills: [] }))
       h.profiles.create(definition({ name: 'Better but not allowed' }))
       const task = h.task('Add payments IPC handler', { role: 'backend' })
-      const result = h.assignments.autoAssign(h.workflowId, automatic({ allowedProfileIds: [allowed.id] }))
+      const result = auto(h, automatic({ allowedProfileIds: [allowed.id] }))
       expect(result.assigned).toHaveLength(1)
       expect(result.assigned[0]).toMatchObject({
         taskId: task.id,
@@ -335,7 +342,8 @@ describe('AssignmentService — automatic within policy', () => {
         actor: 'policy',
         suggestedRole: 'backend',
       })
-      expect(result.assigned[0].rationale).toMatch(/Automatic assignment within policy/)
+      expect(result.assigned[0].rationale).toMatch(/Automatic assignment within the stored workflow policy/)
+      expect(result.assigned[0].rationale).toContain(`allowedProfileIds [${allowed.id}]`)
       expect(result.assigned[0].rationale).toMatch(/Allowed/)
     })
   })
@@ -346,19 +354,19 @@ describe('AssignmentService — automatic within policy', () => {
       const profile = h.profiles.create(definition())
       const task = h.task('Add payments IPC handler', { role: 'backend' })
 
-      let result = h.assignments.autoAssign(h.workflowId, automatic())
+      let result = auto(h, automatic())
       expect(result.unassigned).toEqual([{ taskId: task.id, reasons: ['Assignment policy allow-list is empty.'] }])
 
-      result = h.assignments.autoAssign(h.workflowId, automatic({ mode: 'manual', allowedProfileIds: [profile.id] }))
+      result = auto(h, automatic({ mode: 'manual', allowedProfileIds: [profile.id] }))
       expect(result.unassigned[0].reasons[0]).toMatch(/automatic assignment is disabled/)
-      result = h.assignments.autoAssign(h.workflowId, automatic({ mode: 'assisted', allowedProfileIds: [profile.id] }))
+      result = auto(h, automatic({ mode: 'assisted', allowedProfileIds: [profile.id] }))
       expect(result.unassigned[0].reasons[0]).toMatch(/automatic assignment is disabled/)
 
-      result = h.assignments.autoAssign(h.workflowId, automatic({ allowedProfileIds: ['ghost'] }))
+      result = auto(h, automatic({ allowedProfileIds: ['ghost'] }))
       expect(result.unassigned[0].reasons).toContain('Allowed profile "ghost" does not exist.')
 
       h.profiles.archive(profile.id)
-      result = h.assignments.autoAssign(h.workflowId, automatic({ allowedProfileIds: [profile.id] }))
+      result = auto(h, automatic({ allowedProfileIds: [profile.id] }))
       expect(result.unassigned[0].reasons[0]).toMatch(/archived/)
       expect(h.assignments.getHistory(task.id)).toHaveLength(0)
     })
@@ -394,9 +402,7 @@ describe('AssignmentService — automatic within policy', () => {
       const noRoleTask = h.task('Mystery task')
       const designTask = h.task('Design payments', { role: 'architect', taskType: 'planning' })
 
-      const result = h.assignments.autoAssign(
-        h.workflowId,
-        automatic({ allowedProfileIds: [backend.id, qa.id], requireRoleMatch: true })
+      const result = auto(h, automatic({ allowedProfileIds: [backend.id, qa.id], requireRoleMatch: true })
       )
       const byTask = new Map(result.assigned.map((entry) => [entry.taskId, entry.profileId]))
       expect(byTask.get(backendTask.id)).toBe(backend.id)
@@ -414,9 +420,7 @@ describe('AssignmentService — automatic within policy', () => {
       h.task('Task one')
       h.task('Task two')
       h.task('Task three')
-      const result = h.assignments.autoAssign(
-        h.workflowId,
-        automatic({ allowedProfileIds: [profile.id], maxAutoAssignmentsPerProfile: 2 })
+      const result = auto(h, automatic({ allowedProfileIds: [profile.id], maxAutoAssignmentsPerProfile: 2 })
       )
       expect(result.assigned).toHaveLength(2)
       expect(result.unassigned).toHaveLength(1)
@@ -433,7 +437,7 @@ describe('AssignmentService — automatic within policy', () => {
       h.assignments.assignManual(revokedTask.id, profile.id)
       h.assignments.revoke(revokedTask.id, 'Not this one')
       context.repositories.tasks.update(runningTask.id, { status: 'running' })
-      const result = h.assignments.autoAssign(h.workflowId, automatic({ allowedProfileIds: [profile.id] }))
+      const result = auto(h, automatic({ allowedProfileIds: [profile.id] }))
       expect(result.assigned).toHaveLength(0)
       const reasons = new Map(result.unassigned.map((entry) => [entry.taskId, entry.reasons.join(' ')]))
       expect(reasons.get(revokedTask.id)).toMatch(/revoked; a manual decision is required/)
@@ -446,7 +450,7 @@ describe('AssignmentService — automatic within policy', () => {
       const h = harness(context, { workflowStatus: 'planning' })
       const profile = h.profiles.create(definition())
       h.task('Task one')
-      expectForgeError(() => h.assignments.autoAssign(h.workflowId, automatic({ allowedProfileIds: [profile.id] })), 'CONFLICT')
+      expectForgeError(() => auto(h, automatic({ allowedProfileIds: [profile.id] })), 'CONFLICT')
     })
   })
 
@@ -466,9 +470,82 @@ describe('AssignmentService — automatic within policy', () => {
         },
       })
       expect(rogue.suggest(task.id)).toEqual([])
-      const result = rogue.autoAssign(h.workflowId, automatic({ allowedProfileIds: [profile.id] }))
+      h.assignments.setPolicy(h.workflowId, automatic({ allowedProfileIds: [profile.id] }))
+      const result = rogue.autoAssign(h.workflowId)
       expect(result.assigned).toHaveLength(0)
       expect(result.unassigned[0].reasons[0]).toMatch(/no eligible candidate/)
+    })
+  })
+})
+
+describe('AssignmentService — stored policy is authoritative (review R2)', () => {
+  it('a caller narrowing can never widen the stored policy', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const a = h.profiles.create(definition({ name: 'A' }))
+      const b = h.profiles.create(definition({ name: 'B', specialization: 'payments payments ipc electron' }))
+      const task = h.task('Add payments IPC handler', { role: 'backend' })
+
+      // Stored manual mode cannot be lifted to automatic.
+      h.assignments.setPolicy(h.workflowId, automatic({ mode: 'manual', allowedProfileIds: [a.id, b.id] }))
+      expect(h.assignments.autoAssign(h.workflowId, { mode: 'automatic' }).assigned).toHaveLength(0)
+
+      // Allow-list is intersected: an id outside the stored list is ignored.
+      h.assignments.setPolicy(h.workflowId, automatic({ allowedProfileIds: [a.id] }))
+      const widened = h.assignments.autoAssign(h.workflowId, { allowedProfileIds: [a.id, b.id] })
+      expect(widened.assigned.map((entry) => entry.profileId)).toEqual([a.id])
+      expect(widened.assigned[0].rationale).toContain('(narrowed by caller)')
+      expect(widened.assigned[0].rationale).toContain(`allowedProfileIds [${a.id}]`)
+      h.assignments.revoke(task.id, 'reset')
+    })
+  })
+
+  it('a caller narrowing can restrict the stored policy', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const a = h.profiles.create(definition({ name: 'A' }))
+      const b = h.profiles.create(definition({ name: 'B' }))
+      h.task('One', { role: 'qa' })
+      h.task('Two', { role: 'backend' })
+      h.assignments.setPolicy(h.workflowId, automatic({ allowedProfileIds: [a.id, b.id], maxAutoAssignmentsPerProfile: 5 }))
+
+      expect(h.assignments.autoAssign(h.workflowId, { mode: 'manual' }).assigned).toHaveLength(0)
+      expect(h.assignments.autoAssign(h.workflowId, { allowedProfileIds: [] }).assigned).toHaveLength(0)
+      const roleMatched = h.assignments.autoAssign(h.workflowId, {
+        allowedProfileIds: [b.id],
+        requireRoleMatch: true,
+        maxAutoAssignmentsPerProfile: 1,
+      })
+      expect(roleMatched.assigned.map((entry) => entry.profileId)).toEqual([b.id])
+      expect(roleMatched.unassigned.map((entry) => entry.reasons.join(' ')).join(' ')).toMatch(/does not match suggested role "qa"/)
+      expectForgeError(() => h.assignments.autoAssign(h.workflowId, { mode: 'yolo' } as never), 'INVALID_ARGUMENT')
+      expectForgeError(() => h.assignments.autoAssign(h.workflowId, { extra: 1 } as never), 'INVALID_ARGUMENT')
+    })
+  })
+
+  it('setPolicy persists and emits an audit event', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const a = h.profiles.create(definition())
+      const stored = h.assignments.setPolicy(h.workflowId, automatic({ allowedProfileIds: [a.id] }), 'lead')
+      expect(h.assignments.getEffectivePolicy(h.workflowId)).toEqual(stored)
+      expect(h.events).toContainEqual({ type: 'policy:updated', workflowId: h.workflowId, actor: 'lead', policy: stored })
+    })
+  })
+})
+
+describe('AssignmentService — durable history (review R3)', () => {
+  it('blocks DELETE of assignment rows and deletion of tasks/workflows that have history', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const profile = h.profiles.create(definition())
+      const task = h.task('Implement payments API')
+      const assignment = h.assignments.assignManual(task.id, profile.id)
+      h.assignments.revoke(task.id, 'audit me')
+      expect(() => context.database.db.prepare('DELETE FROM task_assignments WHERE id = ?').run(assignment.id)).toThrow(/append-only/)
+      expect(() => context.repositories.tasks.delete(task.id)).toThrow(/FOREIGN KEY/)
+      expect(() => context.repositories.workflows.delete(h.workflowId)).toThrow(/FOREIGN KEY/)
+      expect(h.assignments.getHistory(task.id)).toHaveLength(1)
     })
   })
 })

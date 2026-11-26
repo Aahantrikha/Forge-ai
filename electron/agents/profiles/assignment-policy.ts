@@ -1,6 +1,6 @@
 import {
   DEFAULT_ASSIGNMENT_POLICY,
-  PROFILE_WRITE_TOOLS,
+  PROFILE_FILE_WRITE_TOOLS,
   type AgentProfile,
   type AssignmentCandidate,
   type AssignmentPolicy,
@@ -93,7 +93,7 @@ export function globCovers(profileGlob: string, ownership: string): boolean {
 }
 
 function canWrite(profile: AgentProfile): boolean {
-  return !profile.filesystem.readOnly && profile.toolPermissions.some((tool) => PROFILE_WRITE_TOOLS.includes(tool))
+  return !profile.filesystem.readOnly && profile.toolPermissions.some((tool) => PROFILE_FILE_WRITE_TOOLS.includes(tool))
 }
 
 function profileTokens(profile: AgentProfile): Set<string> {
@@ -250,6 +250,38 @@ export function eligibleProfilesForPolicy(input: PolicyEvaluationInput): PolicyE
   }
   if (eligible.length === 0 && reasons.length === 0) reasons.push('No allowed profile is eligible.')
   return { eligible, reasons }
+}
+
+/** Optional caller restriction applied on top of the stored policy. */
+export type PolicyNarrowing = Partial<AssignmentPolicy>
+
+const MODE_STRICTNESS: Record<AssignmentPolicy['mode'], number> = { automatic: 0, assisted: 1, manual: 2 }
+
+/**
+ * Combines the stored user policy with a caller restriction so the result is
+ * never wider than the stored policy: the stricter mode wins, allow-lists
+ * are intersected (stored order kept), requireRoleMatch is OR-ed and the
+ * per-profile cap is the minimum.
+ */
+export function narrowPolicy(stored: AssignmentPolicy, narrowing?: PolicyNarrowing): AssignmentPolicy {
+  if (!narrowing) return { ...stored, allowedProfileIds: [...stored.allowedProfileIds] }
+  const mode =
+    narrowing.mode !== undefined && MODE_STRICTNESS[narrowing.mode] > MODE_STRICTNESS[stored.mode]
+      ? narrowing.mode
+      : stored.mode
+  const allowedProfileIds =
+    narrowing.allowedProfileIds === undefined
+      ? [...stored.allowedProfileIds]
+      : stored.allowedProfileIds.filter((id) => narrowing.allowedProfileIds!.includes(id))
+  return {
+    mode,
+    allowedProfileIds,
+    requireRoleMatch: stored.requireRoleMatch || narrowing.requireRoleMatch === true,
+    maxAutoAssignmentsPerProfile:
+      narrowing.maxAutoAssignmentsPerProfile === undefined
+        ? stored.maxAutoAssignmentsPerProfile
+        : Math.min(stored.maxAutoAssignmentsPerProfile, narrowing.maxAutoAssignmentsPerProfile),
+  }
 }
 
 export { DEFAULT_ASSIGNMENT_POLICY }
