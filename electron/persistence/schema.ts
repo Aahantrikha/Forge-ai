@@ -3,6 +3,7 @@ import { MIGRATIONS as EXECUTION_MIGRATIONS } from './migrations/002-execution'
 import { MIGRATIONS as ORCHESTRATION_MIGRATIONS } from './migrations/003-orchestration'
 import { MIGRATIONS as CHAT_HISTORY_MIGRATIONS } from './migrations/004-chat-history'
 import { MIGRATIONS as AGENT_PROFILES_MIGRATIONS } from './migrations/005-agent-profiles'
+import { MIGRATIONS as EXECUTION_RELIABILITY_MIGRATIONS } from './migrations/006-execution-reliability'
 
 export const TABLES = [
   'projects',
@@ -24,6 +25,7 @@ export const TABLES = [
   'agent_profile_versions',
   'task_assignments',
   'assignment_policies',
+  'dispatch_attempts',
 ] as const
 
 export type TableName = (typeof TABLES)[number]
@@ -34,6 +36,7 @@ export const MIGRATIONS = [
   ...ORCHESTRATION_MIGRATIONS,
   ...CHAT_HISTORY_MIGRATIONS,
   ...AGENT_PROFILES_MIGRATIONS,
+  ...EXECUTION_RELIABILITY_MIGRATIONS,
 ]
 
 export {
@@ -42,4 +45,5 @@ export {
   ORCHESTRATION_MIGRATIONS,
   CHAT_HISTORY_MIGRATIONS,
   AGENT_PROFILES_MIGRATIONS,
+  EXECUTION_RELIABILITY_MIGRATIONS,
 }

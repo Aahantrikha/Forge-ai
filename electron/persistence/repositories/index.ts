@@ -15,6 +15,7 @@ import { WorktreeRepository } from './worktree-repository'
 import { ChatHistoryRepository } from './chat-history-repository'
 import { AgentProfileRepository } from './agent-profile-repository'
 import { TaskAssignmentRepository } from './task-assignment-repository'
+import { DispatchRepository } from './dispatch-repository'
 
 export interface Repositories {
   projects: ProjectRepository
@@ -33,6 +34,7 @@ export interface Repositories {
   chatHistory: ChatHistoryRepository
   agentProfiles: AgentProfileRepository
   taskAssignments: TaskAssignmentRepository
+  dispatch: DispatchRepository
 }
 
 export function createRepositories(store: ForgeDatabase): Repositories {
@@ -53,6 +55,7 @@ export function createRepositories(store: ForgeDatabase): Repositories {
     chatHistory: new ChatHistoryRepository(store),
     agentProfiles: new AgentProfileRepository(store),
     taskAssignments: new TaskAssignmentRepository(store),
+    dispatch: new DispatchRepository(store),
   }
 }
 
@@ -72,3 +75,4 @@ export * from './worktree-repository'
 export * from './chat-history-repository'
 export * from './agent-profile-repository'
 export * from './task-assignment-repository'
+export * from './dispatch-repository'

@@ -8,6 +8,7 @@ import {
   CHAT_HISTORY_MIGRATIONS,
   EXECUTION_MIGRATIONS,
   INITIAL_MIGRATIONS,
+  MIGRATIONS,
   ORCHESTRATION_MIGRATIONS,
 } from '../../../electron/persistence/schema'
 import { createSqliteDatabase } from '../../../electron/persistence/sqlite'
@@ -99,7 +100,13 @@ describe('migration 005 agent-profiles', () => {
       expect(upgraded.db.prepare('SELECT status FROM tasks WHERE id = ?').get('t')).toEqual({ status: 'pending' })
       expect(upgraded.db.prepare('SELECT status FROM workflows WHERE id = ?').get('w')).toEqual({ status: 'executing' })
       expect(upgraded.db.prepare('SELECT COUNT(*) AS count FROM task_assignments').get()).toEqual({ count: 0 })
-      expect((upgraded.db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v).toBe(5)
+      // Upgrades all the way to the latest migration (005 and any later ones).
+      expect((upgraded.db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v).toBe(
+        Math.max(...MIGRATIONS.map((migration) => migration.version))
+      )
+      expect(
+        (upgraded.db.prepare('SELECT COUNT(*) AS n FROM schema_migrations WHERE version = 5').get() as { n: number }).n
+      ).toBe(1)
       expect(upgraded.db.pragma('foreign_key_check')).toEqual([])
     } finally {
       upgraded.close()

@@ -1,11 +1,15 @@
 import {
   WorkflowSchema,
+  canTransitionWorkflowStatus,
   newId,
   type CreateWorkflowInput,
+  type ForgeEvent,
   type Workflow,
   type WorkflowStatus,
 } from '../../../src/shared/domain'
+import { ForgeErrorImpl } from '../../../src/shared/errors'
 import type { ForgeDatabase } from '../database'
+import { EventRepository } from './event-repository'
 import { now, parseJson, toJson } from './helpers'
 
 interface WorkflowRow {
@@ -65,8 +69,91 @@ export type WorkflowPatch = Partial<
   >
 >
 
+const WORKFLOW_PATCH_COLUMNS: Record<keyof WorkflowPatch, string> = {
+  status: 'status',
+  planArtifactId: 'plan_artifact_id',
+  baseCommit: 'base_commit',
+  baseBranch: 'base_branch',
+  failureReason: 'failure_reason',
+  cancelRequestedAt: 'cancel_requested_at',
+  pausedAt: 'paused_at',
+  pauseReason: 'pause_reason',
+  metadata: 'metadata',
+  startedAt: 'started_at',
+  completedAt: 'completed_at',
+}
+
+/** Patch applied atomically with a guarded status transition. `null` clears a column. */
+export type WorkflowTransitionPatch = Omit<WorkflowPatch, 'status'>
+
+export interface WorkflowTransitionOptions {
+  patch?: WorkflowTransitionPatch
+  reason?: string
+  actor?: string
+  correlationId?: string
+}
+
+export interface WorkflowTransitionResult {
+  workflow: Workflow
+  from: WorkflowStatus
+  to: WorkflowStatus
+  /** Audit event persisted in the same transaction as the status write. */
+  event: ForgeEvent
+}
+
 export class WorkflowRepository {
   constructor(private readonly store: ForgeDatabase) {}
+
+  /**
+   * Guarded compare-and-set status transition. Validates the edge against
+   * WORKFLOW_STATUS_TRANSITIONS, writes only if the row is still in `from`, and
+   * appends a `workflow:updated` audit event in the same transaction.
+   * Throws CONFLICT for illegal edges or lost races, NOT_FOUND for unknown ids.
+   */
+  transitionStatus(
+    id: string,
+    from: WorkflowStatus,
+    to: WorkflowStatus,
+    options: WorkflowTransitionOptions = {}
+  ): WorkflowTransitionResult {
+    if (!canTransitionWorkflowStatus(from, to)) {
+      throw new ForgeErrorImpl('CONFLICT', `Illegal workflow transition ${from} -> ${to}.`, { workflowId: id, from, to })
+    }
+    return this.store.transaction(() => {
+      const entries = Object.entries(options.patch ?? {}).filter(
+        ([key, value]) => value !== undefined && key !== 'status'
+      ) as Array<[keyof WorkflowPatch, unknown]>
+      const assignments = entries.map(([key]) => `${WORKFLOW_PATCH_COLUMNS[key]} = ?`)
+      const values = entries.map(([key, value]) => (key === 'metadata' ? toJson(value) : value))
+      const result = this.store.db
+        .prepare(
+          `UPDATE workflows SET status = ?${assignments.map((a) => `, ${a}`).join('')}, updated_at = ? WHERE id = ? AND status = ?`
+        )
+        .run(to, ...values, now(), id, from)
+      if (result.changes === 0) {
+        const current = this.getById(id)
+        if (!current) throw new ForgeErrorImpl('NOT_FOUND', 'Workflow not found.', { workflowId: id })
+        throw new ForgeErrorImpl('CONFLICT', `Workflow is "${current.status}", expected "${from}".`, {
+          workflowId: id,
+          expected: from,
+          actual: current.status,
+          to,
+        })
+      }
+      const event = new EventRepository(this.store).append({
+        type: 'workflow:updated',
+        workflowId: id,
+        correlationId: options.correlationId,
+        payload: {
+          status: to,
+          from,
+          ...(options.reason ? { reason: options.reason } : {}),
+          ...(options.actor ? { actor: options.actor } : {}),
+        },
+      })
+      return { workflow: this.getById(id)!, from, to, event }
+    })
+  }
 
   getById(id: string): Workflow | null {
     const row = this.store.db.prepare('SELECT * FROM workflows WHERE id = ?').get(id) as WorkflowRow | undefined
@@ -109,19 +196,7 @@ export class WorkflowRepository {
   }
 
   update(id: string, patch: WorkflowPatch): Workflow | null {
-    const columns: Record<keyof WorkflowPatch, string> = {
-      status: 'status',
-      planArtifactId: 'plan_artifact_id',
-      baseCommit: 'base_commit',
-      baseBranch: 'base_branch',
-      failureReason: 'failure_reason',
-      cancelRequestedAt: 'cancel_requested_at',
-      pausedAt: 'paused_at',
-      pauseReason: 'pause_reason',
-      metadata: 'metadata',
-      startedAt: 'started_at',
-      completedAt: 'completed_at',
-    }
+    const columns = WORKFLOW_PATCH_COLUMNS
     const entries = Object.entries(patch).filter(([, value]) => value !== undefined) as Array<[keyof WorkflowPatch, unknown]>
     if (entries.length === 0) return this.getById(id)
     const assignments = entries.map(([key]) => `${columns[key]} = ?`)

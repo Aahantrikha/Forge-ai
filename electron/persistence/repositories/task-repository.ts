@@ -1,11 +1,15 @@
 import {
   TaskSchema,
+  canTransitionTaskStatus,
   newId,
   type CreateTaskInput,
+  type ForgeEvent,
   type Task,
   type TaskStatus,
 } from '../../../src/shared/domain'
+import { ForgeErrorImpl } from '../../../src/shared/errors'
 import type { ForgeDatabase } from '../database'
+import { EventRepository } from './event-repository'
 import { now, parseJson, toJson } from './helpers'
 
 interface TaskRow {
@@ -81,8 +85,91 @@ export type TaskPatch = Partial<
   >
 >
 
+const TASK_PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
+  status: 'status',
+  assignedAgentId: 'assigned_agent_id',
+  worktreeId: 'worktree_id',
+  checkpointId: 'checkpoint_id',
+  failureReason: 'failure_reason',
+  resultSummary: 'result_summary',
+  attemptCount: 'attempt_count',
+  startedAt: 'started_at',
+  completedAt: 'completed_at',
+  acceptanceCriteria: 'acceptance_criteria',
+  fileOwnership: 'file_ownership',
+}
+
+/** Patch applied atomically with a guarded status transition. `null` clears a column. */
+export type TaskTransitionPatch = Omit<TaskPatch, 'status'>
+
+export interface TaskTransitionOptions {
+  patch?: TaskTransitionPatch
+  reason?: string
+  actor?: string
+  correlationId?: string
+}
+
+export interface TaskTransitionResult {
+  task: Task
+  from: TaskStatus
+  to: TaskStatus
+  /** Audit event persisted in the same transaction as the status write. */
+  event: ForgeEvent
+}
+
 export class TaskRepository {
   constructor(private readonly store: ForgeDatabase) {}
+
+  /**
+   * Guarded compare-and-set status transition. Validates the edge against
+   * TASK_STATUS_TRANSITIONS, writes only if the row is still in `from`, and
+   * appends a `task:updated` audit event in the same transaction.
+   * Throws CONFLICT for illegal edges or lost races, NOT_FOUND for unknown ids.
+   */
+  transitionStatus(id: string, from: TaskStatus, to: TaskStatus, options: TaskTransitionOptions = {}): TaskTransitionResult {
+    if (!canTransitionTaskStatus(from, to)) {
+      throw new ForgeErrorImpl('CONFLICT', `Illegal task transition ${from} -> ${to}.`, { taskId: id, from, to })
+    }
+    return this.store.transaction(() => {
+      const entries = Object.entries(options.patch ?? {}).filter(
+        ([key, value]) => value !== undefined && key !== 'status'
+      ) as Array<[keyof TaskPatch, unknown]>
+      const assignments = entries.map(([key]) => `${TASK_PATCH_COLUMNS[key]} = ?`)
+      const values = entries.map(([key, value]) =>
+        key === 'acceptanceCriteria' || key === 'fileOwnership' ? toJson(value) : value
+      )
+      const result = this.store.db
+        .prepare(
+          `UPDATE tasks SET status = ?${assignments.map((a) => `, ${a}`).join('')}, updated_at = ? WHERE id = ? AND status = ?`
+        )
+        .run(to, ...values, now(), id, from)
+      if (result.changes === 0) {
+        const current = this.getById(id)
+        if (!current) throw new ForgeErrorImpl('NOT_FOUND', 'Task not found.', { taskId: id })
+        throw new ForgeErrorImpl('CONFLICT', `Task is "${current.status}", expected "${from}".`, {
+          taskId: id,
+          expected: from,
+          actual: current.status,
+          to,
+        })
+      }
+      const task = this.getById(id)!
+      const event = new EventRepository(this.store).append({
+        type: 'task:updated',
+        workflowId: task.workflowId,
+        taskId: id,
+        correlationId: options.correlationId,
+        payload: {
+          taskId: id,
+          status: to,
+          from,
+          ...(options.reason ? { reason: options.reason } : {}),
+          ...(options.actor ? { actor: options.actor } : {}),
+        },
+      })
+      return { task, from, to, event }
+    })
+  }
 
   getById(id: string): Task | null {
     const row = this.store.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined
@@ -142,19 +229,7 @@ export class TaskRepository {
   }
 
   update(id: string, patch: TaskPatch): Task | null {
-    const columns: Record<keyof TaskPatch, string> = {
-      status: 'status',
-      assignedAgentId: 'assigned_agent_id',
-      worktreeId: 'worktree_id',
-      checkpointId: 'checkpoint_id',
-      failureReason: 'failure_reason',
-      resultSummary: 'result_summary',
-      attemptCount: 'attempt_count',
-      startedAt: 'started_at',
-      completedAt: 'completed_at',
-      acceptanceCriteria: 'acceptance_criteria',
-      fileOwnership: 'file_ownership',
-    }
+    const columns = TASK_PATCH_COLUMNS
     const entries = Object.entries(patch).filter(([, value]) => value !== undefined) as Array<[keyof TaskPatch, unknown]>
     if (entries.length === 0) return this.getById(id)
     const assignments = entries.map(([key]) => `${columns[key]} = ?`)
