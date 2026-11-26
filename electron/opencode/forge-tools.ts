@@ -33,8 +33,12 @@ export type CommandRunner = (
   options: { tool: 'execute_command'; approvalId?: string }
 ) => Promise<ExecutionJobView>
 
+/** Tools with side effects; for workers they only ever run inside the agent's assigned worktree. */
+const SIDE_EFFECT_TOOLS: ReadonlySet<ForgeToolName> = new Set(['write_file', 'edit_file', 'run_command'])
+const UNUSABLE_WORKTREE_STATUSES = new Set(['removing', 'removed', 'error'])
+
 export interface ForgeToolExecutorOptions {
-  repositories: Pick<Repositories, 'agents'>
+  repositories: Pick<Repositories, 'agents' | 'worktrees'>
   toolRegistry?: ToolRegistry
   /** Late-bound so the composition root can wire AgentRuntime after construction. */
   getCommandRunner: () => CommandRunner | null
@@ -128,6 +132,7 @@ export class ForgeToolExecutor {
     if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw invalid('Tool arguments must be an object.')
     const args = rawArgs as Record<string, unknown>
     const scope = this.resolveScope(binding)
+    if (scope.agent && SIDE_EFFECT_TOOLS.has(tool)) this.assertWorktreeRoot(scope.agent, scope.root)
 
     switch (tool) {
       case 'read_file':
@@ -160,6 +165,32 @@ export class ForgeToolExecutor {
       return { root: binding.toolRoot, agent: null }
     }
     throw denied('This session may not use tools.')
+  }
+
+  /**
+   * A worker's writes and commands happen only in its own worktree, never in
+   * the user's repository. The agent must have an assigned, usable worktree
+   * owned by it and its workflow, and its tool root must be exactly that
+   * worktree's real path.
+   */
+  private assertWorktreeRoot(agent: Agent, root: string): void {
+    if (!agent.worktreeId) throw denied('Writes and commands require an assigned worktree; this agent has none.')
+    const worktree = this.options.repositories.worktrees.getById(agent.worktreeId)
+    if (!worktree || UNUSABLE_WORKTREE_STATUSES.has(worktree.status)) {
+      throw denied('The assigned worktree is not available.')
+    }
+    if (worktree.workflowId !== agent.workflowId || (worktree.agentId !== null && worktree.agentId !== agent.id)) {
+      throw denied('The assigned worktree is not owned by this agent and workflow.')
+    }
+    let worktreeReal: string
+    let rootReal: string
+    try {
+      worktreeReal = fs.realpathSync.native(worktree.path)
+      rootReal = fs.realpathSync.native(root)
+    } catch {
+      throw denied('The assigned worktree is not available.')
+    }
+    if (!samePath(worktreeReal, rootReal)) throw denied("The agent's workspace root is not its assigned worktree.")
   }
 
   /**
@@ -298,7 +329,9 @@ export class ForgeToolExecutor {
     const stats = this.statExisting(resolved)
     if (!stats.isFile()) throw invalid('Path is not a file.')
     if (stats.size > MAX_WRITE_BYTES) throw invalid('File is too large to edit.')
-    const current = fs.readFileSync(resolved, 'utf8')
+    // Do not read (and disclose to the model) a file that also exists under another name.
+    if (stats.nlink > 1) throw denied('Target has multiple hard links; refusing to edit it.')
+    const current = readSingleLinkFile(resolved)
     const first = current.indexOf(oldText)
     if (first < 0) throw new ForgeErrorImpl('CONFLICT', '"oldText" was not found in the file.')
     if (current.indexOf(oldText, first + 1) >= 0) {
@@ -338,8 +371,13 @@ export class ForgeToolExecutor {
     if (exists) {
       const stats = fs.lstatSync(expected)
       if (!stats.isFile()) throw denied('Target is not a regular file.')
+      // A hard link has no single real location: writing through it would also
+      // change the same file under every other name, possibly outside the root.
+      if (stats.nlink > 1) throw denied('Target has multiple hard links; refusing to write through it.')
       const fd = fs.openSync(expected, 'r+')
       try {
+        // Re-check on the opened handle: the path could have been swapped for a hard link after the lstat.
+        if (fs.fstatSync(fd).nlink !== 1) throw denied('Target has multiple hard links; refusing to write through it.')
         if (!samePath(fs.realpathSync.native(expected), expected)) throw denied('Target resolved outside its authorized path.')
         fs.ftruncateSync(fd, 0)
         fs.writeSync(fd, content, 0, 'utf8')
@@ -405,6 +443,17 @@ export class ForgeToolExecutor {
     } catch {
       throw new ForgeErrorImpl('NOT_FOUND', 'Path does not exist.')
     }
+  }
+}
+
+/** Reads a file through one handle, refusing it if it has more than one hard link. */
+function readSingleLinkFile(resolved: string): string {
+  const fd = fs.openSync(resolved, 'r')
+  try {
+    if (fs.fstatSync(fd).nlink !== 1) throw denied('Target has multiple hard links; refusing to edit it.')
+    return fs.readFileSync(fd, 'utf8')
+  } finally {
+    fs.closeSync(fd)
   }
 }
 

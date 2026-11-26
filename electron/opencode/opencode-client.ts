@@ -54,6 +54,11 @@ export class OpencodeClient {
     return response.status
   }
 
+  /** HTTP status of an authenticated health probe with this client's credentials. */
+  async healthStatus(): Promise<number> {
+    return (await this.request('GET', '/global/health')).status
+  }
+
   async health(): Promise<{ healthy: boolean; version: string | null }> {
     const result = await this.request('GET', '/global/health')
     const body = (result.json ?? {}) as Record<string, unknown>
@@ -123,7 +128,12 @@ export class OpencodeClient {
   }
 
   /** Streams instance events for one directory until the signal aborts or the stream ends. */
-  async streamEvents(directory: string, onEvent: (event: unknown) => void, signal: AbortSignal): Promise<void> {
+  async streamEvents(
+    directory: string,
+    onEvent: (event: unknown) => void,
+    signal: AbortSignal,
+    onOpen?: () => void
+  ): Promise<void> {
     const response = await this.fetchImpl(this.url('/event', directory), {
       method: 'GET',
       headers: { authorization: this.authorization, accept: 'text/event-stream' },
@@ -133,6 +143,7 @@ export class OpencodeClient {
       await response.body?.cancel().catch(() => undefined)
       throw new ForgeErrorImpl('PROVIDER_ERROR', `OpenCode event stream failed (HTTP ${response.status}).`)
     }
+    onOpen?.()
     const decoder = new TextDecoder()
     let buffer = ''
     for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {

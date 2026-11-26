@@ -13,7 +13,7 @@ import { OpencodeServerSupervisor } from './server-supervisor'
 export interface OpencodeRuntimeOptions {
   /** Forge-owned directory (under userData). Nothing from a user repository lives here. */
   rootDirectory: string
-  repositories: Pick<Repositories, 'agents'>
+  repositories: Pick<Repositories, 'agents' | 'worktrees'>
   recordSecurity: (record: SecurityRecord) => void
   binaryPath?: string
   pollIntervalMs?: number
@@ -32,10 +32,18 @@ const SECURITY_EVENT_TYPES: Record<SecurityRecord['kind'], EventType> = {
   ticket_rejected: 'security:attribution_failed',
   reply_failed: 'security:mediator_failure',
   profile_violation: 'security:profile_violation',
+  profile_mismatch: 'security:profile_violation',
+}
+
+/** Server-supplied strings are untrusted; keep durable records small and bounded. */
+function bounded(value: string | null, max: number): string | null {
+  if (value === null) return null
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value
 }
 
 /** Maps a mediator record to a durable event. Carries no credentials, prompts or file content. */
 export function securityRecordToEvent(record: SecurityRecord): EventDraft {
+  const detail = bounded(record.detail ?? null, 300)
   return {
     type: SECURITY_EVENT_TYPES[record.kind],
     workflowId: record.binding?.workflowId ?? null,
@@ -43,10 +51,10 @@ export function securityRecordToEvent(record: SecurityRecord): EventDraft {
     taskId: record.binding?.taskId ?? null,
     payload: {
       kind: record.kind,
-      permission: record.permission,
-      providerSessionId: record.providerSessionId,
+      permission: bounded(record.permission, 128),
+      providerSessionId: bounded(record.providerSessionId, 128),
       profile: record.binding?.profile ?? null,
-      ...(record.detail ? { detail: record.detail } : {}),
+      ...(detail ? { detail } : {}),
     },
   }
 }
@@ -84,6 +92,7 @@ export class OpencodeRuntime {
       onViolation: (binding, reason) => {
         for (const listener of this.violationListeners) listener(binding, reason)
       },
+      pollDirectories: () => (['planner', 'chat', 'worker'] as const).map((profile) => this.profileDirectory(profile)),
     })
     this.toolServer = new ForgeToolServer({
       claimTicket: (tool) => this.mediator.claimTicket(tool),
@@ -94,10 +103,31 @@ export class OpencodeRuntime {
       binaryPath: options.binaryPath,
       buildConfig: () => buildServerConfig(this.toolServer.getEndpoint()),
       onExit: () => {
-        const bindings = this.mediator.listBindings()
+        // Fail closed: every run on the dead server is over. Bindings are
+        // released and any outstanding ticket revoked before anyone is told,
+        // so nothing that server started can still be attributed or executed.
+        const bindings = this.mediator.releaseAll('The OpenCode server stopped.')
+        for (const binding of bindings) {
+          this.record({
+            kind: 'profile_violation',
+            permission: null,
+            providerSessionId: binding.providerSessionId,
+            binding,
+            detail: 'OpenCode server stopped; the run was failed closed and its binding released.',
+          })
+        }
         for (const listener of this.exitListeners) listener(bindings)
       },
     })
+  }
+
+  /** Records a durable security event. Never throws. */
+  record(record: SecurityRecord): void {
+    try {
+      this.options.recordSecurity(record)
+    } catch {
+      // Recording must never turn a rejection into an unhandled failure.
+    }
   }
 
   /** Wired after AgentRuntime exists; until then run_command is unavailable. */
@@ -147,7 +177,7 @@ export class OpencodeRuntime {
    * stay out of its reach. A non-empty directory is refused.
    */
   sessionDirectory(profile: ExecutionProfileName): string {
-    const directory = path.join(this.options.rootDirectory, 'sessions', profile)
+    const directory = this.profileDirectory(profile)
     fs.mkdirSync(directory, { recursive: true })
     if (fs.readdirSync(directory).length > 0) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'OpenCode session directory is not empty; refusing to use it.')
@@ -155,9 +185,14 @@ export class OpencodeRuntime {
     return directory
   }
 
+  private profileDirectory(profile: ExecutionProfileName): string {
+    return path.join(this.options.rootDirectory, 'sessions', profile)
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true
     this.mediator.stop()
+    this.mediator.releaseAll('The OpenCode runtime was disposed.')
     this.supervisor.stop()
     await this.toolServer.stop()
   }

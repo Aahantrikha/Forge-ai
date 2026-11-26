@@ -165,6 +165,9 @@ export class PlanningEngine {
     try {
       generated = await this.dependencies.gateway.generateText({
         sessionId: request.sessionId,
+        // Deny-all ceiling: a chat or worker session handed to the planner is
+        // refused before any prompt is sent, so planning can never run with tools.
+        executionProfile: 'planner',
         prompt,
         workflowId: request.workflowId,
         maxOutputBytes: this.config.maxOutputBytes,

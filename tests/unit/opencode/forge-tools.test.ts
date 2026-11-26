@@ -48,6 +48,8 @@ interface Harness {
   run: (tool: ForgeToolName, args: unknown) => Promise<string>
   commands: StructuredCommand[]
   setAgent: (patch: { status?: string; tools?: ToolName[]; ownership?: string[] }) => void
+  context: ForgeContext
+  worktreeId: string
 }
 
 function withWorker<T>(
@@ -64,12 +66,21 @@ function withWorker<T>(
 
     context.repositories.projects.upsert({ id: 'p1', name: 'P', path: root })
     context.repositories.workflows.create({ id: 'w1', projectId: 'p1', objective: 'test' })
+    // Worker side effects require an assigned worktree whose real path is the tool root.
+    const worktree = context.repositories.worktrees.create({
+      workflowId: 'w1',
+      sourceRepository: root,
+      path: root,
+      branch: 'forge/w1/backend',
+      baseCommit: 'abc123',
+    })
     const agent = context.repositories.agents.create({
       id: 'agent-1',
       workflowId: 'w1',
       role: 'backend',
       systemInstructions: 'x',
       modelConfig: { providerId: 'opencode', modelId: 'opencode/big-pickle' },
+      worktreeId: worktree.id,
       availableTools: options.tools ?? CODING,
       filesystemPermissions: { roots: [root], writableOwnership: options.ownership ?? ['src/**'] },
       workingDirectory: root,
@@ -95,6 +106,8 @@ function withWorker<T>(
       root,
       outside,
       commands,
+      context,
+      worktreeId: worktree.id,
       run: (tool, args) => executor.execute(tool, args, binding),
       setAgent: (patch) => {
         context.repositories.agents.update(agent.id, {
@@ -325,6 +338,112 @@ describe('commands', () => {
       await expect(run('run_command', { executable: 'node', args: 'rm -rf' })).rejects.toThrow()
       await expect(run('run_command', { executable: 'node', args: [1] })).rejects.toThrow()
       expect(commands).toEqual([])
+    }))
+})
+
+describe('worktree confinement (M5.2-G audit regression)', () => {
+  const SIDE_EFFECTS: Array<[ForgeToolName, unknown]> = [
+    ['write_file', { path: 'src/new.ts', content: 'X' }],
+    ['write_file', { path: 'src/a.ts', content: 'X', overwrite: true }],
+    ['edit_file', { path: 'src/a.ts', oldText: 'beta', newText: 'X' }],
+    ['run_command', { executable: 'node', args: ['-v'] }],
+  ]
+
+  async function expectNoSideEffects(
+    harness: Harness,
+    message: RegExp
+  ): Promise<void> {
+    const before = snapshot(harness.root)
+    for (const [tool, args] of SIDE_EFFECTS) {
+      await expect(harness.run(tool, args)).rejects.toThrow(message)
+    }
+    expect(snapshot(harness.root)).toEqual(before)
+    expect(harness.commands).toEqual([])
+  }
+
+  it('refuses writes and commands for an agent with no assigned worktree, but still allows reads', () =>
+    withWorker(async (harness) => {
+      harness.context.repositories.agents.update('agent-1', { worktreeId: null })
+      await expectNoSideEffects(harness, /assigned worktree/)
+      expect(await harness.run('read_file', { path: 'src/a.ts' })).toContain('alpha')
+    }))
+
+  it('refuses writes and commands when the worktree is removed or in error', () =>
+    withWorker(async (harness) => {
+      harness.context.repositories.worktrees.update(harness.worktreeId, { status: 'removed' })
+      await expectNoSideEffects(harness, /not available/)
+      harness.context.repositories.worktrees.update(harness.worktreeId, { status: 'error' })
+      await expectNoSideEffects(harness, /not available/)
+    }))
+
+  it("refuses writes and commands in another workflow's or agent's worktree", () =>
+    withWorker(async (harness) => {
+      const repos = harness.context.repositories
+      repos.workflows.create({ id: 'w2', projectId: 'p1', objective: 'other' })
+      // Worktree paths are unique: replace the agent's record with foreign ones at the same path.
+      repos.agents.update('agent-1', { worktreeId: null })
+      repos.worktrees.delete(harness.worktreeId)
+      const foreign = repos.worktrees.create({
+        workflowId: 'w2',
+        sourceRepository: harness.root,
+        path: harness.root,
+        branch: 'forge/w2/x',
+        baseCommit: 'abc123',
+      })
+      repos.agents.update('agent-1', { worktreeId: foreign.id })
+      await expectNoSideEffects(harness, /not owned/)
+
+      repos.agents.create({
+        id: 'agent-2',
+        workflowId: 'w1',
+        role: 'backend',
+        systemInstructions: 'x',
+        modelConfig: { providerId: 'opencode', modelId: 'opencode/big-pickle' },
+        availableTools: CODING,
+        filesystemPermissions: { roots: [harness.root], writableOwnership: ['src/**'] },
+        workingDirectory: harness.root,
+      })
+      repos.agents.update('agent-1', { worktreeId: null })
+      repos.worktrees.delete(foreign.id)
+      const other = repos.worktrees.create({
+        workflowId: 'w1',
+        agentId: 'agent-2',
+        sourceRepository: harness.root,
+        path: harness.root,
+        branch: 'forge/w1/agent-2',
+        baseCommit: 'abc123',
+      })
+      repos.agents.update('agent-1', { worktreeId: other.id })
+      await expectNoSideEffects(harness, /not owned/)
+    }))
+
+  it("refuses writes when the agent's root is not its worktree (for example the user repository)", () =>
+    withWorker(async (harness) => {
+      const elsewhere = tempDir('forge-tools-wt-')
+      const repos = harness.context.repositories
+      const worktree = repos.worktrees.create({
+        workflowId: 'w1',
+        sourceRepository: harness.root,
+        path: elsewhere,
+        branch: 'forge/w1/elsewhere',
+        baseCommit: 'abc123',
+      })
+      repos.agents.update('agent-1', { worktreeId: worktree.id })
+      await expectNoSideEffects(harness, /not its assigned worktree/)
+      expect(fs.readdirSync(elsewhere)).toEqual([])
+    }))
+
+  it('refuses to write through a hard link, leaving the linked file outside unchanged', () =>
+    withWorker(async ({ root, outside, run }) => {
+      fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'src', 'hard.txt'))
+      await expect(run('write_file', { path: 'src/hard.txt', content: 'PWNED', overwrite: true })).rejects.toThrow(/hard links/)
+      const edit = run('edit_file', { path: 'src/hard.txt', oldText: 'OUTSIDE', newText: 'PWNED' })
+      await expect(edit).rejects.toThrow(/hard links/)
+      // Refused before reading: the outside content never reaches the error shown to the model.
+      await expect(edit).rejects.not.toThrow(/OUTSIDE-SECRET/)
+      // A mismatching oldText must not reveal content either (refusal comes first, not "not found").
+      await expect(run('edit_file', { path: 'src/hard.txt', oldText: 'zzz', newText: 'x' })).rejects.toThrow(/hard links/)
+      expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('OUTSIDE-SECRET')
     }))
 })
 

@@ -14,7 +14,11 @@ import type {
   ProviderSession,
   ProviderSubmitPromptOptions,
 } from '../models/provider-adapter'
-import { isExecutionProfileName, type ExecutionProfileName } from '../opencode/execution-profiles'
+import {
+  FORGE_PERMISSION_PREFIX,
+  isExecutionProfileName,
+  type ExecutionProfileName,
+} from '../opencode/execution-profiles'
 import type { OpencodeModelRef } from '../opencode/opencode-client'
 import type { OpencodeRuntime } from '../opencode/opencode-runtime'
 import type { SessionBinding } from '../opencode/permission-mediator'
@@ -25,6 +29,19 @@ type OpenCodeEvent = DistributiveOmit<AgentEvent, 'providerId'>
 
 const DEFAULT_MODEL_ID = 'opencode/big-pickle'
 const STREAM_RETRY_MS = 1_000
+const STREAM_READY_TIMEOUT_MS = 10_000
+
+interface EventStream {
+  controller: AbortController
+  connected: boolean
+  waiters: Array<() => void>
+}
+
+export interface OpencodeAdapterOptions {
+  /** How long a prompt waits for its event stream before failing closed. */
+  streamReadyTimeoutMs?: number
+  streamRetryMs?: number
+}
 
 function parseModel(modelId: string | undefined): OpencodeModelRef {
   const value = modelId && modelId.includes('/') ? modelId : DEFAULT_MODEL_ID
@@ -57,16 +74,26 @@ export class OpencodeAdapter implements ProviderAdapter {
     modelSelection: true,
   }
 
-  private readonly eventStreams = new Map<string, AbortController>()
+  private readonly eventStreams = new Map<string, EventStream>()
+  /** Sessions with a run in flight, keyed by provider session ID, valued by directory. */
+  private readonly busy = new Map<string, string>()
+  /** Tool calls already inspected per session, so each is judged once. */
+  private readonly seenToolCalls = new Map<string, Set<string>>()
   private readonly unsubscribe: Array<() => void> = []
+  private readonly streamReadyTimeoutMs: number
+  private readonly streamRetryMs: number
   private disposed = false
 
   constructor(
     private readonly onEventCallback: (event: AgentEvent) => void,
-    private readonly runtime: OpencodeRuntime
+    private readonly runtime: OpencodeRuntime,
+    options: OpencodeAdapterOptions = {}
   ) {
+    this.streamReadyTimeoutMs = options.streamReadyTimeoutMs ?? STREAM_READY_TIMEOUT_MS
+    this.streamRetryMs = options.streamRetryMs ?? STREAM_RETRY_MS
     this.unsubscribe.push(
       runtime.onViolation((binding) => {
+        this.busy.delete(binding.providerSessionId)
         this.emit({
           type: 'error',
           sessionId: binding.providerSessionId,
@@ -74,8 +101,10 @@ export class OpencodeAdapter implements ProviderAdapter {
         })
       }),
       runtime.onServerExit((bindings) => {
-        for (const controller of this.eventStreams.values()) controller.abort()
+        for (const stream of this.eventStreams.values()) stream.controller.abort()
         this.eventStreams.clear()
+        this.busy.clear()
+        this.seenToolCalls.clear()
         for (const binding of bindings) {
           this.emit({
             type: 'error',
@@ -92,27 +121,108 @@ export class OpencodeAdapter implements ProviderAdapter {
   }
 
   /** Keeps one event stream per (server generation, directory) alive until the server or adapter goes away. */
-  private ensureEventStream(directory: string): void {
+  private ensureEventStream(directory: string): EventStream {
     const generation = this.runtime.getGeneration()
     const key = `${generation}:${directory.toLowerCase()}`
-    if (this.eventStreams.has(key)) return
-    const controller = new AbortController()
-    this.eventStreams.set(key, controller)
+    const existing = this.eventStreams.get(key)
+    if (existing) return existing
+    const stream: EventStream = { controller: new AbortController(), connected: false, waiters: [] }
+    const { controller } = stream
+    this.eventStreams.set(key, stream)
 
     void (async () => {
       while (!controller.signal.aborted && !this.disposed && this.runtime.getGeneration() === generation) {
         const client = this.runtime.currentClient()
         if (!client) break
         try {
-          await client.streamEvents(directory, (raw) => this.handleRawEvent(raw, directory), controller.signal)
+          await client.streamEvents(
+            directory,
+            (raw) => this.handleRawEvent(raw, directory),
+            controller.signal,
+            () => {
+              stream.connected = true
+              for (const resolve of stream.waiters.splice(0)) resolve()
+            }
+          )
         } catch {
-          // Stream dropped. Pending permission requests are still picked up by the mediator's poll loop.
+          // Stream dropped or could not be opened; handled below.
         }
+        const wasConnected = stream.connected
+        stream.connected = false
         if (controller.signal.aborted) break
-        await new Promise((resolve) => setTimeout(resolve, STREAM_RETRY_MS))
+        // Events of a run in flight may have been lost. Fail those runs closed
+        // instead of letting them "complete" with missing output; pending
+        // permission requests are rejected before the abort.
+        if (wasConnected) this.failBusySessions(directory, 'The OpenCode event stream was interrupted; this run was stopped.')
+        await new Promise((resolve) => setTimeout(resolve, this.streamRetryMs))
       }
-      this.eventStreams.delete(key)
+      stream.connected = false
+      if (this.eventStreams.get(key) === stream) this.eventStreams.delete(key)
     })()
+    return stream
+  }
+
+  /** Resolves once the directory's event stream is live, or fails closed. */
+  private waitForStream(stream: EventStream): Promise<void> {
+    if (stream.connected) return Promise.resolve()
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = stream.waiters.indexOf(done)
+        if (index >= 0) stream.waiters.splice(index, 1)
+        reject(new ForgeErrorImpl('PROVIDER_ERROR', 'The OpenCode event stream is not available; the prompt was not sent.'))
+      }, this.streamReadyTimeoutMs)
+      const done = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      stream.waiters.push(done)
+    })
+  }
+
+  private failBusySessions(directory: string, reason: string): void {
+    for (const [sessionId, sessionDirectory] of [...this.busy.entries()]) {
+      if (sessionDirectory.toLowerCase() !== directory.toLowerCase()) continue
+      this.busy.delete(sessionId)
+      this.seenToolCalls.delete(sessionId)
+      this.emit({ type: 'error', sessionId, error: reason })
+      void this.runtime.mediator.abortSession(sessionId)
+    }
+  }
+
+  /**
+   * Judges each tool invocation once. In a deny-all (planner) session any
+   * invocation at all fails the run, including ones the server refused by
+   * rule without raising a permission request. In other sessions a native
+   * tool attempt is recorded; it never executes either way.
+   */
+  private inspectToolCall(sessionId: string, callId: string, toolName: string): void {
+    const binding = this.runtime.mediator.getBinding(sessionId)
+    if (!binding) return
+    let seen = this.seenToolCalls.get(sessionId)
+    if (!seen) {
+      seen = new Set()
+      this.seenToolCalls.set(sessionId, seen)
+    }
+    if (seen.has(callId)) return
+    seen.add(callId)
+    if (binding.profile === 'planner') {
+      void this.runtime.mediator.flagViolation(sessionId, 'A tool invocation was attempted in a deny-all session.')
+      return
+    }
+    if (!toolName.startsWith(FORGE_PERMISSION_PREFIX)) {
+      this.runtime.record({
+        kind: 'native_tool_rejected',
+        permission: toolName,
+        providerSessionId: sessionId,
+        binding,
+        detail: 'Native tool invocation observed; native tools never execute in Forge sessions.',
+      })
+    }
+  }
+
+  private settle(sessionId: string): void {
+    this.busy.delete(sessionId)
+    this.seenToolCalls.delete(sessionId)
   }
 
   private handleRawEvent(raw: unknown, directory: string): void {
@@ -168,6 +278,8 @@ export class OpencodeAdapter implements ProviderAdapter {
         const part = props.part as Record<string, unknown> | undefined
         if (part && part.type === 'tool') {
           const toolName = String(part.tool || 'generic')
+          const toolSessionId = String(props.sessionID || part.sessionID || '')
+          if (toolSessionId) this.inspectToolCall(toolSessionId, String(part.callID || part.id || toolName), toolName)
           const toolType = this.classifyToolType(toolName)
           const state = part.state as Record<string, unknown> | undefined
           // Only a tool OpenCode reports as completed is shown as completed. A call
@@ -203,12 +315,14 @@ export class OpencodeAdapter implements ProviderAdapter {
         const statusType = statusObj?.type
         if (props.sessionID) {
           if (statusType === 'busy') {
+            if (this.runtime.mediator.getBinding(String(props.sessionID))) this.busy.set(String(props.sessionID), directory)
             this.emit({
               type: 'status',
               sessionId: String(props.sessionID),
               status: 'generating',
             })
           } else if (statusType === 'idle') {
+            this.settle(String(props.sessionID))
             this.emit({
               type: 'status',
               sessionId: String(props.sessionID),
@@ -222,6 +336,7 @@ export class OpencodeAdapter implements ProviderAdapter {
             // The upstream provider refused the request (for example a usage limit).
             // Surface it instead of leaving the session waiting for a retry hours away.
             const sessionId = String(props.sessionID)
+            this.settle(sessionId)
             this.emit({
               type: 'error',
               sessionId,
@@ -235,6 +350,7 @@ export class OpencodeAdapter implements ProviderAdapter {
 
       case 'session.error': {
         if (props.sessionID) {
+          this.settle(String(props.sessionID))
           this.emit({
             type: 'error',
             sessionId: String(props.sessionID),
@@ -382,12 +498,27 @@ export class OpencodeAdapter implements ProviderAdapter {
   }
 
   async submitPrompt(options: ProviderSubmitPromptOptions): Promise<void> {
+    const required = options.executionProfile
+    if (!isExecutionProfileName(required)) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'An OpenCode prompt requires a main-process execution profile.')
+    }
     const client = await this.runtime.ensureStarted()
-    const binding = this.runtime.mediator.getBinding(options.sessionId) ?? this.rebind(options)
+    const binding = this.runtime.mediator.getBinding(options.sessionId) ?? this.rebind(options, required)
+    if (binding.profile !== required) {
+      this.runtime.record({
+        kind: 'profile_mismatch',
+        permission: null,
+        providerSessionId: binding.providerSessionId,
+        binding,
+        detail: `A ${required} caller tried to prompt a ${binding.profile} session; refused.`,
+      })
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'This session belongs to a different execution profile.')
+    }
     if (this.runtime.mediator.isPoisoned(binding.providerSessionId)) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'This session was stopped by a security policy and cannot continue.')
     }
-    this.ensureEventStream(binding.directory)
+    // Never send a prompt whose events (and permission requests) nobody is listening to.
+    await this.waitForStream(this.ensureEventStream(binding.directory))
 
     this.emit({
       type: 'status',
@@ -397,8 +528,15 @@ export class OpencodeAdapter implements ProviderAdapter {
     })
 
     try {
+      // A new run begins: only now may the session receive grants again after a stop.
+      this.runtime.mediator.resumeSession(binding.providerSessionId)
+      this.busy.set(binding.providerSessionId, binding.directory)
       await client.promptAsync(options.sessionId, binding.directory, parseModel(options.modelId), options.prompt)
     } catch (err) {
+      // The new run never started: restore the stop so a late request from an
+      // earlier (cancelled) run cannot be granted while nothing is in flight.
+      this.runtime.mediator.markStopped(binding.providerSessionId)
+      this.settle(binding.providerSessionId)
       this.emit({
         type: 'error',
         sessionId: options.sessionId,
@@ -410,7 +548,12 @@ export class OpencodeAdapter implements ProviderAdapter {
 
   async cancel(sessionId: string): Promise<void> {
     // Reject anything pending first: a bare abort leaves an approvable request behind.
+    // The mediator also revokes an approved-but-unclaimed Forge tool ticket.
+    this.settle(sessionId)
     await this.runtime.mediator.abortSession(sessionId)
+    // A planner session is single-use: once stopped it is released for good.
+    const binding = this.runtime.mediator.getBinding(sessionId)
+    if (binding?.profile === 'planner') this.runtime.mediator.unregisterSession(sessionId)
     this.emit({
       type: 'status',
       sessionId,
@@ -422,8 +565,9 @@ export class OpencodeAdapter implements ProviderAdapter {
   async dispose(): Promise<void> {
     this.disposed = true
     for (const off of this.unsubscribe) off()
-    for (const controller of this.eventStreams.values()) controller.abort()
+    for (const stream of this.eventStreams.values()) stream.controller.abort()
     this.eventStreams.clear()
+    this.busy.clear()
     await this.runtime.dispose()
   }
 
@@ -438,16 +582,21 @@ export class OpencodeAdapter implements ProviderAdapter {
 
   /**
    * Re-establishes attribution for a session persisted before this process
-   * started. The profile is derived only from main-owned persisted identity:
-   * an agent-bound session is a worker, an unbound one is chat. A planner
-   * session is never resumed.
+   * started (or whose server restarted). The caller's required profile must
+   * agree with main-owned persisted identity: a worker needs its agent, chat
+   * must not be agent-bound, and a planner session is never resumed.
    */
-  private rebind(options: ProviderSubmitPromptOptions): SessionBinding {
-    let profile: ExecutionProfileName
-    if (options.agentId) profile = 'worker'
-    else if (options.workflowId) {
+  private rebind(options: ProviderSubmitPromptOptions, profile: ExecutionProfileName): SessionBinding {
+    if (profile === 'planner') {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'A planner session cannot be resumed; start a new one.')
+    }
+    if (profile === 'chat' && options.agentId) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'An agent session cannot be resumed as chat.')
+    }
+    // A workflow-bound session without an agent is a planner session; those are never resumable.
+    if (options.workflowId && !options.agentId) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'This session cannot be resumed; start a new one.')
-    } else profile = 'chat'
+    }
     this.assertProfileInputs(profile, options.agentId, options.workspacePath)
 
     const binding: SessionBinding = {

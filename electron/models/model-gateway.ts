@@ -28,6 +28,8 @@ export interface GatewayCreateSessionOptions extends CreateSessionOptions {
 export interface GatewaySubmitPromptOptions extends Omit<SubmitPromptOptions, 'workspacePath'> {
   /** Defaults to the path persisted when the session was created. */
   workspacePath?: string
+  /** Main-process-owned: the profile the caller expects the session to have. */
+  executionProfile?: ProviderExecutionProfile
   providerId?: ProviderId
   workflowId?: string
   agentId?: string
@@ -74,6 +76,8 @@ export interface ModelGatewayConfig {
 
 interface SessionContext extends GatewaySession {
   correlationId?: string
+  /** Known only for sessions created by this process; never persisted or renderer-supplied. */
+  executionProfile?: ProviderExecutionProfile
 }
 
 interface GenerationState {
@@ -195,6 +199,7 @@ export class ModelGateway {
       workflowId: options.workflowId,
       taskId: options.taskId,
       correlationId: options.correlationId,
+      ...(options.executionProfile ? { executionProfile: options.executionProfile } : {}),
       record,
     }
     this.sessionsById.set(session.id, session)
@@ -238,8 +243,11 @@ export class ModelGateway {
 
   async submitPrompt(options: GatewaySubmitPromptOptions): Promise<GatewaySession> {
     const session = this.resolveSession(options.sessionId, options.providerId)
+    this.assertExecutionProfile(session, options.executionProfile)
     const adapter = this.registry.get(session.providerId)
+    const executionProfile = options.executionProfile ?? session.executionProfile
     const providerOptions = {
+      ...(executionProfile ? { executionProfile } : {}),
       sessionId: session.providerSessionId,
       prompt: options.prompt,
       modelId: options.modelId ?? session.modelId,
@@ -284,6 +292,7 @@ export class ModelGateway {
    */
   async generateText(options: GenerateTextOptions): Promise<GenerateTextResult> {
     const session = this.resolveSession(options.sessionId, options.providerId)
+    this.assertExecutionProfile(session, options.executionProfile)
     const timeoutMs = positiveOption(options.timeoutMs, 'timeoutMs', MAX_GENERATE_TIMEOUT_MS, this.timeoutMs)
     const maxOutputBytes = positiveOption(
       options.maxOutputBytes,
@@ -345,6 +354,7 @@ export class ModelGateway {
           sessionId: options.sessionId,
           prompt: options.prompt,
           workspacePath: options.workspacePath ?? session.workspacePath,
+          ...(options.executionProfile ? { executionProfile: options.executionProfile } : {}),
           ...(options.providerId ? { providerId: options.providerId } : {}),
           ...(options.modelId ? { modelId: options.modelId } : {}),
           ...(options.workflowId ? { workflowId: options.workflowId } : {}),
@@ -364,8 +374,9 @@ export class ModelGateway {
     }
   }
 
-  async cancel(sessionId: string, providerId?: ProviderId): Promise<void> {
+  async cancel(sessionId: string, providerId?: ProviderId, executionProfile?: ProviderExecutionProfile): Promise<void> {
     const session = this.resolveSession(sessionId, providerId)
+    this.assertExecutionProfile(session, executionProfile)
     const adapter = this.registry.get(session.providerId)
     await adapter.cancel(session.providerSessionId, session.workspacePath)
     this.sessions.close(session.id)
@@ -599,6 +610,25 @@ export class ModelGateway {
       correlationId: session.correlationId,
       error: error.message,
     })
+  }
+
+  /**
+   * Refuses to act on a session whose profile differs from the one the trusted
+   * caller expects. A session created in this process carries its profile; a
+   * session restored from disk has its profile derived from main-owned
+   * persisted identity: agent-bound => worker, workflow-bound without an
+   * agent => planner, neither => chat.
+   */
+  private assertExecutionProfile(session: SessionContext, expected: ProviderExecutionProfile | undefined): void {
+    if (!expected) return
+    const known: ProviderExecutionProfile =
+      session.executionProfile ?? (session.agentId ? 'worker' : session.workflowId ? 'planner' : 'chat')
+    if (known !== expected) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'This session belongs to a different execution profile.', {
+        sessionId: session.id,
+        providerId: session.providerId,
+      })
+    }
   }
 
   private resolveSession(sessionId: string, providerId?: ProviderId): SessionContext {
