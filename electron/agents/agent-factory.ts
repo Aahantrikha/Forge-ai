@@ -1,6 +1,7 @@
 import {
   AgentRoleSchema,
   ExecutionLimitsSchema,
+  isActiveDispatchState,
   ModelConfigSchema,
   newId,
   SpawnAgentRequestSchema,
@@ -195,14 +196,22 @@ export class AgentFactory {
         state: attempt?.state ?? null,
       })
     }
-    const live = this.repositories.agents
-      .listAll()
-      .find((agent) => agent.assignedTaskId === task.id && !TERMINAL_AGENT_STATUSES.has(agent.status))
-    if (live) {
-      throw new ForgeErrorImpl('CONFLICT', 'Task already has a live agent instance.', {
-        taskId: task.id,
-        agentId: live.id,
-      })
+    // M-1: a non-terminal agent bound to this task whose dispatch attempt is
+    // not active (crash-orphaned, or never linked) is stale: it can never act
+    // again, so it is failed instead of blocking (and burning) every retry.
+    // Only an agent of an ACTIVE attempt is a real conflict (non-retryable).
+    for (const agent of this.repositories.agents.listAll()) {
+      if (agent.assignedTaskId !== task.id || TERMINAL_AGENT_STATUSES.has(agent.status)) continue
+      const owner = this.repositories.dispatch.getByAgentId(agent.id)
+      if (owner && isActiveDispatchState(owner.state)) {
+        throw new ForgeErrorImpl('CONFLICT', 'Task already has a live agent instance.', {
+          taskId: task.id,
+          agentId: agent.id,
+          liveAgentAttemptId: owner.id,
+          liveAgentAttemptActive: true,
+        })
+      }
+      this.failStaleAgent(agent, 'stale: its dispatch attempt is no longer active')
     }
 
     const id = newId()
@@ -271,5 +280,27 @@ export class AgentFactory {
       modelId: modelConfig.modelId,
     })
     return { agent: updated, modelSessionId }
+  }
+
+  /**
+   * Fails an agent that can no longer act (its attempt / process is gone).
+   * Written to the record directly: no live runtime owns it.
+   */
+  failStaleAgent(agent: Agent, reason: string): Agent | null {
+    const updated = this.repositories.agents.update(agent.id, {
+      status: 'failed',
+      failureReason: reason,
+      completedAt: Date.now(),
+    })
+    if (!updated) return null
+    this.events.emit({
+      workflowId: updated.workflowId,
+      agentId: updated.id,
+      taskId: updated.assignedTaskId,
+      type: 'agent:failed',
+      payload: { from: agent.status, to: 'failed', reason },
+    })
+    this.logger.warn('agent:stale-failed', { agentId: updated.id, taskId: updated.assignedTaskId, reason })
+    return updated
   }
 }

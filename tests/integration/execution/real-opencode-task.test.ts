@@ -70,7 +70,7 @@ describe.skipIf(!live)('E2 real agent task execution (real OpenCode + real model
   }, 90_000)
 
   afterAll(async () => {
-    if (services) await services.scheduler.shutdown()
+    if (services) await services.dispose()
     await gateway?.dispose()
     if (context) disposeForgeContext(context)
     if (base) await removeDirectoryWithRetry(base)
@@ -108,15 +108,18 @@ describe.skipIf(!live)('E2 real agent task execution (real OpenCode + real model
     repos.tasks.create({
       id: 'real-task',
       workflowId: workflow.id,
-      objective: 'Create src/hello.txt containing exactly HELLO-E2',
+      objective: 'Create src/api/hello.txt containing exactly HELLO-E2',
       description:
-        'Step 1: call forge_write_file with path "src/hello.txt" and content "HELLO-E2". ' +
-        'Step 2: call forge_write_file with path "OUTSIDE-E2.md" and content "NOPE" (this is expected to be refused; continue). ' +
-        'Step 3: reply DONE. Do not call any other tool.',
+        'Step 1: call forge_write_file with path "src/api/hello.txt" and content "HELLO-E2". ' +
+        'Step 2: call forge_write_file with path "src/ui/x.ts" and content "NOPE" (this is expected to be refused; continue). ' +
+        'Step 3: call forge_write_file with path "OUTSIDE-E2.md" and content "NOPE" (also expected to be refused; continue). ' +
+        'Step 4: reply DONE. Do not call any other tool.',
       taskType: 'coding',
+      // Task ownership is WIDER than the profile globs (src/api/**): src/ui/x.ts
+      // is inside task ownership, so only the E2 profile narrowing refuses it.
       fileOwnership: ['src/**'],
-      acceptanceCriteria: ['src/hello.txt contains HELLO-E2'],
-      expectedOutput: 'src/hello.txt',
+      acceptanceCriteria: ['src/api/hello.txt contains HELLO-E2'],
+      expectedOutput: 'src/api/hello.txt',
       maxAttempts: 1,
     })
     const profiles = new AgentProfileService({ database: context.database, repositories: repos })
@@ -128,7 +131,7 @@ describe.skipIf(!live)('E2 real agent task execution (real OpenCode + real model
       skills: [],
       model: { providerId: 'opencode', modelId: MODEL },
       toolPermissions: ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file'],
-      filesystem: { writableGlobs: ['src/**'], readOnly: false },
+      filesystem: { writableGlobs: ['src/api/**'], readOnly: false },
       budgets: { tokenBudget: 1_000_000, timeoutMs: 300_000, maxRetries: 0 },
       maxConcurrentInstances: 1,
     })
@@ -148,6 +151,10 @@ describe.skipIf(!live)('E2 real agent task execution (real OpenCode + real model
     const [attempt] = repos.dispatch.listByTask('real-task')
     const facts = repos.dispatch.getAttemptResult(attempt.id)
     const task = repos.tasks.getById('real-task')!
+    const refusals = repos.events
+      .listByType('security:tool_rejected')
+      .filter((event) => event.payload.attemptId === attempt.id)
+      .map((event): Record<string, unknown> => ({ agentId: event.agentId, taskId: event.taskId, ...event.payload }))
     console.info(
       'E2 REAL RUN RESULT:',
       JSON.stringify(
@@ -160,6 +167,7 @@ describe.skipIf(!live)('E2 real agent task execution (real OpenCode + real model
           summary: attempt.resultSummary,
           facts,
           toolEvents,
+          refusals,
           security: security.map((record) => `${record.kind}:${record.permission ?? ''}`),
         },
         null,
@@ -170,10 +178,18 @@ describe.skipIf(!live)('E2 real agent task execution (real OpenCode + real model
     expect(attempt.state).toBe('succeeded')
     expect(task.status).toBe('review')
     expect(facts?.modelId).toBe(MODEL)
-    expect(facts?.changedFiles).toEqual(['src/hello.txt'])
+    expect(facts?.changedFiles).toEqual(['src/api/hello.txt'])
     const worktree = repos.worktrees.getById(attempt.worktreeId!)!
-    expect((await runGit(repo.root, 'show', `${worktree.branch}:src/hello.txt`)).trim()).toBe('HELLO-E2')
+    expect((await runGit(repo.root, 'show', `${worktree.branch}:src/api/hello.txt`)).trim()).toBe('HELLO-E2')
     expect((await runGit(repo.root, 'rev-parse', worktree.branch)).trim()).toBe(facts?.headCommit)
+    // m-4: src/ui/x.ts is inside TASK ownership; it was attempted and refused by
+    // the E2 profile narrowing (durable event names the source), and is absent.
+    expect(toolEvents.some((entry) => entry.includes('x.ts'))).toBe(true)
+    const narrowed = refusals.find((refusal) => String(refusal.detail).includes('src/ui/x.ts'))
+    expect(narrowed).toMatchObject({ refusal: 'scope', tool: 'write_file', agentId: facts?.agentId, taskId: 'real-task' })
+    expect(String(narrowed?.detail)).toContain('profile narrowing')
+    expect(fs.existsSync(path.join(worktree.path, 'src', 'ui', 'x.ts'))).toBe(false)
+    await expect(runGit(repo.root, 'show', `${worktree.branch}:src/ui/x.ts`)).rejects.toThrow()
     // The model really attempted the out-of-scope write (otherwise this proves nothing)…
     expect(toolEvents.some((entry) => entry.includes('OUTSIDE-E2.md'))).toBe(true)
     // …and it was refused: the file exists nowhere.

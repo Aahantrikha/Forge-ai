@@ -43,7 +43,7 @@ import type {
 } from '../../../electron/models/provider-adapter'
 import { ProviderRegistry } from '../../../electron/models/provider-registry'
 import type { ForgeToolName } from '../../../electron/opencode/execution-profiles'
-import { AgentToolNarrowingRegistry, ForgeToolExecutor } from '../../../electron/opencode/forge-tools'
+import { ForgeToolExecutor, sharedAgentToolNarrowing, type AgentToolNarrowingRegistry } from '../../../electron/opencode/forge-tools'
 import { ForgeToolServer } from '../../../electron/opencode/forge-tool-server'
 import type { PermissionReply } from '../../../electron/opencode/opencode-client'
 import { PermissionMediator, type MediatorClient, type SecurityRecord } from '../../../electron/opencode/permission-mediator'
@@ -321,7 +321,7 @@ export interface E2Harness {
 }
 
 export async function createE2Harness(
-  options: { executor?: Partial<AgentTaskExecutorOptions>; runtime?: { maxConcurrentPerWorkflow?: number } } = {}
+  options: { executor?: Partial<AgentTaskExecutorOptions>; runtime?: { maxConcurrentPerWorkflow?: number; heartbeatTimeoutMs?: number } } = {}
 ): Promise<E2Harness> {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-e2-')))
   const repo = await createGitFixture(path.join(base, 'repo'))
@@ -367,11 +367,12 @@ export async function createE2Harness(
     ticketArrivalMs: 5_000,
     ticketMaxHoldMs: 60_000,
   })
-  const narrowing = new AgentToolNarrowingRegistry()
+  // As in production: ONE process-wide registry, read by the tool executor and
+  // written by the task executor (a test may still inject a mismatching one).
+  const narrowing = sharedAgentToolNarrowing
   let runtimeRef: AgentRuntime | null = null
   const toolExecutor = new ForgeToolExecutor({
     repositories: repos,
-    narrowing,
     getCommandRunner: () => (runtimeRef ? (agentId, command, opts) => runtimeRef!.runCommand(agentId, command, opts) : null),
   })
   const toolServer = new ForgeToolServer({
@@ -394,6 +395,7 @@ export async function createE2Harness(
     commandPolicy: policy,
     runWatchdogMs: 50,
     maxConcurrentPerWorkflow: options.runtime?.maxConcurrentPerWorkflow ?? 4,
+    ...(options.runtime?.heartbeatTimeoutMs ? { heartbeatTimeoutMs: options.runtime.heartbeatTimeoutMs } : {}),
   })
   runtimeRef = runtime
 
@@ -404,7 +406,7 @@ export async function createE2Harness(
     models: gateway,
     sessions: gateway,
     securityMonitor: mediator,
-    narrowing,
+    approvals,
     defaultModel: { providerId: PROVIDER_ID, modelId: MODEL_A },
     events: context.events,
     logger: context.logger,
@@ -491,7 +493,7 @@ export async function createE2Harness(
         worktreeManager,
         planApprovalGate: gate,
         securityMonitor: mediator,
-        narrowing,
+        approvals,
         defaultModel: { providerId: PROVIDER_ID, modelId: MODEL_A },
         executor: { approvalPollMs: 20 },
         scheduler: { autoTick: true, abortGraceMs: 200, shutdownTimeoutMs: 5_000, backoff: { baseMs: 0, maxMs: 0, factor: 2 } },
@@ -503,7 +505,7 @@ export async function createE2Harness(
     async dispose() {
       if (disposed) return
       disposed = true
-      for (const services of created) await services.scheduler.shutdown()
+      for (const services of created) await services.dispose()
       // A failed test may leave a direct executor run in flight: stop it first.
       const inFlight = controllers.filter(({ controller, attemptId }) => {
         if (controller.signal.aborted) return false
@@ -514,6 +516,7 @@ export async function createE2Harness(
       for (const { controller } of inFlight) controller.abort(new Error('harness disposed'))
       if (inFlight.length > 0) await new Promise((resolve) => setTimeout(resolve, 500))
       execution.dispose()
+      executor.dispose()
       await toolServer.stop()
       await gateway.dispose()
       disposeForgeContext(context)

@@ -4,7 +4,7 @@ import {
   buildTaskPrompt,
   computeEffectivePermissions,
 } from '../../../electron/orchestration/agent-task-executor'
-import { isWritableUnderNarrowing } from '../../../electron/opencode/forge-tools'
+import { globSubsumes, intersectGlobLists, isWritableUnderNarrowing } from '../../../electron/opencode/forge-tools'
 import type { ForgeToolName } from '../../../src/shared/domain'
 
 const ALL: ForgeToolName[] = ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file', 'run_command']
@@ -62,6 +62,35 @@ describe('computeEffectivePermissions: worker ceiling ∩ snapshot, task ownersh
   it('agent-record ownership is the valid task ownership, or nothing for a read-only profile', () => {
     expect(computeEffectivePermissions(profile(ALL, ['src/**']), { fileOwnership: ['src/**', '.git/**'] }).writableOwnership).toEqual(['src/**'])
     expect(computeEffectivePermissions(profile(['read_file'], [], true), { fileOwnership: ['src/**'] }).writableOwnership).toEqual([])
+  })
+})
+
+describe('review M-2: sound glob intersection persisted on the agent record', () => {
+  it.each([
+    [['src/**'], ['src/api/**'], ['src/api/**']],
+    [['src/api/**'], ['src/**'], ['src/api/**']],
+    [['src/**'], ['**'], ['src/**']],
+    [['src/*.ts'], ['src/**'], ['src/*.ts']],
+    [['src/**', 'docs/**'], ['docs/guide/**', 'tests/**'], ['docs/guide/**']],
+    // Not provable => dropped (fail closed, never wider than the true intersection).
+    [['src/**'], ['**/*.ts'], []],
+    [['src/*/x/**'], ['src/a/**'], []],
+    [[], ['**'], []],
+  ])('%j ∩ %j => %j', (task, profileGlobs, expected) => {
+    expect(intersectGlobLists(task, profileGlobs)).toEqual(expected)
+  })
+
+  it('globSubsumes never claims containment it cannot prove', () => {
+    expect(globSubsumes('src/**', 'src/a/b.ts')).toBe(true)
+    expect(globSubsumes('src/**', 'srcx/a.ts')).toBe(false)
+    expect(globSubsumes('s*c/**', 's*c/a')).toBe(false)
+    expect(globSubsumes('src/*', 'src/a/b')).toBe(false)
+  })
+
+  it('the record ownership and the narrowing are the same list', () => {
+    const result = computeEffectivePermissions(profile(ALL, ['src/api/**']), { fileOwnership: ['src/**'] })
+    expect(result.writableOwnership).toEqual(['src/api/**'])
+    expect(result.narrowing.writableGlobSets).toEqual([['src/api/**']])
   })
 })
 

@@ -242,6 +242,35 @@ export class ApprovalService {
     return approval
   }
 
+  /**
+   * Withdraws a still-PENDING approval whose requester can no longer use it
+   * (for example its task attempt ended). Only pending -> cancelled; an
+   * approved / consumed / rejected decision is never changed, and a cancelled
+   * approval is never usable (isUsable requires `approved`).
+   */
+  cancelPending(id: string, reason: string, cancelledBy = 'forge'): Approval | null {
+    const current = this.repositories.approvals.getById(id)
+    if (!current || current.status !== 'pending') return current
+    const approval = this.repositories.approvals.decide(
+      id,
+      'cancelled',
+      cancelledBy,
+      reason.slice(0, 500),
+      current.actionPayloadHash
+    )
+    if (approval?.status === 'cancelled') {
+      this.emit(approval, 'approval:completed', {
+        approvalId: approval.id,
+        actionType: approval.actionType,
+        status: approval.status,
+        hash: approval.actionPayloadHash,
+        decidedBy: approval.decidedBy,
+        decisionNote: approval.decisionNote,
+      })
+    }
+    return approval
+  }
+
   private emit(approval: Approval, type: 'approval:required' | 'approval:completed', payload: Record<string, unknown>): void {
     this.events.emit({
       workflowId: approval.workflowId,

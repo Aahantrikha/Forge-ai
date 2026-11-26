@@ -18,10 +18,14 @@ import type { AgentRuntime, ApprovalRequiredNotice, CommandFailedNotice } from '
 import type { StructuredLogger } from '../observability/logger'
 import { EXECUTION_PROFILES, type ForgeToolName } from '../opencode/execution-profiles'
 import {
+  intersectGlobLists,
   isWritableUnderNarrowing,
   sharedAgentToolNarrowing,
+  toolRefusals,
   type AgentToolNarrowing,
   type AgentToolNarrowingRegistry,
+  type ToolRefusal,
+  type ToolRefusalChannel,
 } from '../opencode/forge-tools'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
@@ -67,17 +71,47 @@ export interface ModelSessionLookup {
 
 export type TaskAgentRuntime = Pick<
   AgentRuntime,
-  'spawnForTask' | 'assignWorktree' | 'run' | 'complete' | 'terminate' | 'get' | 'onApprovalRequired' | 'onCommandFailed'
+  | 'spawnForTask'
+  | 'assignWorktree'
+  | 'run'
+  | 'complete'
+  | 'terminate'
+  | 'get'
+  | 'fail'
+  | 'heartbeat'
+  | 'onApprovalRequired'
+  | 'onCommandFailed'
 >
+
+/** ApprovalService satisfies this. */
+export interface ApprovalCanceller {
+  cancelPending(id: string, reason: string, cancelledBy?: string): unknown
+}
+
+/** Profile / scope refusals tolerated per attempt; one more fails it as security_violation (m-5). */
+export const DEFAULT_MAX_TOOL_REFUSALS = 5
 
 export interface AgentTaskExecutorOptions {
   database: ForgeDatabase
   repositories: Repositories
   runtime: TaskAgentRuntime
   models: ModelCatalog
+  /** Withdraws an attempt's still-pending command approvals when it ends. */
+  approvals: ApprovalCanceller
   /** Used when a profile snapshot names no model. Never used as a fallback for an unavailable model. */
   defaultModel?: ModelRef
+  /**
+   * TEST SEAM ONLY. Production must use the process-wide registry that the
+   * OpencodeRuntime's ForgeToolExecutor reads (the default). A mismatch fails
+   * closed: the tool executor refuses side effects and the attempt fails.
+   */
   narrowing?: AgentToolNarrowingRegistry
+  /** Defaults to the process-wide refusal channel. */
+  refusals?: ToolRefusalChannel
+  /** Default DEFAULT_MAX_TOOL_REFUSALS. */
+  maxToolRefusals?: number
+  /** After a security violation the (already failed) agent's run is aborted after this grace (default 2s). */
+  violationGraceMs?: number
   sessions?: ModelSessionLookup
   securityMonitor?: SessionSecurityMonitor
   events?: EventPublisher
@@ -136,15 +170,18 @@ export function computeEffectivePermissions(
   const forgeTools = ceiling.filter(
     (tool) => profile.toolPermissions.includes(tool) && !(readOnly && PROFILE_WRITE_TOOLS.includes(tool))
   )
-  const taskGlobs = task.fileOwnership.filter((glob) => writableGlobIssue(glob) === null)
+  const taskGlobs = [...new Set(task.fileOwnership.filter((glob) => writableGlobIssue(glob) === null))]
   const profileGlobs = profile.filesystem.writableGlobs.filter((glob) => writableGlobIssue(glob) === null)
-  const writableGlobSets: string[][] = readOnly ? [[]] : profileGlobs.length > 0 ? [taskGlobs, profileGlobs] : [taskGlobs]
+  // One list, persisted on the agent record AND used as the narrowing, so the
+  // ToolRegistry ownership check enforces the profile globs even when no
+  // narrowing entry exists (fail closed). It is provably ⊆ task ∩ profile.
+  const writable = readOnly ? [] : profileGlobs.length > 0 ? intersectGlobLists(taskGlobs, profileGlobs) : taskGlobs
   return {
     forgeTools: [...forgeTools],
     agentTools: forgeTools.map((tool) => FORGE_TO_AGENT_TOOL[tool]),
     readOnly,
-    writableOwnership: readOnly ? [] : [...taskGlobs],
-    narrowing: { allowedTools: [...forgeTools], readOnly, writableGlobSets },
+    writableOwnership: [...writable],
+    narrowing: { allowedTools: [...forgeTools], readOnly, writableGlobSets: [[...writable]] },
   }
 }
 
@@ -213,6 +250,18 @@ export function buildApprovalFollowUp(decisions: Array<{ approval: Approval | nu
 // ---------------------------------------------------------------------------
 
 let noHooksDirectory: string | null = null
+
+/** Removes the empty hooks directory (recreated on next use). */
+export function disposeWorktreeGitResources(): void {
+  const directory = noHooksDirectory
+  noHooksDirectory = null
+  if (!directory) return
+  try {
+    if (fs.existsSync(directory) && fs.readdirSync(directory).length === 0) fs.rmdirSync(directory)
+  } catch {
+    // Best effort: a leftover empty temp directory is harmless.
+  }
+}
 
 /** An empty directory used as core.hooksPath so no repository hook runs during Forge's commit. */
 function emptyHooksDirectory(): string {
@@ -372,9 +421,15 @@ export class AgentTaskExecutor implements TaskExecutor {
   private readonly approvalPollMs: number
   private readonly maxApprovalRounds: number
   private readonly gitTimeoutMs: number
+  private readonly refusals: ToolRefusalChannel
+  private readonly maxToolRefusals: number
+  private readonly violationGraceMs: number
 
   constructor(private readonly options: AgentTaskExecutorOptions) {
+    this.violationGraceMs = Math.max(0, options.violationGraceMs ?? 2_000)
     this.narrowing = options.narrowing ?? sharedAgentToolNarrowing
+    this.refusals = options.refusals ?? toolRefusals
+    this.maxToolRefusals = Math.max(0, Math.floor(options.maxToolRefusals ?? DEFAULT_MAX_TOOL_REFUSALS))
     this.defaultModel = options.defaultModel ?? DEFAULT_TASK_MODEL
     this.clock = options.clock ?? systemClock
     this.tasks = new TaskStateMachine({
@@ -454,15 +509,56 @@ export class AgentTaskExecutor implements TaskExecutor {
     }
 
     const pending = new Set<string>()
+    const requestedApprovals = new Set<string>()
     const commandFailures: CommandFailedNotice[] = []
+    // Internal control: the caller's signal, or a security violation observed
+    // mid-run (fatal refusal / too many refusals), stops the model run.
+    const control = new AbortController()
+    const forwardAbort = () => control.abort(signal.reason)
+    if (signal.aborted) forwardAbort()
+    signal.addEventListener('abort', forwardAbort, { once: true })
+    const violation: { reason: string | null } = { reason: null }
+    let violationTimer: ReturnType<typeof setTimeout> | null = null
+    let refusalCount = 0
     const offApproval = this.options.runtime.onApprovalRequired((notice: ApprovalRequiredNotice) => {
       if (notice.agentId !== agentId) return
       pending.add(notice.approvalId)
+      requestedApprovals.add(notice.approvalId)
       this.enterAwaitingApproval(task.id, notice.approvalId)
     })
     const offFailure = this.options.runtime.onCommandFailed((notice) => {
       if (notice.agentId === agentId) commandFailures.push(notice)
     })
+    const offRefusal = this.refusals.on((refusal) => {
+      if (refusal.agentId !== agentId) return
+      refusalCount += 1
+      this.recordRefusal(refusal, attempt.id, refusalCount)
+      if (violation.reason !== null) return
+      if (refusal.kind === 'narrowing_missing') {
+        violation.reason = `Profile narrowing was not in force for this agent: ${boundedReason(refusal.reason)}`
+      } else if (refusalCount > this.maxToolRefusals) {
+        violation.reason = `More than ${this.maxToolRefusals} profile/scope tool refusals in one attempt (last: ${boundedReason(refusal.reason)})`
+      }
+      if (violation.reason === null) return
+      // Stop the agent NOW: a failed agent may not use any tool (enforced in
+      // main), so nothing further can happen. The in-flight call returns its
+      // refusal to the model; the run is then bounded by a short grace abort.
+      try {
+        const current = this.options.runtime.get(agentId)
+        if (current && !TERMINAL_AGENT.has(current.status)) this.options.runtime.fail(agentId, violation.reason)
+      } catch (error) {
+        this.options.logger?.warn('execution:violation-fail-agent-failed', {
+          agentId,
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+      const reason = violation.reason
+      violationTimer = setTimeout(() => control.abort(new Error(reason)), this.violationGraceMs)
+      violationTimer.unref?.()
+    })
+    const assertNoViolation = () => {
+      if (violation.reason !== null) throw new TaskExecutionError('security_violation', violation.reason)
+    }
 
     try {
       // Narrowing is in force before the agent can see a single prompt.
@@ -490,20 +586,23 @@ export class AgentTaskExecutor implements TaskExecutor {
       for (let round = 0; ; round += 1) {
         const remaining = deadline - this.clock.now()
         if (remaining <= 0) throw new TaskExecutionError('timeout', `Attempt exceeded ${timeoutMs}ms.`)
-        const result = await this.options.runtime.run(agentId, nextPrompt, { signal, timeoutMs: remaining })
+        const result = await this.options.runtime.run(agentId, nextPrompt, { signal: control.signal, timeoutMs: remaining })
         finalText = result.text
+        assertNoViolation()
         this.assertAgentHealthy(agentId, commandFailures)
         if (pending.size === 0) break
         if (round + 1 >= this.maxApprovalRounds) {
           throw new TaskExecutionError('execution_failed', `More than ${this.maxApprovalRounds} approval rounds in one attempt.`)
         }
-        const decisions = await this.waitForDecisions([...pending], signal, deadline)
+        const decisions = await this.waitForDecisions(agentId, [...pending], control.signal, deadline)
+        assertNoViolation()
         pending.clear()
         this.leaveAwaitingApproval(task.id)
         nextPrompt = buildApprovalFollowUp(decisions)
       }
       this.leaveAwaitingApproval(task.id)
       this.throwIfAborted(signal)
+      assertNoViolation()
 
       // 6. Forge-owned commit with scope re-validation.
       const commit = await this.commit({
@@ -512,7 +611,7 @@ export class AgentTaskExecutor implements TaskExecutor {
         branch,
         baseCommit,
         narrowing: permissions.narrowing,
-        signal,
+        signal: control.signal,
         message: {
           task,
           attempt: attempt.attempt,
@@ -523,16 +622,26 @@ export class AgentTaskExecutor implements TaskExecutor {
           modelId: model.modelId,
         },
       })
-      if (
-        !this.options.repositories.dispatch.recordAttemptResult(attempt.id, {
-          agentId,
-          modelId: model.modelId,
-          baseCommit,
-          headCommit: commit.headCommit,
-          changedFiles: commit.changedFiles,
-        })
-      ) {
-        throw new TaskExecutionError('executor_error', 'Attempt ended before its result could be recorded.')
+      try {
+        // The git steps are not abortable: an abort (or a lost attempt) that
+        // raced the commit must not leave an unrecorded commit at the task
+        // branch tip. Integration uses the recorded head_commit only.
+        this.throwIfAborted(signal)
+        assertNoViolation()
+        if (
+          !this.options.repositories.dispatch.recordAttemptResult(attempt.id, {
+            agentId,
+            modelId: model.modelId,
+            baseCommit,
+            headCommit: commit.headCommit,
+            changedFiles: commit.changedFiles,
+          })
+        ) {
+          throw new TaskExecutionError('executor_error', 'Attempt ended before its result could be recorded.')
+        }
+      } catch (error) {
+        if (commit.committed) await this.revertUnrecordedCommit(git, branch, baseCommit, commit.headCommit, attempt.id)
+        throw error
       }
       const current = this.options.runtime.get(agentId)
       if (current && current.status === 'running') this.options.runtime.complete(agentId)
@@ -547,13 +656,96 @@ export class AgentTaskExecutor implements TaskExecutor {
       // Exactly the strict E1 result shape.
       return { outcome: 'succeeded', summary }
     } catch (error) {
+      if (violation.reason !== null && !(error instanceof TaskExecutionError && error.failureClass === 'security_violation')) {
+        throw new TaskExecutionError('security_violation', violation.reason)
+      }
       throw this.classify(error, signal, agentId, commandFailures)
     } finally {
+      if (violationTimer) clearTimeout(violationTimer)
+      signal.removeEventListener('abort', forwardAbort)
       offApproval()
       offFailure()
+      offRefusal()
+      this.cancelPendingApprovals(requestedApprovals, attempt.attempt)
       this.teardownAgent(agentId)
       this.narrowing.delete(agentId)
     }
+  }
+
+  /** Durable security:tool_rejected event for one profile / scope refusal (m-5). */
+  private recordRefusal(refusal: ToolRefusal, attemptId: string, count: number): void {
+    try {
+      const event = this.options.repositories.events.append({
+        type: 'security:tool_rejected',
+        workflowId: refusal.workflowId,
+        agentId: refusal.agentId,
+        taskId: refusal.taskId,
+        payload: {
+          kind: 'forge_tool_refused',
+          refusal: refusal.kind,
+          permission: `forge_${refusal.tool}`,
+          tool: refusal.tool,
+          attemptId,
+          count,
+          detail: boundedReason(refusal.reason).slice(0, 300),
+        },
+      })
+      this.options.events?.dispatch(event)
+    } catch (error) {
+      this.options.logger?.warn('execution:refusal-record-failed', {
+        agentId: refusal.agentId,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  /** m-1: an approval whose requesting agent is gone must not stay in the user's queue. */
+  private cancelPendingApprovals(approvalIds: Set<string>, attemptNumber: number): void {
+    for (const approvalId of approvalIds) {
+      try {
+        const approval = this.options.repositories.approvals.getById(approvalId)
+        if (approval?.status !== 'pending') continue
+        this.options.approvals.cancelPending(
+          approvalId,
+          `Attempt ${attemptNumber} ended; the agent that requested this command no longer exists.`
+        )
+      } catch (error) {
+        this.options.logger?.warn('execution:approval-cancel-failed', {
+          approvalId,
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+  }
+
+  /**
+   * m-2: moves THIS attempt's Forge-created task branch back to the recorded
+   * base, guarded by the expected old value (git update-ref <ref> <new> <old>),
+   * so an unrecorded commit is never the branch tip. The commit object and the
+   * staged changes stay in the worktree as evidence. Never touches a branch
+   * that Forge did not create (`forge/` prefix, the worktree's own branch).
+   */
+  private async revertUnrecordedCommit(git: WorktreeGit, branch: string, baseCommit: string, headCommit: string, attemptId: string): Promise<void> {
+    if (!branch.startsWith('forge/') || !isCommitSha(baseCommit) || !isCommitSha(headCommit)) {
+      this.options.logger?.warn('execution:unrecorded-commit-left', { attemptId, branch, headCommit })
+      return
+    }
+    try {
+      await git.run(['update-ref', '-m', `forge: revert unrecorded attempt ${attemptId}`, `refs/heads/${branch}`, baseCommit, headCommit])
+      this.options.logger?.warn('execution:unrecorded-commit-reverted', { attemptId, branch, headCommit, baseCommit })
+    } catch (error) {
+      this.options.logger?.error('execution:unrecorded-commit-revert-failed', {
+        attemptId,
+        branch,
+        headCommit,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  /** N-5: removes the process's empty hooks directory. */
+  dispose(): void {
+    disposeWorktreeGitResources()
   }
 
   // -------------------------------------------------------------------------
@@ -664,6 +856,10 @@ export class AgentTaskExecutor implements TaskExecutor {
         return new TaskExecutionError('security_violation', boundedReason(error))
       }
       if (error.code === 'TIMEOUT') return new TaskExecutionError('timeout', boundedReason(error))
+      // Another agent of an ACTIVE attempt holds the task: retrying cannot help.
+      if (error.code === 'CONFLICT' && error.details?.liveAgentAttemptActive === true) {
+        return new TaskExecutionError('internal_error', boundedReason(error))
+      }
       if (error.code === 'CONFLICT' && !agentId) return new TaskExecutionError('executor_error', boundedReason(error))
     }
     return new TaskExecutionError('execution_failed', boundedReason(error, 'agent run failed'))
@@ -709,12 +905,20 @@ export class AgentTaskExecutor implements TaskExecutor {
   }
 
   private async waitForDecisions(
+    agentId: string,
     approvalIds: string[],
     signal: AbortSignal,
     deadline: number
   ): Promise<Array<{ approval: Approval | null; approvalId: string; outcome: ApprovalOutcome }>> {
     for (;;) {
       this.throwIfAborted(signal)
+      // A live executor keeps its waiting agent fresh, so sweepStale (m-3)
+      // only ever fails waiting agents nobody is driving.
+      try {
+        this.options.runtime.heartbeat(agentId)
+      } catch {
+        // A heartbeat failure must not end a healthy wait.
+      }
       if (this.clock.now() >= deadline) throw new TaskExecutionError('timeout', 'Attempt timed out waiting for command approval.')
       const decisions = approvalIds.map((approvalId) => {
         const approval = this.options.repositories.approvals.getById(approvalId)
@@ -739,7 +943,7 @@ export class AgentTaskExecutor implements TaskExecutor {
   private approvalOutcome(approval: Approval | null): ApprovalOutcome | null {
     if (!approval) return 'expired'
     if (approval.status === 'pending') {
-      return approval.expiresAt !== null && approval.expiresAt <= Date.now() ? 'expired' : null
+      return approval.expiresAt !== null && approval.expiresAt <= this.clock.now() ? 'expired' : null
     }
     return approval.status
   }

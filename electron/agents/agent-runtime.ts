@@ -38,6 +38,8 @@ export interface AgentRuntimeConfig {
   commandPolicy?: CommandPolicy
   /** How often an in-flight run heart-beats and checks its token budget (default 1s). */
   runWatchdogMs?: number
+  /** A waiting agent idle longer than this is swept even with a pending approval (default: approval TTL, 15 min). */
+  approvalWaitTtlMs?: number
 }
 
 export interface RunCommandOptions {
@@ -102,6 +104,7 @@ export class AgentRuntime {
   private readonly commandPolicy?: CommandPolicy
   private readonly parentByAgent = new Map<string, string | undefined>()
   private readonly runWatchdogMs: number
+  private readonly approvalWaitTtlMs: number
   private readonly approvalListeners = new Set<ApprovalRequiredListener>()
   private readonly commandFailureListeners = new Set<CommandFailedListener>()
 
@@ -121,6 +124,7 @@ export class AgentRuntime {
     this.executionService = config.executionService
     this.commandPolicy = config.commandPolicy
     this.runWatchdogMs = Math.max(10, config.runWatchdogMs ?? 1_000)
+    this.approvalWaitTtlMs = Math.max(1, config.approvalWaitTtlMs ?? 15 * 60 * 1000)
   }
 
   /**
@@ -141,6 +145,12 @@ export class AgentRuntime {
       })
     }
     const result = await this.factory.spawnTaskAgent(input)
+    // The factory may have failed stale agents of this task: refresh cached copies.
+    for (const cached of this.registry.list()) {
+      if (cached.assignedTaskId !== input.taskId || cached.id === result.agent.id) continue
+      const fresh = this.repositories.agents.getById(cached.id)
+      if (fresh) this.registry.register(fresh)
+    }
     this.parentByAgent.set(result.agent.id, undefined)
     this.registry.register(result.agent)
     this.transition(result.agent.id, 'running', 'Task agent session is ready.')
@@ -269,6 +279,36 @@ export class AgentRuntime {
       if (stale.some((item) => item.id === agent.id)) continue
       if (!this.registry.get(agent.id)) this.registry.register(agent)
       stale.push(this.fail(agent.id, 'Agent heartbeat timed out.'))
+    }
+    // m-3: a `waiting` agent nobody drives (e.g. left by the legacy execute()
+    // IPC path, or a crashed executor) is failed once its heartbeat is stale
+    // AND it has no live pending approval, or once it has waited longer than
+    // the approval TTL. A live AgentTaskExecutor heart-beats while waiting.
+    const pendingByAgent = new Set(
+      this.repositories.approvals
+        .listPending()
+        .filter((approval) => approval.agentId && (approval.expiresAt === null || approval.expiresAt > now))
+        .map((approval) => approval.agentId as string)
+    )
+    const seen = new Set<string>()
+    for (const candidate of [...this.registry.list(), ...this.repositories.agents.listAll()]) {
+      if (seen.has(candidate.id)) continue
+      seen.add(candidate.id)
+      const agent = this.registry.get(candidate.id) ?? candidate
+      if (agent.status !== 'waiting') continue
+      const idle = now - (agent.heartbeatAt ?? agent.createdAt)
+      if (idle <= this.heartbeatTimeoutMs) continue
+      const orphaned = !pendingByAgent.has(agent.id) || idle > this.approvalWaitTtlMs
+      if (!orphaned) continue
+      if (!this.registry.get(agent.id)) this.registry.register(agent)
+      stale.push(
+        this.fail(
+          agent.id,
+          pendingByAgent.has(agent.id)
+            ? 'Agent waited longer than the approval TTL with no live executor.'
+            : 'Agent was waiting with no pending approval and no live executor.'
+        )
+      )
     }
     return stale
   }

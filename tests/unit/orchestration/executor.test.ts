@@ -106,33 +106,45 @@ describe('AgentTaskExecutor: run lifecycle and Forge-owned commit', () => {
 })
 
 describe('AgentTaskExecutor: main-process permission narrowing', () => {
-  it('a profile that lacks write_file cannot write even if the model calls it (narrowing AND agent record)', async () => {
+  it('a profile that lacks write_file cannot write even if the model calls it', async () => {
     const h = await harness()
     const profile = h.createProfile({ toolPermissions: ['read_file', 'list_directory', 'search_codebase', 'edit_file'] })
     h.addTask({ id: 'task-nw', fileOwnership: ['src/**'] })
     h.assign('task-nw', profile.id)
-    const texts: string[] = []
+    let text = ''
     h.provider.script('task-nw', async (ctx) => {
       const first = await ctx.tool('write_file', { path: 'src/new.ts', content: 'X' })
-      texts.push(first.text)
+      text = first.text
       expect(first).toMatchObject({ granted: true, isError: true })
-      // Defense in depth: even without the narrowing entry the agent record refuses it.
-      h.narrowing.delete(ctx.agentId)
-      const second = await ctx.tool('write_file', { path: 'src/new2.ts', content: 'X' })
-      texts.push(second.text)
-      expect(second.isError).toBe(true)
       return 'tried'
     })
     const { input, worktreePath } = await h.prepareAttempt('task-nw')
     const result = await h.executor.start(input)
-    expect(texts[0]).toContain('not permitted by this agent')
-    expect(texts[1]).toContain('PERMISSION_DENIED')
+    expect(text).toContain('not permitted by this agent')
     expect(fs.existsSync(path.join(worktreePath, 'src', 'new.ts'))).toBe(false)
-    expect(fs.existsSync(path.join(worktreePath, 'src', 'new2.ts'))).toBe(false)
     expect(result.outcome).toBe('succeeded')
     expect(h.context.repositories.dispatch.getAttemptResult(input.attemptId)?.changedFiles).toEqual([])
     const agent = h.context.repositories.agents.getById(h.context.repositories.dispatch.getAttemptResult(input.attemptId)!.agentId!)!
     expect(agent.availableTools).toEqual(['read_file', 'list_directory', 'search_codebase', 'edit_file'])
+  }, 60_000)
+
+  // Review M-2 (updated expectation): a lost narrowing entry used to fail OPEN.
+  // It now fails CLOSED: side effects are refused and the attempt fails.
+  it('a task agent whose narrowing entry is lost cannot write; the attempt fails as a security violation', async () => {
+    const h = await harness()
+    h.addTask({ id: 'task-lost', fileOwnership: ['src/**'] })
+    h.assign('task-lost', h.createProfile().id)
+    let text = ''
+    h.provider.script('task-lost', async (ctx) => {
+      h.narrowing.delete(ctx.agentId)
+      text = (await ctx.tool('write_file', { path: 'src/new2.ts', content: 'X' })).text
+      return 'tried'
+    })
+    const { input, worktreePath } = await h.prepareAttempt('task-lost')
+    const error = await rejection(h.executor.start(input))
+    expect(error.failureClass).toBe('security_violation')
+    expect(text).toContain('no profile narrowing in force')
+    expect(fs.existsSync(path.join(worktreePath, 'src', 'new2.ts'))).toBe(false)
   }, 60_000)
 
   it('a readOnly profile can neither write, edit nor run commands', async () => {
@@ -166,7 +178,8 @@ describe('AgentTaskExecutor: main-process permission narrowing', () => {
   }, 60_000)
 
   it('.git is never writable, even with ** ownership and ** profile globs', async () => {
-    const h = await harness()
+    // Six deliberate refusals: raise the m-5 refusal limit for this probe.
+    const h = await harness({ executor: { maxToolRefusals: 10 } })
     const profile = h.createProfile({ filesystem: { writableGlobs: ['**'], readOnly: false } })
     h.addTask({ id: 'task-git', fileOwnership: ['**'] })
     h.assign('task-git', profile.id)
@@ -203,7 +216,10 @@ describe('AgentTaskExecutor: main-process permission narrowing', () => {
     const { input } = await h.prepareAttempt('task-scope')
     await h.executor.start(input)
     expect(outcomes).toEqual({ 'src/api/handler.ts': true, 'src/ui/view.ts': false, 'docs/new.md': false })
-    expect(h.context.repositories.dispatch.getAttemptResult(input.attemptId)?.changedFiles).toEqual(['src/api/handler.ts'])
+    const facts = h.context.repositories.dispatch.getAttemptResult(input.attemptId)!
+    expect(facts.changedFiles).toEqual(['src/api/handler.ts'])
+    // Review M-2: the intersection is persisted on the agent record (enforced without the registry).
+    expect(h.context.repositories.agents.getById(facts.agentId!)?.filesystemPermissions.writableOwnership).toEqual(['src/api/**'])
   }, 60_000)
 
   it('uses the immutable assignment snapshot, not the live profile head, after a profile edit', async () => {

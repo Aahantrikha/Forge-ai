@@ -22,6 +22,7 @@ import type { LocalExecutionService } from '../../../electron/execution/local-ex
 import type { WorktreeManager } from '../../../electron/execution/worktree-manager'
 import { ModelGateway } from '../../../electron/models/model-gateway'
 import { ProviderRegistry } from '../../../electron/models/provider-registry'
+import { ApprovalService } from '../../../electron/security/approval-service'
 import type { CommandPolicy } from '../../../electron/security/command-policy'
 import { FakeProviderAdapter, type FakeProviderBehavior } from '../models/fake-provider'
 
@@ -404,6 +405,34 @@ describe('AgentRuntime', () => {
     await expect(runtime.execute(agent.id, 'Exceed budget')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
     expect(context.repositories.agents.getById(agent.id)?.status).toBe('failed')
     expect(context.repositories.agents.getById(agent.id)?.failureReason).toContain('Token budget exceeded')
+  })
+
+  // Review m-3: an agent left `waiting` by the legacy execute() IPC path (or a
+  // crashed executor) must not stay waiting forever.
+  it('sweeps waiting agents nobody drives: no pending approval, or idle past the approval TTL', async () => {
+    const { runtime, agentRegistry, context, request } = createHarness({ heartbeatTimeoutMs: 1_000, approvalWaitTtlMs: 60_000, maxConcurrentPerWorkflow: 10 })
+    const approvals = new ApprovalService(context.repositories, context.events)
+    const park = async (heartbeatAgoMs: number, withApproval: boolean) => {
+      const agent = await runtime.spawn(request())
+      runtime.wait(agent.id)
+      if (withApproval) {
+        approvals.requestForCommand({ workflowId: 'wf-1', agentId: agent.id, command: testCommand(context.repositories.projects.getById('project-1')!.path) })
+      }
+      agentRegistry.register({ ...agentRegistry.require(agent.id), heartbeatAt: Date.now() - heartbeatAgoMs })
+      return agent.id
+    }
+    const noApproval = await park(5_000, false)
+    const pendingRecent = await park(5_000, true)
+    const pendingPastTtl = await park(120_000, true)
+    const fresh = await park(10, false)
+
+    const swept = runtime.sweepStale().map((agent) => agent.id)
+
+    expect(swept.sort()).toEqual([noApproval, pendingPastTtl].sort())
+    expect(context.repositories.agents.getById(noApproval)?.failureReason).toContain('no pending approval')
+    expect(context.repositories.agents.getById(pendingPastTtl)?.failureReason).toContain('approval TTL')
+    expect(context.repositories.agents.getById(pendingRecent)?.status).toBe('waiting')
+    expect(context.repositories.agents.getById(fresh)?.status).toBe('waiting')
   })
 
   it('detects stale running agents during sweeps', async () => {
