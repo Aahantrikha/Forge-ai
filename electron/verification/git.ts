@@ -1,0 +1,176 @@
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { ForgeErrorImpl } from '../../src/shared/errors'
+
+/**
+ * Minimal, hardened git runner for verification and integration.
+ *
+ * - Never invokes a shell; arguments are passed as an array.
+ * - Hooks are disabled (core.hooksPath -> an empty Forge-owned directory), as
+ *   are fsmonitor, external diff drivers and textconv: repository content or
+ *   config written by an agent can never make Forge execute code through git.
+ * - It only knows local subcommands. There is deliberately no push / fetch /
+ *   pull / remote helper here: Forge never contacts a remote (asserted in tests
+ *   by `assertLocalOnly`).
+ */
+
+export const FORGE_GIT_IDENTITY = { name: 'Forge AI', email: 'forge-ai@localhost' } as const
+
+const DEFAULT_TIMEOUT_MS = 60_000
+const MAX_BUFFER = 64 * 1024 * 1024
+export const COMMIT_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
+
+const NETWORK_SUBCOMMANDS = new Set(['push', 'fetch', 'pull', 'clone', 'remote', 'ls-remote', 'submodule', 'send-pack', 'fetch-pack'])
+
+let hooksDirectory: string | null = null
+
+/** An empty directory used as core.hooksPath so no repository hook ever runs. */
+function emptyHooksDirectory(): string {
+  if (hooksDirectory && fs.existsSync(hooksDirectory)) return hooksDirectory
+  hooksDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-nohooks-'))
+  return hooksDirectory
+}
+
+export interface GitResult {
+  stdout: string
+  /** Exact bytes git wrote (hashes are computed over these, never over decoded text). */
+  stdoutBuffer: Buffer
+  stderr: string
+  exitCode: number
+}
+
+export class GitCommandError extends ForgeErrorImpl {
+  constructor(
+    message: string,
+    readonly result: GitResult,
+    details: Record<string, unknown>
+  ) {
+    super('INTERNAL', message, { ...details, exitCode: result.exitCode, stderr: result.stderr.slice(0, 2_000) })
+  }
+}
+
+export function assertLocalOnly(args: readonly string[]): void {
+  const sub = args.find((arg) => !arg.startsWith('-'))
+  if (sub && NETWORK_SUBCOMMANDS.has(sub)) {
+    throw new ForgeErrorImpl('PERMISSION_DENIED', `git ${sub} is never run by Forge verification/integration.`, { subcommand: sub })
+  }
+}
+
+export interface GitRunOptions {
+  /** Return non-zero exits instead of throwing. */
+  allowFailure?: boolean
+  timeoutMs?: number
+  /** Forge commit identity (merges). */
+  identity?: boolean
+}
+
+/** Runs `git -C cwd <args>` with hardened config. */
+export function runGit(cwd: string, args: readonly string[], options: GitRunOptions = {}): Promise<GitResult> {
+  assertLocalOnly(args)
+  const hardening = [
+    '-c', `core.hooksPath=${emptyHooksDirectory()}`,
+    '-c', 'core.fsmonitor=false',
+    '-c', 'diff.external=',
+    '-c', 'core.quotePath=false',
+    '-c', 'protocol.allow=never',
+    '-c', 'commit.gpgSign=false',
+    '-c', 'merge.renormalize=false',
+    ...(options.identity ? ['-c', `user.name=${FORGE_GIT_IDENTITY.name}`, '-c', `user.email=${FORGE_GIT_IDENTITY.email}`] : []),
+  ]
+  const fullArgs = ['-C', cwd, ...hardening, ...args]
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_ASKPASS: '',
+    SSH_ASKPASS: '',
+    GIT_EDITOR: 'true',
+    GIT_MERGE_AUTOEDIT: 'no',
+    LC_ALL: 'C',
+  }
+  if (options.identity) {
+    env.GIT_AUTHOR_NAME = FORGE_GIT_IDENTITY.name
+    env.GIT_AUTHOR_EMAIL = FORGE_GIT_IDENTITY.email
+    env.GIT_COMMITTER_NAME = FORGE_GIT_IDENTITY.name
+    env.GIT_COMMITTER_EMAIL = FORGE_GIT_IDENTITY.email
+  }
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      fullArgs,
+      { cwd, env, timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true, encoding: 'buffer' },
+      (error, stdout, stderr) => {
+        const exitCode = error ? (typeof (error as { code?: unknown }).code === 'number' ? ((error as { code: number }).code) : -1) : 0
+        const raw = Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout ?? ''), 'utf8')
+        const result: GitResult = {
+          stdout: raw.toString('utf8'),
+          stdoutBuffer: raw,
+          stderr: Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? ''),
+          exitCode,
+        }
+        if (error && (exitCode === -1 || !options.allowFailure)) {
+          reject(new GitCommandError(`git ${args.slice(0, 3).join(' ')} failed`, result, { cwd, args: [...args] }))
+          return
+        }
+        resolve(result)
+      }
+    )
+  })
+}
+
+/** Resolves a revision to a full commit SHA, or null if it does not exist. */
+export async function resolveCommit(cwd: string, revision: string): Promise<string | null> {
+  if (revision.startsWith('-') || revision.includes('\0')) return null
+  const result = await runGit(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${revision}^{commit}`], { allowFailure: true })
+  const sha = result.stdout.trim()
+  return result.exitCode === 0 && COMMIT_SHA.test(sha) ? sha : null
+}
+
+export async function isAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
+  const result = await runGit(cwd, ['merge-base', '--is-ancestor', ancestor, descendant], { allowFailure: true })
+  if (result.exitCode === 0) return true
+  if (result.exitCode === 1) return false
+  throw new GitCommandError('git merge-base --is-ancestor failed', result, { cwd, ancestor, descendant })
+}
+
+/** `git status --porcelain` entries (tracked changes AND untracked files). */
+export async function statusEntries(cwd: string): Promise<string[]> {
+  const result = await runGit(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'])
+  return result.stdout.split('\0').filter((entry) => entry.length > 0)
+}
+
+export interface GitWorktreeEntry {
+  path: string
+  head: string | null
+  branch: string | null
+}
+
+export async function listWorktrees(repoPath: string): Promise<GitWorktreeEntry[]> {
+  const result = await runGit(repoPath, ['worktree', 'list', '--porcelain'])
+  const entries: GitWorktreeEntry[] = []
+  let current: GitWorktreeEntry | null = null
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (line.startsWith('worktree ')) {
+      if (current) entries.push(current)
+      current = { path: line.slice('worktree '.length), head: null, branch: null }
+    } else if (current && line.startsWith('HEAD ')) current.head = line.slice(5)
+    else if (current && line.startsWith('branch ')) current.branch = line.slice(7)
+  }
+  if (current) entries.push(current)
+  return entries
+}
+
+export function samePath(left: string, right: string): boolean {
+  const canonical = (value: string) => {
+    let resolved = path.resolve(value)
+    try {
+      resolved = fs.realpathSync.native(resolved)
+    } catch {
+      // keep the lexical path
+    }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  return canonical(left) === canonical(right)
+}

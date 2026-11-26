@@ -1,0 +1,252 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { CHECK_COMMAND, git, independentDiffHash, metResponse, withFixture } from './fixture'
+
+// Built at runtime so no secret-shaped literal sits in the source file.
+const FAKE_AWS_KEY = ['AKIA', 'Q7XZ', 'R2LM', 'N4PB', 'W8KD'].join('')
+const FAKE_PEM = ['-----BEGIN ', 'RSA PRIVATE KEY-----'].join('')
+
+describe('VerificationService.verifyTask (real git, real commands)', () => {
+  it('passes a scoped change: git-derived diff, approved commands via CommandPolicy, independent review, completeReview', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({
+        fileOwnership: ['src/**'],
+        acceptanceCriteria: ['greet() returns hello'],
+        files: { 'src/greet.js': 'module.exports = () => "hello"\n' },
+        // The executor lies about what it changed: Forge must not care.
+        reportedFiles: ['src/other.js'],
+      })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+
+      expect(outcome).toMatchObject({ passed: true, status: 'passed', failureClass: null, taskStatus: 'completed' })
+      expect(outcome.diffHash).toBe(independentDiffHash(f.repo, f.baseCommit, prepared.headCommit))
+      const run = f.context.repositories.verification.getRun(outcome.runId)!
+      expect(run).toMatchObject({ taskId: prepared.task.id, attemptId: prepared.attempt.id, headCommit: prepared.headCommit, changedFiles: ['src/greet.js'] })
+      const checks = f.context.repositories.verification.listChecks(run.id)
+      expect(checks.map((check) => `${check.kind}:${check.status}`)).toEqual([
+        'subject:passed',
+        'diff:warning', // executor-reported files disagree with git
+        'scope:passed',
+        'static:passed',
+        'command:passed',
+        'review:passed',
+      ])
+      expect(checks.find((check) => check.kind === 'diff')!.details).toMatchObject({ executorUnreported: ['src/greet.js'], executorPhantom: ['src/other.js'] })
+      const command = checks.find((check) => check.kind === 'command')!
+      expect(command.exitCode).toBe(0)
+      expect(command.artifactId).toBeTruthy()
+      expect(fs.readFileSync(f.context.repositories.artifacts.getById(command.artifactId!)!.filePath, 'utf8')).toContain('all checks passed')
+
+      // The command really went through LocalExecutionService + CommandPolicy, with a derived single-use approval.
+      const executions = f.context.repositories.executions.listByWorkflow(f.workflow.id)
+      expect(executions).toHaveLength(1)
+      expect(executions[0]).toMatchObject({ kind: 'test', status: 'completed', exitCode: 0, taskId: prepared.task.id })
+      // CommandPolicy resolved the bare name to a real executable path (never a shell).
+      expect(executions[0].command).toMatch(/node(\.exe)?"? check\.js$/i)
+      expect(path.isAbsolute(executions[0].command.replace(/^"/, '').split(/"? check\.js$/)[0])).toBe(true)
+      const derived = f.context.repositories.approvals.getById(executions[0].approvalId!)!
+      expect(derived.status).toBe('consumed')
+      expect(derived.decidedBy).toMatch(/^verification-profile:/)
+      const verifier = f.context.repositories.agents.getById(derived.agentId!)!
+      expect(verifier.role).toBe('verifier')
+      expect(verifier.availableTools).toEqual(['run_tests'])
+      expect(verifier.filesystemPermissions.writableOwnership).toEqual([])
+
+      // The reviewer saw the ACTUAL diff and real command results, and is not the implementer.
+      expect(f.reviewer.requests).toHaveLength(1)
+      const request = f.reviewer.requests[0]
+      expect(request.diff).toContain('+module.exports = () => "hello"')
+      expect(request.diffHash).toBe(outcome.diffHash)
+      expect(request.commandResults).toEqual([expect.objectContaining({ name: 'unit tests', status: 'passed', exitCode: 0 })])
+      expect(request.excludedAgentIds).toContain(`implementer-${prepared.task.id}`)
+      const reviews = f.context.repositories.verification.listReviews(run.id)
+      expect(reviews).toEqual([expect.objectContaining({ status: 'valid', overall: 'pass', reviewerAgentId: 'reviewer-instance-1', headCommit: prepared.headCommit })])
+    })
+  }, 60_000)
+
+  it('detects a scope violation: fails the attempt (non-retryable), runs no command and no reviewer', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/ok.js': '1\n', 'package.json': '{"scripts":{}}\n' } })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'scope_violation', taskStatus: 'failed', retryScheduled: false })
+      expect(outcome.reason).toContain('package.json')
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+      expect(f.reviewer.requests).toHaveLength(0)
+      const attempt = f.context.repositories.dispatch.getById(prepared.attempt.id)!
+      expect(attempt.failureClass).toBe('profile_violation')
+      const checks = f.context.repositories.verification.listChecks(outcome.runId)
+      expect(checks.find((check) => check.kind === 'scope')!.details).toMatchObject({ outOfScope: ['package.json'] })
+      expect(checks.filter((check) => check.kind === 'command' || check.kind === 'review').map((check) => check.status)).toEqual(['skipped', 'skipped'])
+    })
+  }, 60_000)
+
+  it('detects secrets in added lines and .env files; findings never contain the secret', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({
+        fileOwnership: ['**'],
+        files: { 'src/config.js': `const key = "${FAKE_AWS_KEY}"\n`, 'keys/id_rsa': `${FAKE_PEM}\nabc\n`, '.env': 'TOKEN=x\n' },
+      })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, failureClass: 'secret_detected', taskStatus: 'failed', retryScheduled: false })
+      expect(f.context.repositories.dispatch.getById(prepared.attempt.id)!.failureClass).toBe('security_violation')
+      const findings = f.context.repositories.verification.listChecks(outcome.runId).find((check) => check.kind === 'static')!.details.findings as Array<{ rule: string; file: string; preview: string }>
+      expect(findings.map((finding) => `${finding.rule}@${finding.file}`).sort()).toEqual(['aws_access_key_id@src/config.js', 'env_file@.env', 'private_key@keys/id_rsa'])
+      expect(JSON.stringify(findings)).not.toContain(FAKE_AWS_KEY)
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+    })
+  }, 60_000)
+
+  it('a failing command blocks completeReview and a reviewer "met" cannot override it; the attempt is retried within bounds', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['**'], files: { 'src/a.js': '1\n', FAIL_TESTS: 'yes\n' }, maxAttempts: 2 })
+      f.reviewer.behaviour = (request) => metResponse(request) // a confident "everything met"
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(f.reviewer.requests).toHaveLength(1)
+      expect(f.context.repositories.verification.listReviews(outcome.runId)[0]).toMatchObject({ status: 'valid', overall: 'pass' })
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'command_failed', retryScheduled: true, taskStatus: 'ready' })
+      const command = f.context.repositories.verification.listChecks(outcome.runId).find((check) => check.kind === 'command')!
+      expect(command).toMatchObject({ status: 'failed', exitCode: 1 })
+      const attempt = f.context.repositories.dispatch.getById(prepared.attempt.id)!
+      expect(attempt.failureClass).toBe('execution_failed')
+      expect(attempt.retryNotBefore).toBeGreaterThan(0)
+      expect(f.context.repositories.tasks.getById(prepared.task.id)!.completedAt).toBeNull()
+    })
+  }, 60_000)
+
+  it('a failing command on the last attempt fails the task (no retry beyond the bound)', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['**'], files: { FAIL_TESTS: 'yes\n' }, maxAttempts: 1 })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ failureClass: 'command_failed', retryScheduled: false, taskStatus: 'failed' })
+    })
+  }, 60_000)
+
+  it('invalid reviewer JSON => unclear => not passed', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      f.reviewer.behaviour = () => ({ reviewerAgentId: 'reviewer-x', modelId: null, rawOutput: 'Looks great to me! {"overall": "pass"' })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, failureClass: 'review_invalid' })
+      expect(f.context.repositories.tasks.getById(prepared.task.id)!.status).not.toBe('completed')
+      const review = f.context.repositories.verification.listReviews(outcome.runId)[0]
+      expect(review).toMatchObject({ status: 'invalid', overall: 'unclear' })
+      expect(review.criteria.every((criterion) => criterion.verdict === 'unclear')).toBe(true)
+      expect(review.rawArtifactId).toBeTruthy()
+    })
+  }, 60_000)
+
+  it('a review that omits a criterion or marks one unclear does not pass', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], acceptanceCriteria: ['A works', 'B works'], files: { 'src/a.js': '1\n' } })
+      f.reviewer.behaviour = () => ({
+        reviewerAgentId: 'reviewer-x',
+        modelId: null,
+        rawOutput: JSON.stringify({ criteria: [{ criterion: 'A works', verdict: 'met', evidence: 'x' }, { criterion: 'B works', verdict: 'unclear', evidence: '' }], findings: [], overall: 'pass' }),
+      })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, failureClass: 'review_not_met' })
+    })
+  }, 60_000)
+
+  it('the reviewer can never be the implementing agent instance', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' }, agentId: 'agent-impl-42' })
+      f.reviewer.behaviour = (request) => metResponse(request, 'agent-impl-42')
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'error', failureClass: 'reviewer_not_independent', taskStatus: 'review' })
+      expect(f.context.repositories.verification.listReviews(outcome.runId)[0].status).toBe('not_independent')
+      // A subject that lies about the implementer is refused outright.
+      await expect(f.verification.verifyTask({ ...prepared.subject, implementerAgentId: 'someone-else' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    })
+  }, 60_000)
+
+  it('without an approved verification profile nothing can pass (task stays in review)', async () => {
+    await withFixture(async (f) => {
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'blocked', failureClass: 'profile_not_approved', taskStatus: 'review' })
+      expect(f.reviewer.requests).toHaveLength(0)
+    })
+  }, 60_000)
+
+  it('uncommitted changes in the task worktree fail verification (they are not part of the verified head)', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' }, uncommitted: { 'src/b.js': 'stray\n' } })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, failureClass: 'dirty_worktree' })
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+    })
+  }, 60_000)
+
+  it('a worktree whose HEAD is not the reported head is a subject mismatch (never passes, task untouched)', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      fs.writeFileSync(path.join(prepared.worktree.path, 'src', 'a.js'), '2\n')
+      git(prepared.worktree.path, 'commit', '-am', 'sneaky follow-up')
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'error', failureClass: 'subject_mismatch', taskStatus: 'review' })
+    })
+  }, 60_000)
+
+  it('commands only run through CommandPolicy: an argument escaping the worktree is refused and never passes', async () => {
+    await withFixture(async (f) => {
+      const outside = path.join(f.base, 'outside.js')
+      fs.writeFileSync(outside, 'process.exit(0)\n')
+      f.approveProfile([{ ...CHECK_COMMAND, name: 'escape', args: [outside] }])
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, failureClass: 'command_failed' })
+      const command = f.context.repositories.verification.listChecks(outcome.runId).find((check) => check.kind === 'command')!
+      expect(command.status).toBe('error')
+      expect(String(command.details.error)).toContain('PERMISSION_DENIED')
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+    })
+  }, 60_000)
+})
+
+describe('VerificationProfileService', () => {
+  it('requires a user approval bound to the exact command list; an edit requires re-approval; agents cannot approve', async () => {
+    await withFixture(async (f) => {
+      const v1 = f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [CHECK_COMMAND], requestedBy: 'detector' })
+      expect(f.profiles.getApproved(f.project.id)).toBeNull()
+      expect(() => f.profiles.approve(v1.id, 'agent-impl-42')).toThrowError(/Only the user/)
+      expect(() => f.profiles.approve(v1.id, 'forge-verification')).toThrowError(/Only the user/)
+      const approved = f.profiles.approve(v1.id, 'user')
+      expect(approved.status).toBe('approved')
+      expect(f.context.repositories.approvals.getById(v1.approvalId)).toMatchObject({ status: 'approved', decidedBy: 'user', actionPayloadHash: v1.commandsHash, actionType: 'config_change' })
+      expect(f.profiles.getApproved(f.project.id)?.id).toBe(v1.id)
+
+      // Edit: a new version with a new hash; v1 stays in force until v2 is approved.
+      const v2 = f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [{ ...CHECK_COMMAND, timeoutMs: 45_000 }], requestedBy: 'user' })
+      expect(v2.version).toBe(2)
+      expect(v2.commandsHash).not.toBe(v1.commandsHash)
+      expect(f.profiles.getApproved(f.project.id)?.id).toBe(v1.id)
+      f.profiles.approve(v2.id, 'user')
+      expect(f.profiles.getApproved(f.project.id)?.id).toBe(v2.id)
+      expect(f.context.repositories.verification.getProfile(v1.id)?.status).toBe('superseded')
+
+      // Tampering with the stored list invalidates it (fail closed).
+      f.context.database.db.prepare('UPDATE verification_profiles SET commands_json = ? WHERE id = ?').run(JSON.stringify([{ ...CHECK_COMMAND, args: ['evil.js'] }]), v2.id)
+      expect(f.profiles.getApproved(f.project.id)).toBeNull()
+    })
+  }, 60_000)
+
+  it('rejects shells as verification executables', async () => {
+    await withFixture(async (f) => {
+      for (const executable of ['bash', 'powershell.exe', 'cmd', 'node;rm']) {
+        expect(() => f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [{ ...CHECK_COMMAND, executable }], requestedBy: 'x' })).toThrow()
+      }
+    })
+  }, 60_000)
+})

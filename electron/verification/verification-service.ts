@@ -1,0 +1,558 @@
+import {
+  ATTEMPT_FAILING_CLASSES,
+  DEFAULT_BACKOFF_POLICY,
+  computeRetryBackoffMs,
+  isRetryableFailure,
+  isTerminalWorkflowStatus,
+  type BackoffPolicy,
+  type DispatchAttempt,
+  type DispatchFailureClass,
+  type ReviewOutput,
+  type ReviewResultStatus,
+  type Task,
+  type TaskStatus,
+  type VerificationFailureClass,
+  type VerificationRunStatus,
+} from '../../src/shared/domain'
+import { ForgeErrorImpl } from '../../src/shared/errors'
+import type { ForgeDatabase } from '../persistence/database'
+import type { Repositories } from '../persistence/repositories'
+import { boundedReason, systemClock, type Clock, type EventPublisher } from '../orchestration/ports'
+import { EventOutbox, runInTransaction, TaskStateMachine } from '../orchestration/task-state-machine'
+import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
+import type { VerificationArtifactStore } from './artifact-store'
+import type { CommandRunResult, VerificationCommandRunner } from './command-runner'
+import { checkScope, computeDiffFacts, type DiffFacts } from './diff-facts'
+import { COMMIT_SHA, isAncestor, resolveCommit, runGit, samePath, statusEntries } from './git'
+import type { AttemptResultSource, ReviewerPort, ReviewRequest, VerificationSubject, WorkflowTicker } from './ports'
+import { criteriaForTask, parseReviewerOutput, reviewApproves, truncateDiff } from './reviewer'
+import { runStaticChecks, type StaticCheckResult } from './static-checks'
+import type { VerificationProfileService } from './verification-profile-service'
+
+export const VERIFICATION_ACTOR = 'forge-verification'
+
+export interface VerificationServiceOptions {
+  database: ForgeDatabase
+  repositories: Repositories
+  profiles: VerificationProfileService
+  runner: VerificationCommandRunner
+  reviewer: ReviewerPort
+  attemptResults: AttemptResultSource
+  artifacts: VerificationArtifactStore
+  ticker?: WorkflowTicker
+  events?: EventPublisher
+  clock?: Clock
+  backoff?: BackoffPolicy
+}
+
+export interface VerificationOutcome {
+  runId: string
+  status: VerificationRunStatus
+  passed: boolean
+  failureClass: VerificationFailureClass | null
+  reason: string | null
+  diffHash: string | null
+  taskStatus: TaskStatus
+  retryScheduled: boolean
+}
+
+/** Maps a verification failure onto the E1 failure classes (drives retry eligibility). */
+export function ledgerFailureClass(failure: VerificationFailureClass): DispatchFailureClass {
+  if (failure === 'scope_violation') return 'profile_violation'
+  if (failure === 'invalid_path' || failure === 'secret_detected') return 'security_violation'
+  return 'execution_failed'
+}
+
+interface ReviewEvaluation {
+  status: ReviewResultStatus
+  approves: boolean
+  output: ReviewOutput | null
+  problem: string | null
+}
+
+type Decision =
+  | { kind: 'pass' }
+  | { kind: 'fail'; failureClass: VerificationFailureClass; reason: string }
+  | { kind: 'hold'; status: 'blocked' | 'error'; failureClass: VerificationFailureClass; reason: string }
+
+const MAX_DETAIL_FILES = 500
+
+/**
+ * Independent verification of a task attempt that reached `review`.
+ *
+ * PASS = subject ok AND scope ok AND static ok AND every approved command
+ * exits 0 AND a valid independent review marks every criterion `met`. Only
+ * then is TaskStateMachine.completeReview() called. A reviewer verdict is
+ * evidence, never proof: it cannot override a failing or missing command.
+ */
+export class VerificationService {
+  readonly tasks: TaskStateMachine
+  private readonly workflows: WorkflowStateMachine
+  private readonly outbox: EventOutbox
+  private readonly clock: Clock
+  private readonly backoff: BackoffPolicy
+  private readonly inProgress = new Set<string>()
+
+  constructor(private readonly options: VerificationServiceOptions) {
+    this.clock = options.clock ?? systemClock
+    this.backoff = options.backoff ?? DEFAULT_BACKOFF_POLICY
+    this.outbox = new EventOutbox(options.events)
+    this.tasks = new TaskStateMachine({ database: options.database, repositories: options.repositories, outbox: this.outbox, clock: this.clock })
+    // Used for recompute() only (plan approval is never consulted on that path).
+    this.workflows = new WorkflowStateMachine({
+      database: options.database,
+      repositories: options.repositories,
+      approvalGate: { isApproved: () => false },
+      outbox: this.outbox,
+      clock: this.clock,
+    })
+  }
+
+  private get repos(): Repositories {
+    return this.options.repositories
+  }
+
+  /** Builds the subject from the ledger + AttemptResultSource (the executor's report is only used for identity / commits). */
+  subjectForAttempt(attemptId: string): VerificationSubject {
+    const attempt = this.repos.dispatch.getById(attemptId)
+    if (!attempt) throw new ForgeErrorImpl('NOT_FOUND', 'Dispatch attempt not found.', { attemptId })
+    const result = this.options.attemptResults.get(attemptId)
+    if (!result) throw new ForgeErrorImpl('NOT_FOUND', 'No attempt result recorded for this attempt.', { attemptId })
+    if (!attempt.worktreePath) throw new ForgeErrorImpl('CONFLICT', 'Attempt has no worktree.', { attemptId })
+    return {
+      workflowId: attempt.workflowId,
+      taskId: attempt.taskId,
+      attemptId,
+      worktreePath: attempt.worktreePath,
+      baseCommit: result.baseCommit,
+      headCommit: result.headCommit,
+      implementerAgentId: result.agentId,
+    }
+  }
+
+  async verifyAttempt(attemptId: string): Promise<VerificationOutcome> {
+    return this.verifyTask(this.subjectForAttempt(attemptId))
+  }
+
+  async verifyTask(subject: VerificationSubject): Promise<VerificationOutcome> {
+    const { task, attempt } = this.assertPreconditions(subject)
+    if (this.inProgress.has(task.id)) throw new ForgeErrorImpl('CONFLICT', 'Task is already being verified.', { taskId: task.id })
+    this.inProgress.add(task.id)
+    try {
+      return await this.runVerification(subject, task, attempt)
+    } finally {
+      this.inProgress.delete(task.id)
+    }
+  }
+
+  private assertPreconditions(subject: VerificationSubject): { task: Task; attempt: DispatchAttempt } {
+    const task = this.repos.tasks.getById(subject.taskId)
+    if (!task) throw new ForgeErrorImpl('NOT_FOUND', 'Task not found.', { taskId: subject.taskId })
+    if (task.workflowId !== subject.workflowId) throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Task does not belong to the workflow.', { taskId: task.id })
+    if (task.status !== 'review') throw new ForgeErrorImpl('CONFLICT', `Task is "${task.status}", expected "review".`, { taskId: task.id })
+    const attempt = this.repos.dispatch.getById(subject.attemptId)
+    if (!attempt || attempt.taskId !== task.id || attempt.workflowId !== task.workflowId) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Attempt does not belong to the task.', { attemptId: subject.attemptId })
+    }
+    if (attempt.state !== 'succeeded') throw new ForgeErrorImpl('CONFLICT', `Attempt is "${attempt.state}", expected "succeeded".`, { attemptId: attempt.id })
+    const latest = this.repos.dispatch.latestForTask(task.id)
+    if (latest?.id !== attempt.id) throw new ForgeErrorImpl('CONFLICT', 'Only the latest attempt of a task can be verified.', { attemptId: attempt.id })
+    if (!attempt.worktreePath || !samePath(attempt.worktreePath, subject.worktreePath)) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Subject worktree is not the attempt worktree.', { attemptId: attempt.id })
+    }
+    const reported = this.options.attemptResults.get(attempt.id)
+    if (!reported) throw new ForgeErrorImpl('CONFLICT', 'The implementing agent of this attempt is unknown; independence cannot be guaranteed.', { attemptId: attempt.id })
+    if (!subject.implementerAgentId || subject.implementerAgentId !== reported.agentId) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Subject implementer does not match the attempt record.', { attemptId: attempt.id })
+    }
+    if (subject.baseCommit !== reported.baseCommit || subject.headCommit !== reported.headCommit) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Subject commits do not match the attempt record.', { attemptId: attempt.id })
+    }
+    return { task, attempt }
+  }
+
+  private async runVerification(subject: VerificationSubject, task: Task, attempt: DispatchAttempt): Promise<VerificationOutcome> {
+    const repo = this.repos.verification
+    const run = repo.startRun({
+      workflowId: subject.workflowId,
+      taskId: task.id,
+      attemptId: attempt.id,
+      integrationRunId: null,
+      scope: 'task',
+      worktreePath: subject.worktreePath,
+      baseCommit: subject.baseCommit,
+      headCommit: subject.headCommit,
+      implementerAgentId: subject.implementerAgentId,
+    })
+    let diffHash: string | null = null
+    let decision: Decision
+    try {
+      decision = await this.evaluate(subject, task, run.id, (hash) => {
+        diffHash = hash
+      })
+    } catch (error) {
+      decision = { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: boundedReason(error, 'verification error') }
+    }
+    return this.settle(run.id, subject, task, attempt, decision, diffHash)
+  }
+
+  private async evaluate(subject: VerificationSubject, task: Task, runId: string, onDiff: (hash: string) => void): Promise<Decision> {
+    const repo = this.repos.verification
+    const workflow = this.repos.workflows.getById(subject.workflowId)!
+    const project = this.repos.projects.getById(workflow.projectId)
+    if (!project) return { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: 'project not found' }
+    const cwd = subject.worktreePath
+
+    // (0) subject: the worktree really is at the reported head, clean, base is an ancestor.
+    const mismatch = await this.subjectProblem(subject, workflow.baseCommit)
+    if (mismatch) {
+      repo.addCheck({ runId, kind: 'subject', name: 'subject', status: 'error', details: { problem: mismatch } })
+      return { kind: 'hold', status: 'error', failureClass: 'subject_mismatch', reason: mismatch }
+    }
+    const dirty = await statusEntries(cwd)
+    if (dirty.length > 0) {
+      repo.addCheck({ runId, kind: 'subject', name: 'subject', status: 'failed', details: { uncommitted: dirty.slice(0, 50) } })
+      return this.skipRest(runId, { kind: 'fail', failureClass: 'dirty_worktree', reason: `worktree has ${dirty.length} uncommitted change(s)` })
+    }
+    repo.addCheck({ runId, kind: 'subject', name: 'subject', status: 'passed', details: { baseCommit: subject.baseCommit, headCommit: subject.headCommit } })
+
+    // (a) diff facts from git (never from the executor).
+    const facts = await computeDiffFacts(cwd, subject.baseCommit, subject.headCommit)
+    const diffArtifact = this.options.artifacts.write({
+      workflowId: subject.workflowId,
+      taskId: task.id,
+      kind: 'diff',
+      name: `task-${task.id}-${subject.headCommit.slice(0, 12)}.diff`,
+      content: facts.unified,
+    })
+    repo.updateRun(runId, { diffHash: facts.diffHash, diffArtifactId: diffArtifact.id, changedFiles: facts.changedFiles })
+    onDiff(facts.diffHash)
+    const reported = this.options.attemptResults.get(subject.attemptId)?.changedFiles ?? []
+    const unreported = facts.changedFiles.filter((file) => !reported.includes(file))
+    const phantom = reported.filter((file) => !facts.changedFiles.includes(file))
+    repo.addCheck({
+      runId,
+      kind: 'diff',
+      name: 'diff',
+      status: unreported.length || phantom.length ? 'warning' : 'passed',
+      artifactId: diffArtifact.id,
+      details: {
+        diffHash: facts.diffHash,
+        files: facts.files.slice(0, MAX_DETAIL_FILES),
+        fileCount: facts.files.length,
+        executorUnreported: unreported.slice(0, MAX_DETAIL_FILES),
+        executorPhantom: phantom.slice(0, MAX_DETAIL_FILES),
+      },
+    })
+
+    // (b) scope.
+    const scope = checkScope(facts.changedFiles, task.fileOwnership)
+    repo.addCheck({
+      runId,
+      kind: 'scope',
+      name: 'file ownership',
+      status: scope.ok ? 'passed' : 'failed',
+      details: { fileOwnership: task.fileOwnership, outOfScope: scope.outOfScope, invalid: scope.invalid },
+    })
+
+    // (c) static / security.
+    const staticResult = await this.staticChecks(cwd, facts)
+    repo.addCheck({
+      runId,
+      kind: 'static',
+      name: 'secrets and files',
+      status: !staticResult.ok ? 'failed' : staticResult.findings.length ? 'warning' : 'passed',
+      details: { findings: staticResult.findings.slice(0, 200) },
+    })
+    if (scope.invalid.length > 0) {
+      return this.skipRest(runId, { kind: 'fail', failureClass: 'invalid_path', reason: `invalid paths in diff: ${scope.invalid.map((entry) => `${entry.path} (${entry.problem})`).join(', ')}` })
+    }
+    if (!staticResult.ok) {
+      const failures = staticResult.findings.filter((finding) => finding.severity === 'failure')
+      return this.skipRest(runId, { kind: 'fail', failureClass: 'secret_detected', reason: `secret material in diff: ${failures.map((finding) => `${finding.rule}@${finding.file}${finding.line ? `:${finding.line}` : ''}`).join(', ')}` })
+    }
+    if (!scope.ok) {
+      return this.skipRest(runId, { kind: 'fail', failureClass: 'scope_violation', reason: `changes outside file ownership: ${scope.outOfScope.join(', ')}` })
+    }
+
+    // (d) approved verification commands (mandatory).
+    const profile = this.options.profiles.getApproved(project.id)
+    if (!profile) {
+      repo.addCheck({ runId, kind: 'command', name: 'verification profile', status: 'skipped', details: { reason: 'no approved verification profile' } })
+      repo.addCheck({ runId, kind: 'review', name: 'independent review', status: 'skipped', details: { reason: 'commands are mandatory' } })
+      return { kind: 'hold', status: 'blocked', failureClass: 'profile_not_approved', reason: 'the project has no user-approved verification profile' }
+    }
+    repo.updateRun(runId, { profileId: profile.id, profileHash: profile.commandsHash })
+    const results = await this.options.runner.runProfile({ profile, workflowId: subject.workflowId, taskId: task.id, worktreePath: cwd })
+    this.recordCommands(runId, results)
+    const commandsOk = results.length === profile.commands.length && results.every((result) => result.status === 'passed')
+
+    // The commands must not have moved the verified head.
+    const headAfter = await resolveCommit(cwd, 'HEAD')
+    if (headAfter !== subject.headCommit) {
+      return { kind: 'hold', status: 'error', failureClass: 'subject_mismatch', reason: `worktree HEAD moved to ${headAfter} while verifying` }
+    }
+
+    // (e) independent, read-only review of the ACTUAL diff + command results.
+    const review = await this.review(subject, task, runId, facts, results, staticResult)
+
+    if (!commandsOk) {
+      const failed = results.filter((result) => result.status !== 'passed').map((result) => `${result.command.name} (${result.status}, exit ${result.exitCode ?? 'n/a'})`)
+      return { kind: 'fail', failureClass: 'command_failed', reason: `verification command(s) failed: ${failed.join(', ')}` }
+    }
+    if (review.status === 'not_independent') {
+      return { kind: 'hold', status: 'error', failureClass: 'reviewer_not_independent', reason: review.problem ?? 'reviewer is not independent' }
+    }
+    if (review.status === 'error') {
+      return { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: `reviewer failed: ${review.problem ?? 'unknown'}` }
+    }
+    if (review.status === 'invalid') {
+      return { kind: 'fail', failureClass: 'review_invalid', reason: `review output invalid (treated as unclear): ${review.problem ?? ''}` }
+    }
+    if (!review.approves) {
+      const notMet = (review.output?.criteria ?? []).filter((entry) => entry.verdict !== 'met').map((entry) => `${entry.criterion} => ${entry.verdict}`)
+      return { kind: 'fail', failureClass: 'review_not_met', reason: `independent review did not approve (overall ${review.output?.overall}): ${notMet.join('; ')}`.slice(0, 2_000) }
+    }
+    return { kind: 'pass' }
+  }
+
+  private skipRest(runId: string, decision: Decision): Decision {
+    const repo = this.repos.verification
+    const kinds = new Set(repo.listChecks(runId).map((check) => check.kind))
+    for (const kind of ['diff', 'scope', 'static', 'command', 'review'] as const) {
+      if (!kinds.has(kind)) repo.addCheck({ runId, kind, name: kind, status: 'skipped', details: { reason: 'earlier mandatory check failed' } })
+    }
+    return decision
+  }
+
+  private async subjectProblem(subject: VerificationSubject, workflowBase: string | null): Promise<string | null> {
+    const cwd = subject.worktreePath
+    if (!COMMIT_SHA.test(subject.baseCommit) || !COMMIT_SHA.test(subject.headCommit)) return 'base/head must be full commit SHAs'
+    if ((await resolveCommit(cwd, subject.baseCommit)) !== subject.baseCommit) return `base commit ${subject.baseCommit} not found`
+    if ((await resolveCommit(cwd, subject.headCommit)) !== subject.headCommit) return `head commit ${subject.headCommit} not found`
+    const head = await resolveCommit(cwd, 'HEAD')
+    if (head !== subject.headCommit) return `worktree HEAD is ${head}, expected ${subject.headCommit}`
+    if (!(await isAncestor(cwd, subject.baseCommit, subject.headCommit))) return 'base commit is not an ancestor of head'
+    if (workflowBase && workflowBase !== subject.baseCommit) return `base commit ${subject.baseCommit} is not the workflow base ${workflowBase}`
+    return null
+  }
+
+  private async staticChecks(cwd: string, facts: DiffFacts): Promise<StaticCheckResult> {
+    const sizes = new Map<string, number>()
+    for (const file of facts.files) {
+      if (!file.binary || file.status === 'D') continue
+      const result = await runGit(cwd, ['cat-file', '-s', `${facts.headCommit}:${file.path}`], { allowFailure: true })
+      const size = Number.parseInt(result.stdout.trim(), 10)
+      if (result.exitCode === 0 && Number.isFinite(size)) sizes.set(file.path, size)
+    }
+    return runStaticChecks(facts.unified.toString('utf8'), facts.files, sizes)
+  }
+
+  private recordCommands(runId: string, results: CommandRunResult[]): void {
+    for (const result of results) {
+      this.repos.verification.addCheck({
+        runId,
+        kind: 'command',
+        name: result.command.name,
+        status: result.status === 'passed' ? 'passed' : result.status === 'failed' ? 'failed' : 'error',
+        exitCode: result.exitCode,
+        durationMs: result.durationMs,
+        executionId: result.executionId,
+        artifactId: result.outputArtifactId,
+        details: { command: result.display, timeoutMs: result.command.timeoutMs, ...(result.error ? { error: boundedReason(result.error) } : {}) },
+      })
+    }
+  }
+
+  private excludedAgents(subject: VerificationSubject): string[] {
+    const ids = new Set<string>([subject.implementerAgentId])
+    for (const attempt of this.repos.dispatch.listByTask(subject.taskId)) {
+      const agentId = this.options.attemptResults.get(attempt.id)?.agentId
+      if (agentId) ids.add(agentId)
+    }
+    return [...ids]
+  }
+
+  private async review(
+    subject: VerificationSubject,
+    task: Task,
+    runId: string,
+    facts: DiffFacts,
+    results: CommandRunResult[],
+    staticResult: StaticCheckResult
+  ): Promise<ReviewEvaluation> {
+    const criteria = criteriaForTask(task)
+    const diff = truncateDiff(facts.unified.toString('utf8'))
+    const excluded = this.excludedAgents(subject)
+    const request: ReviewRequest = {
+      workflowId: subject.workflowId,
+      taskId: task.id,
+      attemptId: subject.attemptId,
+      worktreePath: subject.worktreePath,
+      baseCommit: subject.baseCommit,
+      headCommit: subject.headCommit,
+      objective: task.objective,
+      description: task.description,
+      acceptanceCriteria: criteria,
+      diff: diff.text,
+      diffTruncated: diff.truncated,
+      diffHash: facts.diffHash,
+      changedFiles: facts.changedFiles,
+      commandResults: results.map((result) => ({
+        name: result.command.name,
+        command: result.display,
+        status: result.status,
+        exitCode: result.exitCode,
+        durationMs: result.durationMs,
+        outputTail: result.outputTail,
+      })),
+      staticFindings: staticResult.findings.map((finding) => ({ kind: finding.kind, file: finding.file, rule: finding.rule, severity: finding.severity })),
+      excludedAgentIds: excluded,
+    }
+
+    let evaluation: ReviewEvaluation
+    let reviewerAgentId: string | null = null
+    let modelId: string | null = null
+    let rawArtifactId: string | null = null
+    try {
+      const response = await this.options.reviewer.review(request)
+      reviewerAgentId = typeof response.reviewerAgentId === 'string' ? response.reviewerAgentId.trim() : ''
+      modelId = response.modelId ?? null
+      const raw = typeof response.rawOutput === 'string' ? response.rawOutput : ''
+      if (raw.length > 0) {
+        rawArtifactId = this.options.artifacts.write({
+          workflowId: subject.workflowId,
+          taskId: task.id,
+          kind: 'review_report',
+          name: `review-${task.id}-${subject.headCommit.slice(0, 12)}.txt`,
+          content: raw.slice(0, 512_000),
+        }).id
+      }
+      if (!reviewerAgentId) {
+        evaluation = { status: 'not_independent', approves: false, output: null, problem: 'reviewer did not identify its agent instance' }
+      } else if (excluded.includes(reviewerAgentId)) {
+        evaluation = { status: 'not_independent', approves: false, output: null, problem: 'the reviewer is the implementing agent instance' }
+      } else {
+        const parsed = parseReviewerOutput(raw, criteria)
+        evaluation = parsed.ok
+          ? { status: 'valid', approves: reviewApproves(parsed.output), output: parsed.output, problem: null }
+          : { status: 'invalid', approves: false, output: null, problem: parsed.problem }
+      }
+    } catch (error) {
+      evaluation = { status: 'error', approves: false, output: null, problem: boundedReason(error, 'reviewer error') }
+    }
+
+    this.repos.verification.addReview({
+      runId,
+      workflowId: subject.workflowId,
+      taskId: task.id,
+      attemptId: subject.attemptId,
+      headCommit: subject.headCommit,
+      reviewerAgentId: reviewerAgentId || null,
+      modelId,
+      status: evaluation.status,
+      overall: evaluation.output?.overall ?? 'unclear',
+      criteria: evaluation.output?.criteria ?? criteria.map((criterion) => ({ criterion, verdict: 'unclear' as const, evidence: '' })),
+      findings: evaluation.output?.findings ?? [],
+      problem: evaluation.problem,
+      rawArtifactId,
+    })
+    this.repos.verification.addCheck({
+      runId,
+      kind: 'review',
+      name: 'independent review',
+      status: evaluation.status === 'valid' ? (evaluation.approves ? 'passed' : 'failed') : evaluation.status === 'invalid' ? 'failed' : 'error',
+      artifactId: rawArtifactId,
+      details: { reviewerAgentId, modelId, status: evaluation.status, overall: evaluation.output?.overall ?? 'unclear', problem: evaluation.problem },
+    })
+    return evaluation
+  }
+
+  private settle(
+    runId: string,
+    subject: VerificationSubject,
+    task: Task,
+    attempt: DispatchAttempt,
+    decision: Decision,
+    diffHash: string | null
+  ): VerificationOutcome {
+    const repo = this.repos.verification
+    const at = this.clock.now()
+    let status: VerificationRunStatus
+    let failureClass: VerificationFailureClass | null = null
+    let reason: string | null = null
+    let retryScheduled = false
+
+    if (decision.kind === 'pass') {
+      try {
+        runInTransaction(this.options.database, this.outbox, () => {
+          this.tasks.completeReview(task.id, {
+            actor: VERIFICATION_ACTOR,
+            reason: `verification run ${runId} passed at ${subject.headCommit}`,
+            at,
+          })
+          repo.updateRun(runId, { status: 'passed', finishedAt: at })
+        })
+        status = 'passed'
+      } catch (error) {
+        status = 'error'
+        failureClass = 'internal_error'
+        reason = `task could not be completed: ${boundedReason(error)}`
+        repo.updateRun(runId, { status, failureClass, failureReason: reason, finishedAt: at })
+      }
+    } else if (decision.kind === 'fail' && ATTEMPT_FAILING_CLASSES.includes(decision.failureClass)) {
+      status = 'failed'
+      failureClass = decision.failureClass
+      reason = boundedReason(decision.reason)
+      try {
+        retryScheduled = runInTransaction(this.options.database, this.outbox, () => {
+          repo.updateRun(runId, { status, failureClass, failureReason: reason, finishedAt: at })
+          return this.failAttempt(task, attempt, decision.failureClass, reason!, at)
+        })
+      } catch (error) {
+        status = 'error'
+        reason = `verification failed (${decision.failureClass}) but the task could not be failed: ${boundedReason(error)}`
+        repo.updateRun(runId, { status, failureClass, failureReason: reason, finishedAt: at })
+      }
+    } else {
+      status = decision.kind === 'hold' ? decision.status : 'error'
+      failureClass = decision.failureClass
+      reason = boundedReason(decision.reason)
+      repo.updateRun(runId, { status, failureClass, failureReason: reason, finishedAt: at })
+    }
+
+    try {
+      this.workflows.recompute(subject.workflowId)
+    } catch {
+      // recompute is best effort; the scheduler re-evaluates on its next tick
+    }
+    if (this.options.ticker) void this.options.ticker.tick(subject.workflowId).catch(() => undefined)
+    const fresh = this.repos.tasks.getById(task.id)!
+    return { runId, status, passed: status === 'passed', failureClass, reason, diffHash, taskStatus: fresh.status, retryScheduled }
+  }
+
+  /**
+   * review -> failed with the classified reason, the attempt reclassified, and
+   * (E1 policy) a bounded retry when the class is retryable and attempts
+   * remain: failed -> ready after backoff. Security / scope failures never retry.
+   */
+  private failAttempt(task: Task, attempt: DispatchAttempt, failure: VerificationFailureClass, reason: string, at: number): boolean {
+    const ledgerClass = ledgerFailureClass(failure)
+    const text = boundedReason(`verification ${failure}: ${reason}`)
+    this.tasks.transition(task.id, 'review', 'failed', {
+      reason: text,
+      actor: VERIFICATION_ACTOR,
+      patch: { failureReason: `${ledgerClass}: ${text}` },
+    })
+    this.repos.dispatch.reclassifyTerminal(attempt.id, ledgerClass, text, at)
+    const workflow = this.repos.workflows.getById(task.workflowId)
+    const cancelled = !workflow || Boolean(workflow.cancelRequestedAt) || isTerminalWorkflowStatus(workflow.status)
+    if (!isRetryableFailure(ledgerClass) || attempt.attempt >= attempt.maxAttempts || cancelled) return false
+    this.repos.dispatch.setRetryNotBefore(attempt.id, at + computeRetryBackoffMs(attempt.attempt, this.backoff), at)
+    this.tasks.transition(task.id, 'failed', 'ready', {
+      reason: `retry ${attempt.attempt + 1}/${attempt.maxAttempts} after verification ${failure}`,
+      actor: VERIFICATION_ACTOR,
+    })
+    return true
+  }
+}
