@@ -162,6 +162,8 @@ export class MergeApprovalService {
     this.options.approvals.decide(record.approvalId, 'rejected', USER_ACTOR, note ?? null, record.bindingHash)
     const rejected = this.repos.integration.transitionMergeApproval(record.id, ['pending', 'approved'], 'rejected', { decidedBy: USER_ACTOR })
     if (!rejected) throw new ForgeErrorImpl('CONFLICT', `Merge approval is "${record.status}".`, { mergeApprovalId })
+    // An already-approved row cannot be re-decided; expire it so it can never be consumed.
+    this.repos.integration.expireApproval(record.approvalId, 'merge rejected by user')
     return rejected
   }
 

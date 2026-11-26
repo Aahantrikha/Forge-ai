@@ -4,8 +4,8 @@ import type { ReviewRequest } from './ports'
 /**
  * Independent-review contract helpers (pure).
  *
- * Parsing is strict: the output must be a single JSON object (optionally in
- * exactly one ```json fenced block) matching ReviewOutputSchema exactly, and
+ * Parsing is strict: the output must END with one complete JSON object
+ * (optionally in a closing ```json fence) matching ReviewOutputSchema exactly, and
  * it must contain one verdict for EVERY acceptance criterion and nothing
  * else. Anything else is `invalid`, which is treated as `unclear` and never
  * passes.
@@ -19,13 +19,40 @@ function normalizeCriterion(value: string): string {
   return value.trim().replace(/\s+/g, ' ')
 }
 
+const MAX_SUFFIX_CANDIDATES = 4_000
+
+/**
+ * The reviewer's ANSWER must be the final thing it emits: one complete JSON
+ * object at the very end of the output (optionally inside a closing ```json
+ * fence). Streaming providers interleave the model's visible reasoning before
+ * the answer, so a prefix is tolerated, but nothing may follow the object.
+ * The shortest suffix that parses as JSON is necessarily the outermost final
+ * object (any inner start would leave unbalanced trailing braces).
+ */
 function extractJson(raw: string): string | null {
-  const trimmed = raw.trim()
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) return trimmed
-  const fences = [...trimmed.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```/g)]
-  if (fences.length !== 1) return null
-  const body = fences[0][1].trim()
-  return body.startsWith('{') && body.endsWith('}') ? body : null
+  let trimmed = raw.trim()
+  const fence = /```[ \t]*$/.exec(trimmed)
+  if (fence) {
+    const open = trimmed.lastIndexOf('```', fence.index - 1)
+    if (open < 0) return null
+    const body = trimmed.slice(open + 3, fence.index).replace(/^json[ \t]*/i, '').trim()
+    trimmed = body
+  }
+  if (!trimmed.endsWith('}')) return null
+  let candidates = 0
+  for (let index = trimmed.lastIndexOf('{'); index >= 0; index = trimmed.lastIndexOf('{', index - 1)) {
+    candidates += 1
+    if (candidates > MAX_SUFFIX_CANDIDATES) return null
+    const suffix = trimmed.slice(index)
+    try {
+      const value: unknown = JSON.parse(suffix)
+      if (value && typeof value === 'object' && !Array.isArray(value)) return suffix
+    } catch {
+      // not a complete object yet; keep extending the suffix
+    }
+    if (index === 0) break
+  }
+  return null
 }
 
 export function parseReviewerOutput(raw: string, expectedCriteria: readonly string[]): ParsedReview {

@@ -23,6 +23,7 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-C', cwd, '-c', 'user.name=Test User', '-c', 'user.email=test@example.invalid', '-c', 'core.autocrlf=false', ...args], {
     encoding: 'utf8',
     windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
 }
 
@@ -116,7 +117,7 @@ export interface Fixture {
   refreshWorkflow(): Workflow
 }
 
-export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, options: { checkoutBranch?: string } = {}): Promise<T> {
+export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, options: { checkoutBranch?: string; reviewer?: ReviewerPort } = {}): Promise<T> {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-verify-')))
   const repo = path.join(base, 'repo')
   const bogusRemote = path.join(base, 'bogus-remote.git')
@@ -159,7 +160,7 @@ export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, optio
   const runner = new VerificationCommandRunner({ repositories, approvals, execution })
   const artifacts = new VerificationArtifactStore(repositories, path.join(base, 'verification-artifacts'))
   const reviewer = new FakeReviewer()
-  const verification = new VerificationService({ database, repositories, profiles, runner, reviewer, attemptResults, artifacts })
+  const verification = new VerificationService({ database, repositories, profiles, runner, reviewer: options.reviewer ?? reviewer, attemptResults, artifacts })
   const integration = new IntegrationService({ database, repositories, worktrees, profiles, runner, artifacts })
   const merges = new MergeApprovalService({ database, repositories, approvals })
   const reports = new DeliveryReportService(repositories, artifacts, attemptResults)
