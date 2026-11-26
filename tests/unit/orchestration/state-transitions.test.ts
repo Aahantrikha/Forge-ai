@@ -39,9 +39,9 @@ const EXPECTED_WORKFLOW: Record<WorkflowStatus, WorkflowStatus[]> = {
 
 const EXPECTED_TASK: Record<TaskStatus, TaskStatus[]> = {
   pending: ['ready', 'blocked', 'cancelled'],
-  ready: ['assigned', 'running', 'blocked', 'cancelled'],
+  ready: ['assigned', 'running', 'blocked', 'failed', 'cancelled'],
   assigned: ['running', 'blocked', 'cancelled'],
-  running: ['awaiting_approval', 'blocked', 'review', 'completed', 'failed', 'cancelled'],
+  running: ['awaiting_approval', 'blocked', 'review', 'failed', 'cancelled'],
   awaiting_approval: ['running', 'blocked', 'failed', 'cancelled'],
   blocked: ['ready', 'cancelled'],
   review: ['completed', 'failed', 'cancelled'],
@@ -79,6 +79,8 @@ describe('transition tables (pure)', () => {
     expect(canTransitionTaskStatus('running', 'review')).toBe(true)
     const inbound = TASK_STATUSES.filter((from) => TASK_STATUS_TRANSITIONS[from].includes('review'))
     expect(inbound).toEqual(['running'])
+    // completion only through review (completeReview)
+    expect(TASK_STATUSES.filter((from) => TASK_STATUS_TRANSITIONS[from].includes('completed'))).toEqual(['review'])
   })
 
   it('every task status except pending is reachable', () => {

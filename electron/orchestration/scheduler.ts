@@ -1,18 +1,36 @@
-import type { BackoffPolicy, DispatchAttempt, Task, TaskStatus, TaskType } from '../../src/shared/domain'
+import path from 'node:path'
+import {
+  isRetryableFailure,
+  isTerminalWorkflowStatus,
+  type BackoffPolicy,
+  type DispatchAttempt,
+  type DispatchFailureClass,
+  type Task,
+  type TaskType,
+} from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
 import { findOwnershipConflict, type OwnershipClaim } from './conflict-detector'
-import { DispatchLedger, effectiveMaxAttempts, type SettleResult } from './dispatch-ledger'
 import {
+  DEFAULT_GLOBAL_CONCURRENCY,
+  DispatchLedger,
+  effectiveMaxAttempts,
+  loadOccupancy,
+  type ActiveSlot,
+  type SettleResult,
+} from './dispatch-ledger'
+import {
+  boundedReason,
   classifyExecutorError,
+  nonRetryableFromTeardown,
   systemClock,
+  TaskExecutionResultSchema,
   type ActiveAssignment,
   type AssignmentLookup,
   type Clock,
   type EventPublisher,
   type PlanApprovalGate,
-  type TaskExecutionResult,
   type TaskExecutor,
   type WorktreeProvisioner,
 } from './ports'
@@ -20,7 +38,27 @@ import { computeReadySet, DEPENDENCY_BLOCK_PREFIX } from './ready-set'
 import { EventOutbox, runInTransaction, TaskStateMachine } from './task-state-machine'
 import { isDispatchAllowed, WorkflowStateMachine } from './workflow-state-machine'
 
-export const DEFAULT_GLOBAL_CONCURRENCY = 4
+export { DEFAULT_GLOBAL_CONCURRENCY }
+export type { ActiveSlot }
+
+export const DEFAULT_ABORT_GRACE_MS = 5_000
+export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000
+
+// ---------------------------------------------------------------------------
+// In-process registry of live schedulers (guards RecoveryManager)
+// ---------------------------------------------------------------------------
+
+const liveSchedulers = new Map<string, Set<string>>()
+
+function databaseKey(database: ForgeDatabase): string {
+  const resolved = path.resolve(database.filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+/** Owner ids of schedulers in this process that have not been shut down for this database file. */
+export function liveSchedulerOwners(database: ForgeDatabase): string[] {
+  return [...(liveSchedulers.get(databaseKey(database)) ?? [])]
+}
 
 // ---------------------------------------------------------------------------
 // Pure decision function
@@ -32,10 +70,6 @@ export interface SchedulingCandidate {
   fileOwnership: readonly string[]
   attemptCount: number
   maxAttempts: number
-}
-
-export interface ActiveSlot extends OwnershipClaim {
-  profileId: string
 }
 
 export type SkipReason =
@@ -99,7 +133,8 @@ function validAssignment(assignment: ActiveAssignment): boolean {
  * active assignment is never dispatchable. Honours the global cap, the
  * per-profile maxConcurrentInstances, retry backoff, the attempt bound and
  * file-ownership conflicts with running/held tasks and with tasks accepted
- * earlier in the same decision.
+ * earlier in the same decision. (The claim transaction re-checks the caps
+ * and ownership against the database, so the snapshot is not the guarantee.)
  */
 export function decideDispatch(input: SchedulingInput): SchedulingResult {
   const dispatch: DispatchDecision[] = []
@@ -167,9 +202,6 @@ export function decideDispatch(input: SchedulingInput): SchedulingResult {
 // Service
 // ---------------------------------------------------------------------------
 
-/** Task statuses that keep file ownership even without a concurrency slot. */
-const OWNERSHIP_HOLDING_STATUSES: readonly TaskStatus[] = ['awaiting_approval', 'review']
-
 export interface ExecutionSchedulerOptions {
   database: ForgeDatabase
   repositories: Repositories
@@ -186,6 +218,14 @@ export interface ExecutionSchedulerOptions {
   backoff?: BackoffPolicy
   /** Re-tick automatically after attempts settle / backoff expires (default true). */
   autoTick?: boolean
+  /**
+   * After a timeout / lost-lease abort, how long the executor may take to
+   * settle so a late non-retryable failure (e.g. PERMISSION_DENIED during
+   * teardown) can still be observed (default 5s).
+   */
+  abortGraceMs?: number
+  /** Upper bound for shutdown(); remaining attempts are left for recovery (default 10s). */
+  shutdownTimeoutMs?: number
   /** Called with non-fatal background errors (release failures, tick errors). */
   onError?: (error: unknown, context: string) => void
 }
@@ -199,16 +239,35 @@ export interface TickResult {
 
 type AbortCause = 'cancel' | 'timeout' | 'lease' | 'shutdown'
 
+type Settled<T> = { kind: 'result'; value: T } | { kind: 'error'; error: unknown }
+
 interface InFlight {
   attemptId: string
   workflowId: string
   taskId: string
   controller: AbortController
   cause: AbortCause | null
+  aborted: Promise<'aborted'>
   promise: Promise<void>
 }
 
 const EMPTY_TICK: TickResult = { dispatched: [], skipped: [], promoted: [], blocked: [] }
+
+const RELEASABLE_STATES = new Set<DispatchAttempt['state']>(['failed', 'cancelled', 'timed_out', 'abandoned'])
+
+function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
+  return promise.then(
+    (value) => ({ kind: 'result', value }) as const,
+    (error: unknown) => ({ kind: 'error', error }) as const
+  )
+}
+
+function delay(ms: number): Promise<null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms)
+    timer.unref?.()
+  })
+}
 
 /**
  * Thin service around decideDispatch. Drives claim -> provision -> execute ->
@@ -224,8 +283,13 @@ export class ExecutionScheduler {
   private readonly clock: Clock
   private readonly globalConcurrency: number
   private readonly autoTick: boolean
+  private readonly abortGraceMs: number
+  private readonly shutdownTimeoutMs: number
   private readonly inFlight = new Map<string, InFlight>()
+  private readonly background = new Set<Promise<unknown>>()
+  private readonly releasing = new Set<string>()
   private readonly wakeups = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly registryKey: string
   private monitor: ReturnType<typeof setInterval> | null = null
   private stopped = false
 
@@ -235,6 +299,8 @@ export class ExecutionScheduler {
     this.ownerId = options.ownerId ?? `scheduler:${globalThis.crypto.randomUUID()}`
     this.globalConcurrency = options.globalConcurrency ?? DEFAULT_GLOBAL_CONCURRENCY
     this.autoTick = options.autoTick ?? true
+    this.abortGraceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS
+    this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS
     this.ledger = new DispatchLedger({
       database: options.database,
       repositories: options.repositories,
@@ -242,6 +308,7 @@ export class ExecutionScheduler {
       clock: this.clock,
       leaseMs: options.leaseMs,
       backoff: options.backoff,
+      globalConcurrency: this.globalConcurrency,
     })
     this.tasks = this.ledger.tasks
     this.workflows = new WorkflowStateMachine({
@@ -251,6 +318,10 @@ export class ExecutionScheduler {
       outbox: this.outbox,
       clock: this.clock,
     })
+    this.registryKey = databaseKey(options.database)
+    const owners = liveSchedulers.get(this.registryKey) ?? new Set<string>()
+    owners.add(this.ownerId)
+    liveSchedulers.set(this.registryKey, owners)
   }
 
   private tx<T>(fn: () => T): T {
@@ -263,6 +334,11 @@ export class ExecutionScheduler {
     } catch {
       // never let diagnostics break the control plane
     }
+  }
+
+  private track(promise: Promise<unknown>): void {
+    const tracked = promise.catch((error) => this.reportError(error, 'background')).finally(() => this.background.delete(tracked))
+    this.background.add(tracked)
   }
 
   get inFlightCount(): number {
@@ -289,7 +365,7 @@ export class ExecutionScheduler {
 
     const tasks = this.options.repositories.tasks.listByWorkflow(workflowId)
     const candidates = computeReadySet(tasks).ready
-    const { active, holders } = this.snapshotOccupancy(current.projectId)
+    const { active, holders } = loadOccupancy(this.options.repositories, current.projectId)
     const now = this.clock.now()
     const decision = decideDispatch({
       candidates,
@@ -311,7 +387,11 @@ export class ExecutionScheduler {
           assignment: choice.assignment,
           leaseOwner: this.ownerId,
         })
-        if (!claim.created) continue
+        if (claim.rejection) {
+          skipped.push({ taskId: choice.taskId, reason: claim.rejection.detail, detail: `capacity: ${claim.rejection.message}` })
+          continue
+        }
+        if (!claim.created || !claim.attempt) continue
         dispatched.push(claim.attempt)
         const task = this.options.repositories.tasks.getById(choice.taskId)!
         this.launch(claim.attempt, task, choice.assignment)
@@ -358,38 +438,6 @@ export class ExecutionScheduler {
     })
   }
 
-  /** Active slots (global) and ownership holders (same project). */
-  private snapshotOccupancy(projectId: string): { active: ActiveSlot[]; holders: OwnershipClaim[] } {
-    const projectOf = new Map<string, string | null>()
-    const sameProject = (workflowId: string): boolean => {
-      if (!projectOf.has(workflowId)) {
-        projectOf.set(workflowId, this.options.repositories.workflows.getById(workflowId)?.projectId ?? null)
-      }
-      return projectOf.get(workflowId) === projectId
-    }
-    const active: ActiveSlot[] = []
-    for (const attempt of this.options.repositories.dispatch.listActive()) {
-      const task = this.options.repositories.tasks.getById(attempt.taskId)
-      // Ownership only conflicts within the same project; other projects still count toward caps.
-      const owns = task && sameProject(attempt.workflowId)
-      active.push({
-        taskId: attempt.taskId,
-        profileId: attempt.profileId,
-        taskType: owns ? task.taskType : undefined,
-        fileOwnership: owns ? task.fileOwnership : [],
-      })
-    }
-    const activeIds = new Set(active.map((slot) => slot.taskId))
-    const holders: OwnershipClaim[] = []
-    for (const workflow of this.options.repositories.workflows.listByProject(projectId)) {
-      for (const task of this.options.repositories.tasks.listByWorkflow(workflow.id)) {
-        if (activeIds.has(task.id) || !OWNERSHIP_HOLDING_STATUSES.includes(task.status)) continue
-        holders.push({ taskId: task.id, taskType: task.taskType, fileOwnership: task.fileOwnership })
-      }
-    }
-    return { active, holders }
-  }
-
   private scheduleWakeup(workflowId: string, delayMs: number): void {
     if (!this.autoTick || this.stopped || this.wakeups.has(workflowId)) return
     const timer = setTimeout(() => {
@@ -401,12 +449,16 @@ export class ExecutionScheduler {
   }
 
   private launch(attempt: DispatchAttempt, task: Task, assignment: ActiveAssignment): void {
+    const controller = new AbortController()
     const entry: InFlight = {
       attemptId: attempt.id,
       workflowId: attempt.workflowId,
       taskId: attempt.taskId,
-      controller: new AbortController(),
+      controller,
       cause: null,
+      aborted: new Promise<'aborted'>((resolve) =>
+        controller.signal.addEventListener('abort', () => resolve('aborted'), { once: true })
+      ),
       promise: Promise.resolve(),
     }
     this.inFlight.set(attempt.id, entry)
@@ -417,7 +469,9 @@ export class ExecutionScheduler {
       } catch (error) {
         this.reportError(error, 'recompute')
       }
-      if (this.autoTick && !this.stopped) {
+      if (this.stopped) return
+      this.track(this.releaseEligibleWorktrees(attempt.workflowId))
+      if (this.autoTick) {
         void this.tick(attempt.workflowId).catch((error) => this.reportError(error, 'post-settle-tick'))
       }
     })
@@ -429,7 +483,6 @@ export class ExecutionScheduler {
   }
 
   private async runAttempt(entry: InFlight, task: Task, assignment: ActiveAssignment): Promise<void> {
-    const { controller } = entry
     const heartbeatEvery = Math.max(10, Math.floor(this.ledger.leaseMs / 3))
     const heartbeat = setInterval(() => {
       try {
@@ -439,95 +492,181 @@ export class ExecutionScheduler {
       }
     }, heartbeatEvery)
     heartbeat.unref?.()
-    let timeout: ReturnType<typeof setTimeout> | null = null
-    let worktreeId: string | null = null
+    // Provisioning gets its own budget of budgets.timeoutMs (mirrors deadline_at set at claim).
+    let timeout = setTimeout(() => this.abort(entry, 'timeout'), assignment.budgets.timeoutMs)
+    timeout.unref?.()
 
     try {
       if (!this.ledger.markProvisioning(entry.attemptId)) return
-      let provisioned: { worktreeId: string; path: string }
-      try {
-        provisioned = await this.options.provisioner.provision(task.workflowId, task.id, task.taskType)
-      } catch (error) {
-        this.ledger.settle({
-          attemptId: entry.attemptId,
-          state: 'failed',
-          failureClass: 'provisioning_failed',
-          reason: error instanceof Error ? error.message : String(error),
+
+      const provisioning = settle(Promise.resolve().then(() => this.options.provisioner.provision(task.workflowId, task.id, task.taskType)))
+      const provisioned = await Promise.race([provisioning, entry.aborted])
+      if (provisioned === 'aborted') {
+        // A worktree that arrives after the abort is never used: release it.
+        void provisioning.then((late) => {
+          if (late.kind === 'result') this.track(this.options.provisioner.release(late.value.worktreeId))
         })
-        return
-      }
-      worktreeId = provisioned.worktreeId
-      if (controller.signal.aborted || !this.ledger.recordWorktree(entry.attemptId, provisioned.worktreeId, provisioned.path)) return
-      if (!this.ledger.markRunning(entry.attemptId, 'provisioning')) return
-
-      timeout = setTimeout(() => this.abort(entry, 'timeout'), assignment.budgets.timeoutMs)
-      timeout.unref?.()
-
-      const aborted = new Promise<'aborted'>((resolve) => {
-        if (controller.signal.aborted) resolve('aborted')
-        else controller.signal.addEventListener('abort', () => resolve('aborted'), { once: true })
-      })
-      let outcome: TaskExecutionResult | 'aborted'
-      try {
-        outcome = await Promise.race([
-          this.options.executor.start({
-            taskId: task.id,
-            attemptId: entry.attemptId,
-            assignment,
-            worktreePath: provisioned.path,
-            signal: controller.signal,
-          }),
-          aborted,
-        ])
-      } catch (error) {
-        if (entry.cause !== null) outcome = 'aborted'
-        else {
-          const classified = classifyExecutorError(error)
-          this.ledger.settle({
-            attemptId: entry.attemptId,
-            state: 'failed',
-            failureClass: classified.failureClass,
-            reason: classified.reason,
-          })
-          return
-        }
-      }
-
-      if (outcome === 'aborted' || entry.cause !== null) {
         if (entry.cause === 'timeout') {
           this.ledger.settle({
             attemptId: entry.attemptId,
             state: 'timed_out',
             failureClass: 'timeout',
-            reason: `attempt exceeded ${assignment.budgets.timeoutMs}ms`,
+            reason: `provisioning exceeded ${assignment.budgets.timeoutMs}ms`,
           })
         } else if (entry.cause === 'cancel') {
           this.ledger.settle({ attemptId: entry.attemptId, state: 'cancelled', failureClass: 'cancelled', reason: 'cancelled' })
         }
-        // 'lease': another actor already marked the attempt abandoned.
-        // 'shutdown': left active on purpose; startup recovery marks it abandoned.
         return
       }
-      if (outcome.outcome === 'succeeded') {
-        this.ledger.settle({ attemptId: entry.attemptId, state: 'succeeded', summary: outcome.summary })
-      } else {
+      if (provisioned.kind === 'error') {
         this.ledger.settle({
           attemptId: entry.attemptId,
           state: 'failed',
-          failureClass: outcome.failureClass ?? 'execution_failed',
-          reason: outcome.summary,
+          failureClass: 'provisioning_failed',
+          reason: boundedReason(provisioned.error, 'provisioning failed'),
         })
+        return
+      }
+      const worktree = provisioned.value
+      if (!this.ledger.recordWorktree(entry.attemptId, worktree.worktreeId, worktree.path)) {
+        // Attempt ended meanwhile (cancelled / stuck): the worktree is not referenced anywhere.
+        this.track(this.options.provisioner.release(worktree.worktreeId))
+        return
+      }
+      // A retry provisioned a new worktree: release superseded ones.
+      this.track(this.releaseEligibleWorktrees(task.workflowId))
+      if (!this.ledger.markRunning(entry.attemptId, 'provisioning')) return
+
+      clearTimeout(timeout)
+      timeout = setTimeout(() => this.abort(entry, 'timeout'), assignment.budgets.timeoutMs)
+      timeout.unref?.()
+
+      const execution = settle(
+        Promise.resolve().then(() =>
+          this.options.executor.start({
+            taskId: task.id,
+            attemptId: entry.attemptId,
+            assignment,
+            worktreePath: worktree.path,
+            signal: entry.controller.signal,
+          })
+        )
+      )
+      const first = await Promise.race([execution, entry.aborted])
+      if (first === 'aborted') {
+        await this.handleAbort(entry, execution, assignment)
+        return
+      }
+      if (first.kind === 'error') {
+        const classified = classifyExecutorError(first.error)
+        this.settleFailure(entry.attemptId, classified.failureClass, classified.reason)
+        return
+      }
+      const parsed = TaskExecutionResultSchema.safeParse(first.value)
+      if (!parsed.success) {
+        this.settleFailure(entry.attemptId, 'executor_contract_violation', 'executor returned a malformed result')
+        return
+      }
+      if (parsed.data.outcome === 'succeeded') {
+        this.ledger.settle({ attemptId: entry.attemptId, state: 'succeeded', summary: parsed.data.summary })
+      } else {
+        this.settleFailure(entry.attemptId, parsed.data.failureClass ?? 'execution_failed', parsed.data.summary)
       }
     } catch (error) {
+      // Never leave an attempt active after an unexpected error: fail closed.
       this.reportError(error, 'run-attempt')
+      try {
+        this.ledger.settle({
+          attemptId: entry.attemptId,
+          state: 'failed',
+          failureClass: 'internal_error',
+          reason: `internal error: ${boundedReason(error, 'unknown')}`,
+        })
+      } catch (settleError) {
+        this.reportError(settleError, 'run-attempt-settle')
+      }
     } finally {
       clearInterval(heartbeat)
-      if (timeout) clearTimeout(timeout)
-      const final = this.options.repositories.dispatch.getById(entry.attemptId)
-      if (worktreeId && final && (final.state === 'failed' || final.state === 'cancelled' || final.state === 'timed_out')) {
-        // Successful (review) and abandoned (inspection) worktrees are kept;
-        // failed ones get a NON-forced cleanup, which refuses to drop changes.
-        await this.options.provisioner.release(worktreeId).catch((error) => this.reportError(error, 'release-worktree'))
+      clearTimeout(timeout)
+    }
+  }
+
+  /**
+   * Settles a failed attempt. If something else already settled it (e.g. the
+   * deadline monitor marked it timed_out and scheduled a retry) and this
+   * failure is non-retryable, the retry is revoked (fail closed).
+   */
+  private settleFailure(attemptId: string, failureClass: DispatchFailureClass, reason: string): void {
+    const result = this.ledger.settle({ attemptId, state: 'failed', failureClass, reason })
+    if (!result.settled && !isRetryableFailure(failureClass)) {
+      const revoked = this.ledger.revokeRetry(attemptId, failureClass, reason)
+      if (revoked.failedNewerAttemptId) {
+        const newer = this.inFlight.get(revoked.failedNewerAttemptId)
+        if (newer) this.abort(newer, 'lease')
+      }
+    }
+  }
+
+  /**
+   * After an abort. cancel: settle cancelled. shutdown: leave active for
+   * recovery. timeout / lease: wait up to abortGraceMs for the executor to
+   * settle; a non-retryable outcome observed during teardown (security /
+   * profile violation, PERMISSION_DENIED, malformed result, …) wins and
+   * revokes any retry; otherwise a timeout settles as timed_out (a lost lease
+   * was already settled by whoever expired it).
+   */
+  private async handleAbort(entry: InFlight, execution: Promise<Settled<unknown>>, assignment: ActiveAssignment): Promise<void> {
+    const cause = entry.cause
+    if (cause === 'shutdown') return
+    if (cause === 'cancel') {
+      this.ledger.settle({ attemptId: entry.attemptId, state: 'cancelled', failureClass: 'cancelled', reason: 'cancelled' })
+      return
+    }
+    const late = await Promise.race([execution, delay(this.abortGraceMs)])
+    const violation = late ? nonRetryableFromTeardown(late) : null
+    if (violation) {
+      this.settleFailure(entry.attemptId, violation.failureClass, `${violation.reason} (observed during ${cause} teardown)`)
+      return
+    }
+    if (cause === 'timeout') {
+      this.ledger.settle({
+        attemptId: entry.attemptId,
+        state: 'timed_out',
+        failureClass: 'timeout',
+        reason: `attempt exceeded ${assignment.budgets.timeoutMs}ms`,
+      })
+    }
+  }
+
+  /**
+   * Releases worktrees of terminal non-successful attempts (failed /
+   * cancelled / timed_out / abandoned) once a retry of the same task has
+   * provisioned a newer worktree, or once the workflow is terminal. Never
+   * forces: a worktree with changes is kept and recorded as retained_dirty.
+   */
+  async releaseEligibleWorktrees(workflowId: string): Promise<void> {
+    const workflow = this.options.repositories.workflows.getById(workflowId)
+    if (!workflow) return
+    const terminal = isTerminalWorkflowStatus(workflow.status)
+    const attempts = this.options.repositories.dispatch.listByWorkflow(workflowId)
+    for (const attempt of attempts) {
+      if (!attempt.worktreeId || !RELEASABLE_STATES.has(attempt.state)) continue
+      if (attempt.worktreeDisposition !== null && attempt.worktreeDisposition !== 'release_failed') continue
+      if (this.inFlight.has(attempt.id) || this.releasing.has(attempt.id)) continue
+      const superseded = attempts.some(
+        (other) => other.taskId === attempt.taskId && other.attempt > attempt.attempt && other.worktreeId && other.worktreeId !== attempt.worktreeId
+      )
+      if (!terminal && !superseded) continue
+      this.releasing.add(attempt.id)
+      try {
+        await this.options.provisioner.release(attempt.worktreeId)
+        this.options.repositories.dispatch.setWorktreeDisposition(attempt.id, 'released', this.clock.now())
+      } catch (error) {
+        const dirty = error instanceof ForgeErrorImpl && (error.code === 'CONFLICT' || error.code === 'APPROVAL_REQUIRED')
+        this.options.repositories.dispatch.setWorktreeDisposition(attempt.id, dirty ? 'retained_dirty' : 'release_failed', this.clock.now())
+        if (!dirty) this.reportError(error, 'release-worktree')
+      } finally {
+        this.releasing.delete(attempt.id)
       }
     }
   }
@@ -552,6 +691,8 @@ export class ExecutionScheduler {
     const timer = this.wakeups.get(workflowId)
     if (timer) clearTimeout(timer)
     this.wakeups.delete(workflowId)
+    // In-flight attempts release their worktrees after they unwind.
+    this.track(this.releaseEligibleWorktrees(workflowId))
     return results
   }
 
@@ -582,9 +723,10 @@ export class ExecutionScheduler {
   }
 
   /**
-   * Stuck detection: expired leases -> abandoned, overdue running attempts ->
-   * timed_out (each retry-eligible or failed per policy). Local in-flight
-   * executions for those attempts are aborted.
+   * Stuck detection: expired leases -> abandoned; claimed / provisioning /
+   * running attempts past their deadline -> timed_out (each retry-eligible or
+   * failed per policy). Local in-flight executions for those attempts are
+   * aborted (they still get the teardown grace window).
    */
   detectStuck(): SettleResult[] {
     const results = [...this.ledger.expireLeases(), ...this.ledger.expireOverdue()].filter((result) => result.settled)
@@ -616,10 +758,10 @@ export class ExecutionScheduler {
     this.monitor.unref?.()
   }
 
-  /** Resolves once no attempt launched by this instance is in flight. */
+  /** Resolves once no attempt launched by this instance (nor its background work) is pending. */
   async whenIdle(): Promise<void> {
-    while (this.inFlight.size > 0) {
-      await Promise.allSettled([...this.inFlight.values()].map((entry) => entry.promise))
+    while (this.inFlight.size > 0 || this.background.size > 0) {
+      await Promise.allSettled([...[...this.inFlight.values()].map((entry) => entry.promise), ...this.background])
     }
   }
 
@@ -627,14 +769,20 @@ export class ExecutionScheduler {
    * Stops timers and aborts local executions WITHOUT settling them: their
    * attempts stay active in the ledger and startup recovery marks them
    * abandoned (retry-eligible), so an app shutdown never cancels tasks.
+   * Bounded: returns false if work is still unwinding after `timeoutMs`.
    */
-  async shutdown(): Promise<void> {
-    this.stopped = true
+  async shutdown(timeoutMs: number = this.shutdownTimeoutMs): Promise<boolean> {
+    if (!this.stopped) {
+      this.stopped = true
+      const owners = liveSchedulers.get(this.registryKey)
+      owners?.delete(this.ownerId)
+      if (owners && owners.size === 0) liveSchedulers.delete(this.registryKey)
+    }
     if (this.monitor) clearInterval(this.monitor)
     this.monitor = null
     for (const timer of this.wakeups.values()) clearTimeout(timer)
     this.wakeups.clear()
     for (const entry of this.inFlight.values()) this.abort(entry, 'shutdown')
-    await this.whenIdle()
+    return Promise.race([this.whenIdle().then(() => true), delay(timeoutMs).then(() => false)])
   }
 }

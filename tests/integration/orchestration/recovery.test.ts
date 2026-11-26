@@ -71,6 +71,8 @@ describe('startup recovery after a simulated crash (temp DB file, close + reopen
       const clock = new FakeClock()
       const recovery = new RecoveryManager({ database: reopened.database, repositories: reopened.repositories, clock })
       const eventsBefore = reopened.repositories.events.listByWorkflow(h.workflowId).length
+      const attemptIdsBefore = reopened.repositories.dispatch.listByWorkflow(h.workflowId).map((a) => a.id).sort()
+      const executorCallsBefore = h.executor.calls.length
 
       const report = recovery.recover()
       expect(report.abandonedAttempts).toHaveLength(4)
@@ -89,7 +91,12 @@ describe('startup recovery after a simulated crash (temp DB file, close + reopen
         reopened.repositories.dispatch.listByWorkflow(h.workflowId).filter((a) => a.state === 'abandoned')
       ).toHaveLength(4)
       expect(reopened.repositories.workflows.getById(h.workflowId)!.status).toBe('executing')
-      expect(executor.calls).toHaveLength(0) // recovery never executes anything
+      // recovery never executes anything: no new attempt rows, nothing active,
+      // and process 1's executor saw no further calls
+      expect(reopened.repositories.dispatch.listByWorkflow(h.workflowId).map((a) => a.id).sort()).toEqual(attemptIdsBefore)
+      expect(reopened.repositories.dispatch.listActive()).toEqual([])
+      expect(h.executor.calls).toHaveLength(executorCallsBefore)
+      expect(executorCallsBefore).toBe(3) // running-retry, running-last, done (process 1 only)
 
       // idempotent: a second run changes nothing
       const eventsAfterFirst = reopened.repositories.events.listByWorkflow(h.workflowId).length

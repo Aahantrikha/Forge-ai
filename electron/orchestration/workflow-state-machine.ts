@@ -7,6 +7,7 @@ import type {
   WorkflowTransitionResult,
 } from '../persistence/repositories'
 import { systemClock, type Clock, type PlanApprovalGate } from './ports'
+import { computeDoomed, isDependencyBlocked } from './ready-set'
 import { EventOutbox, runInTransaction } from './task-state-machine'
 
 export interface WorkflowStateMachineOptions {
@@ -17,8 +18,22 @@ export interface WorkflowStateMachineOptions {
   clock?: Clock
 }
 
-/** Task statuses that still represent forward progress for a workflow. */
-const PROGRESS_STATUSES = new Set<Task['status']>(['pending', 'ready', 'assigned', 'running', 'awaiting_approval', 'review'])
+/** Task statuses that represent forward progress regardless of dependencies. */
+const ACTIVE_STATUSES = new Set<Task['status']>(['ready', 'assigned', 'running', 'awaiting_approval', 'review'])
+
+/**
+ * True if some task can still make progress: an active task, or a pending /
+ * dependency-blocked task none of whose (transitive) dependencies is
+ * permanently broken.
+ */
+export function canMakeProgress(tasks: readonly Task[]): boolean {
+  const doomed = computeDoomed(tasks)
+  return tasks.some(
+    (task) =>
+      ACTIVE_STATUSES.has(task.status) ||
+      ((task.status === 'pending' || isDependencyBlocked(task)) && !doomed.has(task.id))
+  )
+}
 
 /** Workflow states in which new dispatch is permitted. */
 export function isDispatchAllowed(workflow: Workflow): boolean {
@@ -133,7 +148,11 @@ export class WorkflowStateMachine {
   /**
    * Recomputes an executing/blocked workflow from its tasks:
    * all completed -> integration_review; any progress possible -> executing;
-   * otherwise -> blocked. Paused/terminal/pre-execution workflows are untouched.
+   * otherwise (no task can EVER progress, including transitively blocked
+   * chains) -> blocked with a reason. `blocked` is chosen over `failed`
+   * because it is recoverable: an explicit human retry (failed -> ready)
+   * makes progress possible again and the next recompute returns to
+   * executing. Paused/terminal/pre-execution workflows are untouched.
    */
   recompute(workflowId: string): WorkflowTransitionResult[] {
     return runInTransaction(this.options.database, this.outbox, () => {
@@ -144,7 +163,7 @@ export class WorkflowStateMachine {
       if (tasks.length === 0) return records
 
       const allCompleted = tasks.every((task) => task.status === 'completed')
-      const progress = tasks.some((task) => PROGRESS_STATUSES.has(task.status))
+      const progress = canMakeProgress(tasks)
       let status: WorkflowStatus = workflow.status
 
       if (allCompleted || progress) {
@@ -157,7 +176,7 @@ export class WorkflowStateMachine {
         }
       } else if (status === 'executing') {
         const stuck = tasks
-          .filter((task) => task.status === 'failed' || task.status === 'blocked' || task.status === 'cancelled')
+          .filter((task) => task.status !== 'completed')
           .map((task) => `${task.id}:${task.status}`)
           .sort()
         const reason = `no runnable tasks (${stuck.join(', ')})`.slice(0, 2_000)

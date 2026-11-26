@@ -2,7 +2,7 @@ import type { ForgeEvent, Task, TaskStatus } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories, TaskTransitionOptions, TaskTransitionResult } from '../persistence/repositories'
-import type { EventPublisher } from './ports'
+import { systemClock, type Clock, type EventPublisher } from './ports'
 
 /**
  * Collects audit events written inside a transaction and publishes them to
@@ -53,14 +53,17 @@ export interface TaskStateMachineOptions {
   database: ForgeDatabase
   repositories: Pick<Repositories, 'tasks'>
   outbox?: EventOutbox
+  clock?: Clock
 }
 
 /** Validated, compare-and-set task transitions with an audit trail. */
 export class TaskStateMachine {
   readonly outbox: EventOutbox
+  private readonly clock: Clock
 
   constructor(private readonly options: TaskStateMachineOptions) {
     this.outbox = options.outbox ?? new EventOutbox()
+    this.clock = options.clock ?? systemClock
   }
 
   get(taskId: string): Task {
@@ -91,7 +94,7 @@ export class TaskStateMachine {
     return this.transition(taskId, 'review', 'completed', {
       reason: options.reason ?? 'verification passed',
       actor: options.actor,
-      patch: { completedAt: options.at ?? Date.now() },
+      patch: { completedAt: options.at ?? this.clock.now() },
     })
   }
 

@@ -299,7 +299,13 @@ describe('ExecutionScheduler: timeouts, retries and failure classes', () => {
     expect(attempts(h, 'a').map((a) => a.state)).toEqual(['timed_out', 'timed_out'])
     expect(h.task('a')).toMatchObject({ status: 'failed', attemptCount: 2 }) // maxRetries 1 => 2 attempts
     expect((await scheduler.tick(h.workflowId)).dispatched).toEqual([])
-    expect(h.provisioner.released).toHaveLength(2)
+    // attempt 1's worktree is released once the retry provisioned a new one;
+    // attempt 2's is retained (workflow not terminal: blocked, recoverable)
+    const [first, second] = attempts(h, 'a')
+    expect(h.provisioner.released).toEqual([first.worktreeId])
+    expect(first.worktreeDisposition).toBe('released')
+    expect(second.worktreeDisposition).toBeNull()
+    expect(workflowStatus(h)).toBe('blocked')
   })
 
   it('retries failures with exponential backoff up to the bound', async () => {

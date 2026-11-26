@@ -1,4 +1,6 @@
 import type { BackoffPolicy } from '../../src/shared/domain'
+import { ForgeErrorImpl } from '../../src/shared/errors'
+import { liveSchedulerOwners } from './scheduler'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
 import { DispatchLedger } from './dispatch-ledger'
@@ -60,7 +62,18 @@ export class RecoveryManager {
     })
   }
 
+  /**
+   * Throws CONFLICT if an ExecutionScheduler for the same database file is
+   * still live in this process: recovery is boot-time only and would
+   * otherwise abandon that scheduler's live attempts (double execution).
+   */
   recover(): RecoveryReport {
+    const live = liveSchedulerOwners(this.options.database)
+    if (live.length > 0) {
+      throw new ForgeErrorImpl('CONFLICT', 'Startup recovery refused: a scheduler is running in this process.', {
+        owners: live,
+      })
+    }
     const isAlive = this.options.isOwnerAlive ?? (() => false)
     return runInTransaction(this.options.database, this.outbox, () => {
       const report: RecoveryReport = { abandonedAttempts: [], retriedTasks: [], failedTasks: [], workflowsRecomputed: [] }

@@ -4,6 +4,9 @@
  * - The partial unique index guarantees at most one active (claimed /
  *   provisioning / running) attempt per task, even across connections.
  * Additive only: no existing table is rebuilt.
+ * Edited in place after review E1 (still unreleased): added the
+ * configuration / executor_contract_violation / internal_error failure
+ * classes and the worktree_disposition column.
  */
 export const EXECUTION_RELIABILITY_MIGRATION = `
 CREATE TABLE IF NOT EXISTS dispatch_attempts (
@@ -18,7 +21,8 @@ CREATE TABLE IF NOT EXISTS dispatch_attempts (
   worktree_id TEXT REFERENCES worktrees(id) ON DELETE SET NULL,
   worktree_path TEXT,
   state TEXT NOT NULL CHECK (state IN ('claimed','provisioning','running','succeeded','failed','cancelled','timed_out','abandoned')),
-  failure_class TEXT CHECK (failure_class IS NULL OR failure_class IN ('execution_failed','executor_error','provisioning_failed','timeout','abandoned','cancelled','security_violation','profile_violation')),
+  failure_class TEXT CHECK (failure_class IS NULL OR failure_class IN ('execution_failed','executor_error','provisioning_failed','timeout','abandoned','cancelled','security_violation','profile_violation','configuration','executor_contract_violation','internal_error')),
+  worktree_disposition TEXT CHECK (worktree_disposition IS NULL OR worktree_disposition IN ('released','retained_dirty','release_failed')),
   failure_reason TEXT,
   result_summary TEXT,
   lease_owner TEXT,

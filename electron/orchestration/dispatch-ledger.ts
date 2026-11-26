@@ -9,23 +9,73 @@ import {
   type DispatchAttempt,
   type DispatchFailureClass,
   type Task,
+  type TaskStatus,
 } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
+import { findOwnershipConflict, type OwnershipClaim } from './conflict-detector'
 import { boundedReason, systemClock, type ActiveAssignment, type Clock } from './ports'
 import { EventOutbox, TaskStateMachine } from './task-state-machine'
 import { isDispatchAllowed } from './workflow-state-machine'
 
 export const DEFAULT_LEASE_MS = 30_000
+export const DEFAULT_GLOBAL_CONCURRENCY = 4
+
+type LedgerRepositories = Pick<Repositories, 'dispatch' | 'tasks' | 'workflows'>
 
 export interface DispatchLedgerOptions {
   database: ForgeDatabase
-  repositories: Pick<Repositories, 'dispatch' | 'tasks' | 'workflows'>
+  repositories: LedgerRepositories
   outbox?: EventOutbox
   clock?: Clock
   leaseMs?: number
   backoff?: BackoffPolicy
+  /** Global cap re-checked inside every claim transaction (default 4). */
+  globalConcurrency?: number
+}
+
+export interface ActiveSlot extends OwnershipClaim {
+  profileId: string
+}
+
+/** Task statuses that keep file ownership even without a concurrency slot. */
+export const OWNERSHIP_HOLDING_STATUSES: readonly TaskStatus[] = ['awaiting_approval', 'review']
+
+export interface Occupancy {
+  /** Attempts holding a concurrency slot (all projects; ownership only for `projectId`). */
+  active: ActiveSlot[]
+  /** Same-project tasks that hold file ownership without a slot (review / awaiting_approval). */
+  holders: OwnershipClaim[]
+}
+
+/** Current slot and ownership occupancy, as seen by the caller's connection. */
+export function loadOccupancy(repositories: LedgerRepositories, projectId: string): Occupancy {
+  const projectOf = new Map<string, string | null>()
+  const sameProject = (workflowId: string): boolean => {
+    if (!projectOf.has(workflowId)) projectOf.set(workflowId, repositories.workflows.getById(workflowId)?.projectId ?? null)
+    return projectOf.get(workflowId) === projectId
+  }
+  const active: ActiveSlot[] = []
+  for (const attempt of repositories.dispatch.listActive()) {
+    const task = repositories.tasks.getById(attempt.taskId)
+    const owns = task && sameProject(attempt.workflowId)
+    active.push({
+      taskId: attempt.taskId,
+      profileId: attempt.profileId,
+      taskType: owns ? task.taskType : undefined,
+      fileOwnership: owns ? task.fileOwnership : [],
+    })
+  }
+  const activeIds = new Set(active.map((slot) => slot.taskId))
+  const holders: OwnershipClaim[] = []
+  for (const workflow of repositories.workflows.listByProject(projectId)) {
+    for (const task of repositories.tasks.listByWorkflow(workflow.id)) {
+      if (activeIds.has(task.id) || !OWNERSHIP_HOLDING_STATUSES.includes(task.status)) continue
+      holders.push({ taskId: task.id, taskType: task.taskType, fileOwnership: task.fileOwnership })
+    }
+  }
+  return { active, holders }
 }
 
 export interface ClaimInput {
@@ -36,10 +86,18 @@ export interface ClaimInput {
   leaseOwner: string
 }
 
+export interface CapacityRejection {
+  reason: 'capacity'
+  detail: 'global_cap' | 'profile_cap' | 'file_conflict'
+  message: string
+}
+
 export interface ClaimResult {
-  attempt: DispatchAttempt
-  /** false => the idempotency key already existed; nothing was changed. */
+  /** null only when the claim was rejected for capacity. */
+  attempt: DispatchAttempt | null
+  /** false => the idempotency key already existed (nothing changed) or the claim was rejected. */
   created: boolean
+  rejection?: CapacityRejection
 }
 
 export type SettleState = 'succeeded' | 'failed' | 'cancelled' | 'timed_out' | 'abandoned'
@@ -59,6 +117,15 @@ export interface SettleResult {
   task: Task | null
   retryScheduled: boolean
   retryNotBefore: number | null
+}
+
+export interface RevokeResult {
+  /** The attempt was still active and has now been settled with the non-retryable class. */
+  settledActive: boolean
+  /** A scheduled retry was revoked (task ready -> failed). */
+  revokedRetry: boolean
+  /** A newer attempt that was already running was failed (caller should abort it locally). */
+  failedNewerAttemptId: string | null
 }
 
 /** Effective attempt bound: min(task.maxAttempts, budgets.maxRetries + 1). */
@@ -87,6 +154,7 @@ export class DispatchLedger {
   readonly outbox: EventOutbox
   readonly tasks: TaskStateMachine
   readonly leaseMs: number
+  readonly globalConcurrency: number
   private readonly clock: Clock
   private readonly backoff: BackoffPolicy
 
@@ -95,7 +163,13 @@ export class DispatchLedger {
     this.clock = options.clock ?? systemClock
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS
     this.backoff = options.backoff ?? DEFAULT_BACKOFF_POLICY
-    this.tasks = new TaskStateMachine({ database: options.database, repositories: options.repositories, outbox: this.outbox })
+    this.globalConcurrency = options.globalConcurrency ?? DEFAULT_GLOBAL_CONCURRENCY
+    this.tasks = new TaskStateMachine({
+      database: options.database,
+      repositories: options.repositories,
+      outbox: this.outbox,
+      clock: this.clock,
+    })
   }
 
   private get repo() {
@@ -119,7 +193,10 @@ export class DispatchLedger {
   /**
    * Atomically claims a task for one attempt and moves it to `running`.
    * Idempotent: a second claim of the same (task, attempt) key returns the
-   * existing attempt with created=false and changes nothing.
+   * existing attempt with created=false and changes nothing. Global cap,
+   * per-profile cap and file-ownership exclusivity are re-checked inside the
+   * same IMMEDIATE transaction (so they also hold across connections /
+   * processes); a violation returns a `capacity` rejection, not an error.
    */
   claim(input: ClaimInput): ClaimResult {
     const key = dispatchIdempotencyKey(input.taskId, input.attempt)
@@ -153,6 +230,9 @@ export class DispatchLedger {
         throw new ForgeErrorImpl('CONFLICT', 'Task has exhausted its attempts.', { taskId: task.id, maxAttempts })
       }
 
+      const rejection = this.checkCapacity(task, workflow.projectId, input.assignment)
+      if (rejection) return { attempt: null, created: false, rejection }
+
       const at = this.clock.now()
       let attempt: DispatchAttempt
       try {
@@ -167,6 +247,8 @@ export class DispatchLedger {
           leaseExpiresAt: at + this.leaseMs,
           timeoutMs: input.assignment.budgets.timeoutMs,
           maxAttempts,
+          // Covers claim + provisioning; reset to a fresh budget once running.
+          deadlineAt: at + input.assignment.budgets.timeoutMs,
           at,
         })
       } catch (error) {
@@ -185,6 +267,29 @@ export class DispatchLedger {
     })
   }
 
+  private checkCapacity(task: Task, projectId: string, assignment: ActiveAssignment): CapacityRejection | null {
+    const occupancy = loadOccupancy(this.options.repositories, projectId)
+    if (occupancy.active.length >= this.globalConcurrency) {
+      return { reason: 'capacity', detail: 'global_cap', message: `global concurrency ${this.globalConcurrency} reached` }
+    }
+    const sameProfile = occupancy.active.filter((slot) => slot.profileId === assignment.profileId).length
+    if (sameProfile >= assignment.maxConcurrentInstances) {
+      return { reason: 'capacity', detail: 'profile_cap', message: `profile ${assignment.profileId} at ${sameProfile}` }
+    }
+    const conflict = findOwnershipConflict(
+      { taskId: task.id, taskType: task.taskType, fileOwnership: task.fileOwnership },
+      [...occupancy.active, ...occupancy.holders]
+    )
+    if (conflict) {
+      return {
+        reason: 'capacity',
+        detail: 'file_conflict',
+        message: `${conflict.pattern} overlaps ${conflict.otherPattern} (${conflict.otherTaskId})`,
+      }
+    }
+    return null
+  }
+
   markProvisioning(attemptId: string): DispatchAttempt | null {
     return this.repo.tryTransition(attemptId, 'claimed', 'provisioning', {}, this.clock.now())
   }
@@ -201,6 +306,7 @@ export class DispatchLedger {
     })
   }
 
+  /** Starts execution with a fresh deadline of budgets.timeoutMs. */
   markRunning(attemptId: string, from: 'claimed' | 'provisioning'): DispatchAttempt | null {
     const at = this.clock.now()
     const attempt = this.repo.getById(attemptId)
@@ -293,6 +399,54 @@ export class DispatchLedger {
     })
   }
 
+  /**
+   * A non-retryable failure (security / profile violation, contract
+   * violation, …) surfaced for `attemptId`, possibly AFTER it settled as
+   * timed_out / abandoned with a retry scheduled. Fail closed:
+   * - still active => settle failed with the non-retryable class;
+   * - terminal => reclassify it, revoke a pending retry (ready -> failed), or
+   *   fail the newer attempt that is already active for the task.
+   */
+  revokeRetry(attemptId: string, failureClass: DispatchFailureClass, reason: string): RevokeResult {
+    if (isRetryableFailure(failureClass)) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'revokeRetry requires a non-retryable failure class.', { failureClass })
+    }
+    return this.writeTx(() => {
+      const result: RevokeResult = { settledActive: false, revokedRetry: false, failedNewerAttemptId: null }
+      const attempt = this.repo.getById(attemptId)
+      if (!attempt) throw new ForgeErrorImpl('NOT_FOUND', 'Dispatch attempt not found.', { attemptId })
+      const safeReason = boundedReason(reason, failureClass)
+      if (isActiveDispatchState(attempt.state)) {
+        result.settledActive = this.settle({ attemptId, state: 'failed', failureClass, reason: safeReason }).settled
+        return result
+      }
+      if (attempt.state === 'succeeded' || attempt.state === 'cancelled') return result
+      this.repo.reclassifyTerminal(attemptId, failureClass, safeReason, this.clock.now())
+
+      const task = this.options.repositories.tasks.getById(attempt.taskId)
+      if (!task) return result
+      if (task.status === 'ready' && task.attemptCount === attempt.attempt) {
+        this.tasks.transition(task.id, 'ready', 'failed', {
+          reason: `retry revoked: ${failureClass}`,
+          patch: { failureReason: `${failureClass}: ${safeReason}` },
+        })
+        result.revokedRetry = true
+        return result
+      }
+      const newer = this.repo.activeForTask(task.id)
+      if (newer && newer.attempt > attempt.attempt) {
+        this.settle({
+          attemptId: newer.id,
+          state: 'failed',
+          failureClass,
+          reason: `attempt ${attempt.attempt} reported ${failureClass}: ${safeReason}`,
+        })
+        result.failedNewerAttemptId = newer.id
+      }
+      return result
+    })
+  }
+
   /** Cancels every active attempt of a task (ledger first, so late results are ignored). */
   cancelActiveForTask(taskId: string, reason: string): SettleResult[] {
     return this.writeTx(() => {
@@ -312,13 +466,18 @@ export class DispatchLedger {
     )
   }
 
-  /** Running past the per-attempt deadline => timed_out. */
+  /** Any active attempt (claimed / provisioning / running) past its deadline => timed_out. */
   expireOverdue(): SettleResult[] {
     return this.writeTx(() =>
       this.repo
         .listOverdue(this.clock.now())
         .map((attempt) =>
-          this.settle({ attemptId: attempt.id, state: 'timed_out', failureClass: 'timeout', reason: 'attempt deadline exceeded' })
+          this.settle({
+            attemptId: attempt.id,
+            state: 'timed_out',
+            failureClass: 'timeout',
+            reason: `attempt deadline exceeded while ${attempt.state}`,
+          })
         )
     )
   }

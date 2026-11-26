@@ -13,7 +13,10 @@ describe('patternsOverlap', () => {
     ['src/a', 'src/a/deep/file.ts', true], // directory ownership
     ['src/**', 'src/x/y/z.ts', true],
     ['src/**/*.ts', 'src/a/b.ts', true],
-    ['src/**/*.ts', 'src/a/b.css', false],
+    ['src/**/*.ts', 'src/a/b.css', true], // conservative: `src/a/b.css` may be a directory holding *.ts
+    ['src/**/*.ts', 'docs/a.css', false],
+    ['.github', '.github/workflows/ci.yml', true], // dot-directory owns its subtree
+    ['dir.v2', 'dir.v2/x.ts', true],
     ['src/*.ts', 'src/a/b.ts', false], // `*` does not cross a path separator
     ['src/*', 'src/a/b.ts', true], // `src/*` may name the directory `src/a`
     ['src/views/', 'src/views/x.tsx', true], // explicit directory
@@ -55,6 +58,8 @@ describe('findOwnershipConflict', () => {
   it('writing tasks without declared ownership are exclusive; read-only tasks own nothing', () => {
     expect(effectiveOwnership({ taskId: 'a', taskType: 'coding', fileOwnership: [] })).toEqual(['**'])
     expect(effectiveOwnership({ taskId: 'a', taskType: 'research', fileOwnership: [] })).toEqual([])
+    expect(effectiveOwnership({ taskId: 'a', taskType: 'testing', fileOwnership: [] })).toEqual(['**'])
+    expect(effectiveOwnership({ taskId: 'a', taskType: 'integration', fileOwnership: [] })).toEqual(['**'])
     expect(findOwnershipConflict({ taskId: 'a', taskType: 'coding', fileOwnership: [] }, [{ taskId: 'b', fileOwnership: ['x.ts'] }])).not.toBeNull()
     expect(findOwnershipConflict({ taskId: 'a', taskType: 'review', fileOwnership: [] }, [{ taskId: 'b', fileOwnership: ['x.ts'] }])).toBeNull()
   })

@@ -1,6 +1,15 @@
-import type { DispatchFailureClass, ForgeEvent, Worktree } from '../../src/shared/domain'
+import { z } from 'zod'
+import {
+  DispatchFailureClassSchema,
+  isRetryableFailure,
+  type CleanupWorktreeInput,
+  type CreateWorktreeInput,
+  type DispatchFailureClass,
+  type ForgeEvent,
+  type Worktree,
+} from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
-import type { CleanupWorktreeInput, CreateWorktreeInput } from '../../src/shared/domain'
+import { redact } from '../observability/logger'
 import type { Repositories } from '../persistence/repositories'
 
 /**
@@ -42,6 +51,18 @@ export interface TaskExecutionResult {
 }
 
 /**
+ * Runtime contract for executor results (executors are untrusted). Anything
+ * that does not parse is an `executor_contract_violation` (non-retryable).
+ */
+export const TaskExecutionResultSchema = z
+  .object({
+    outcome: z.enum(['succeeded', 'failed']),
+    summary: z.string().max(100_000),
+    failureClass: DispatchFailureClassSchema.optional(),
+  })
+  .strict()
+
+/**
  * Drives one attempt. Must honour `signal` (cancellation / timeout). A
  * succeeded outcome moves the task to `review`, never straight to `completed`.
  */
@@ -60,7 +81,11 @@ export interface WorktreeProvisioner {
   release(worktreeId: string): Promise<void>
 }
 
-/** Bound by the lead to the plan-approval service. Approval alone never starts execution. */
+/**
+ * Bound by the lead to the fingerprint-bound plan-approval service (task B+C).
+ * No default implementation is shipped on purpose. Approval alone never
+ * starts execution.
+ */
 export interface PlanApprovalGate {
   isApproved(workflowId: string): boolean
 }
@@ -78,11 +103,38 @@ export const systemClock: Clock = { now: () => Date.now() }
 
 const MAX_REASON_LENGTH = 2_000
 
+/**
+ * Redacts secrets (shared logger redaction) and bounds the length of any
+ * executor/provisioner-supplied text before it is persisted to tasks,
+ * dispatch_attempts or events.
+ */
 export function boundedReason(value: unknown, fallback = 'unknown failure'): string {
   const text = value instanceof Error ? value.message : typeof value === 'string' ? value : ''
-  const trimmed = text.trim()
+  const trimmed = String(redact(text.trim()))
   if (trimmed.length === 0) return fallback
   return trimmed.length > MAX_REASON_LENGTH ? `${trimmed.slice(0, MAX_REASON_LENGTH)}…` : trimmed
+}
+
+/**
+ * Inspects whatever an executor produced while being torn down (a rejection
+ * or a late result) and returns a NON-retryable failure class if it reveals
+ * one: explicit non-retryable classes, PERMISSION_DENIED, or a malformed
+ * result. Returns null when nothing non-retryable was observed.
+ */
+export function nonRetryableFromTeardown(
+  settled: { kind: 'result'; value: unknown } | { kind: 'error'; error: unknown }
+): { failureClass: DispatchFailureClass; reason: string } | null {
+  if (settled.kind === 'error') {
+    const classified = classifyExecutorError(settled.error)
+    return isRetryableFailure(classified.failureClass) ? null : classified
+  }
+  const parsed = TaskExecutionResultSchema.safeParse(settled.value)
+  if (!parsed.success) return { failureClass: 'executor_contract_violation', reason: 'malformed executor result during teardown' }
+  const failureClass = parsed.data.failureClass
+  if (parsed.data.outcome === 'failed' && failureClass && !isRetryableFailure(failureClass)) {
+    return { failureClass, reason: boundedReason(parsed.data.summary, failureClass) }
+  }
+  return null
 }
 
 /** Error an executor may throw to classify its failure explicitly. */
@@ -107,21 +159,6 @@ export function classifyExecutorError(error: unknown): { failureClass: DispatchF
     return { failureClass: 'security_violation', reason: boundedReason(error) }
   }
   return { failureClass: 'executor_error', reason: boundedReason(error, 'executor threw') }
-}
-
-/**
- * Conservative default gate over the existing approvals table: approved only
- * if a `plan` approval for the workflow has been approved (or consumed). The
- * lead may bind a richer gate (e.g. bound to the exact plan artifact hash).
- */
-export function createApprovalRecordPlanGate(repositories: Pick<Repositories, 'approvals'>): PlanApprovalGate {
-  return {
-    isApproved(workflowId: string): boolean {
-      return repositories.approvals
-        .listByWorkflow(workflowId)
-        .some((approval) => approval.actionType === 'plan' && (approval.status === 'approved' || approval.status === 'consumed'))
-    },
-  }
 }
 
 /** Minimal surface of WorktreeManager used by the adapter. */

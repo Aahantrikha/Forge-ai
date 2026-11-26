@@ -6,6 +6,7 @@ import {
   type DispatchAttempt,
   type DispatchAttemptState,
   type DispatchFailureClass,
+  type WorktreeDisposition,
 } from '../../../src/shared/domain'
 import { ForgeErrorImpl } from '../../../src/shared/errors'
 import type { ForgeDatabase } from '../database'
@@ -30,6 +31,7 @@ interface DispatchAttemptRow {
   lease_expires_at: number | null
   heartbeat_at: number | null
   timeout_ms: number
+  worktree_disposition: WorktreeDisposition | null
   max_attempts: number
   deadline_at: number | null
   retry_not_before: number | null
@@ -59,6 +61,7 @@ function map(row: DispatchAttemptRow): DispatchAttempt {
     leaseExpiresAt: row.lease_expires_at,
     heartbeatAt: row.heartbeat_at,
     timeoutMs: row.timeout_ms,
+    worktreeDisposition: row.worktree_disposition,
     maxAttempts: row.max_attempts,
     deadlineAt: row.deadline_at,
     retryNotBefore: row.retry_not_before,
@@ -82,6 +85,8 @@ export interface InsertDispatchAttemptInput {
   leaseExpiresAt: number
   timeoutMs: number
   maxAttempts: number
+  /** Deadline covering claim + provisioning (reset when the attempt starts running). */
+  deadlineAt: number
   at?: number
 }
 
@@ -196,15 +201,36 @@ export class DispatchRepository {
     ).map(map)
   }
 
-  /** Running attempts past their execution deadline. */
+  /** Active attempts (claimed / provisioning / running) past their deadline. */
   listOverdue(at: number): DispatchAttempt[] {
     return (
       this.store.db
         .prepare(
-          "SELECT * FROM dispatch_attempts WHERE state = 'running' AND deadline_at IS NOT NULL AND deadline_at <= ? ORDER BY created_at ASC"
+          `SELECT * FROM dispatch_attempts WHERE state IN ${ACTIVE_SQL} AND deadline_at IS NOT NULL AND deadline_at <= ? ORDER BY created_at ASC`
         )
         .all(at) as DispatchAttemptRow[]
     ).map(map)
+  }
+
+  /** Records what happened to a (terminal) attempt's worktree. */
+  setWorktreeDisposition(id: string, disposition: WorktreeDisposition, at: number = now()): void {
+    this.store.db
+      .prepare('UPDATE dispatch_attempts SET worktree_disposition = ?, updated_at = ? WHERE id = ?')
+      .run(disposition, at, id)
+  }
+
+  /**
+   * Re-classifies a TERMINAL attempt with a non-retryable failure discovered
+   * after it settled (e.g. a security violation reported during teardown).
+   * Clears any scheduled retry. Returns false if the attempt is still active.
+   */
+  reclassifyTerminal(id: string, failureClass: DispatchFailureClass, failureReason: string, at: number = now()): boolean {
+    const result = this.store.db
+      .prepare(
+        `UPDATE dispatch_attempts SET failure_class = ?, failure_reason = ?, retry_not_before = NULL, updated_at = ? WHERE id = ? AND state NOT IN ${ACTIVE_SQL}`
+      )
+      .run(failureClass, failureReason, at, id)
+    return result.changes > 0
   }
 
   /**
@@ -222,7 +248,7 @@ export class DispatchRepository {
           worktree_id, worktree_path, state, failure_class, failure_reason, result_summary,
           lease_owner, lease_expires_at, heartbeat_at, timeout_ms, max_attempts, deadline_at, retry_not_before,
           created_at, updated_at, started_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'claimed', NULL, NULL, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'claimed', NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL)
       `)
       .run(
         id,
@@ -238,6 +264,7 @@ export class DispatchRepository {
         timestamp,
         input.timeoutMs,
         input.maxAttempts,
+        input.deadlineAt,
         timestamp,
         timestamp
       )

@@ -5,11 +5,10 @@ import type { TaskType } from '../../src/shared/domain'
  *
  * Supported syntax: literal segments, `*` and `?` within a segment, `**` for
  * any number of segments. Character classes / brace sets are treated as `*`
- * (conservative). A pattern whose last segment has no dot (or ends in `/`)
- * also owns everything below it (directory ownership); a dotted last segment
- * is a file. Under that convention the check reports every real overlap and
- * may report false positives (serialising two tasks unnecessarily). A
- * directory whose name contains a dot must be written `dir.v2/` or `dir.v2/**`.
+ * (conservative). Every pattern P also owns P/** (a path may be a directory,
+ * e.g. `.github`). Two patterns conflict if either is a prefix-directory of
+ * the other or their globs overlap. The check reports every real overlap and
+ * may report false positives (serialising two tasks unnecessarily).
  * Invalid patterns (absolute, drive-letter, `..` traversal, empty) conflict
  * with everything.
  */
@@ -43,16 +42,14 @@ export function normalizeOwnershipPattern(pattern: string): string[] | null {
 }
 
 /**
- * Directory ownership: `dir/` and any last segment without a dot (`src/views`,
- * `src/*`, `**`, and — conservatively — `Makefile`) own their subtree. A last
- * segment containing a dot (`a.ts`, `*.ts`) is a file pattern.
+ * Every pattern P is treated as potentially owning P/** (directory
+ * ownership). File names cannot be told apart from directory names
+ * (`.github`, `.vscode`, `dir.v2`), so false positives are preferred over
+ * false negatives.
  */
 function parse(pattern: string): ParsedPattern {
   const segments = normalizeOwnershipPattern(pattern)
-  if (!segments) return { segments: null, ownsSubtree: true }
-  const last = segments[segments.length - 1]
-  const trailingSlash = /[\\/]\s*$/.test(pattern)
-  return { segments, ownsSubtree: trailingSlash || !last.includes('.') }
+  return { segments, ownsSubtree: true }
 }
 
 function escapeRegex(value: string): string {
@@ -147,7 +144,7 @@ export function patternsOverlap(left: string, right: string): boolean {
 }
 
 /** Task types that write to the repository and therefore need exclusive ownership. */
-const WRITING_TASK_TYPES: readonly TaskType[] = ['coding', 'integration']
+const WRITING_TASK_TYPES: readonly TaskType[] = ['coding', 'testing', 'integration']
 
 export interface OwnershipClaim {
   taskId: string

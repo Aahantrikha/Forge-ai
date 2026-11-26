@@ -26,7 +26,7 @@ function ledgerFor(h: Harness, overrides: Partial<ConstructorParameters<typeof D
 }
 
 function readyTask(h: Harness, id: string, maxAttempts = 3): void {
-  h.addTask({ id, maxAttempts })
+  h.addTask({ id, maxAttempts, fileOwnership: [`src/${id}.ts`] })
   h.context.repositories.tasks.transitionStatus(id, 'pending', 'ready')
 }
 
@@ -121,6 +121,7 @@ describe('DispatchLedger.claim', () => {
             leaseExpiresAt: 1,
             timeoutMs: 1,
             maxAttempts: 3,
+            deadlineAt: 1,
           })
         )
       ).toMatch(/^raw:SQLITE_CONSTRAINT/)

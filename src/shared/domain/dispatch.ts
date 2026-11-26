@@ -49,15 +49,39 @@ export const DispatchFailureClassSchema = z.enum([
   'cancelled',
   'security_violation',
   'profile_violation',
+  'configuration',
+  /** The executor broke the TaskExecutor contract (malformed / unknown result). */
+  'executor_contract_violation',
+  /** Unexpected control-plane error while driving an attempt (fail closed). */
+  'internal_error',
 ])
 export type DispatchFailureClass = z.infer<typeof DispatchFailureClassSchema>
 
-const NON_RETRYABLE_FAILURES: readonly DispatchFailureClass[] = ['cancelled', 'security_violation', 'profile_violation']
+export const NON_RETRYABLE_FAILURES: readonly DispatchFailureClass[] = [
+  'cancelled',
+  'security_violation',
+  'profile_violation',
+  'configuration',
+  'executor_contract_violation',
+  'internal_error',
+]
 
-/** Cancellation and security/profile violations are never retried. */
+/**
+ * Cancellation, security/profile violations, configuration errors, executor
+ * contract violations and internal errors are never retried automatically
+ * (fail closed); a human may still retry explicitly (failed -> ready).
+ */
 export function isRetryableFailure(failureClass: DispatchFailureClass): boolean {
   return !NON_RETRYABLE_FAILURES.includes(failureClass)
 }
+
+/**
+ * released: removed via WorktreeProvisioner.release (non-forced).
+ * retained_dirty: release refused because of uncommitted changes; kept, never force-removed.
+ * release_failed: release failed for another reason; eligible to be retried.
+ */
+export const WorktreeDispositionSchema = z.enum(['released', 'retained_dirty', 'release_failed'])
+export type WorktreeDisposition = z.infer<typeof WorktreeDispositionSchema>
 
 export const DispatchAttemptSchema = z.object({
   id: IdSchema,
@@ -78,6 +102,8 @@ export const DispatchAttemptSchema = z.object({
   leaseExpiresAt: TimestampSchema.nullable(),
   heartbeatAt: TimestampSchema.nullable(),
   timeoutMs: z.number().int().positive(),
+  /** What happened to this attempt's worktree once it was no longer needed. */
+  worktreeDisposition: WorktreeDispositionSchema.nullable(),
   /** Effective attempt bound snapshotted at claim time: min(task.maxAttempts, budgets.maxRetries + 1). */
   maxAttempts: z.number().int().positive(),
   deadlineAt: TimestampSchema.nullable(),

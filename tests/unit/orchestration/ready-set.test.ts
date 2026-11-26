@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeReadySet, DEPENDENCY_BLOCK_PREFIX, type ReadySetTask } from '../../../electron/orchestration/ready-set'
+import { computeDoomed, computeReadySet, DEPENDENCY_BLOCK_PREFIX, type ReadySetTask } from '../../../electron/orchestration/ready-set'
 import type { TaskStatus } from '../../../src/shared/domain'
 
 function t(id: string, status: TaskStatus, dependencies: string[] = [], extra: Partial<ReadySetTask> = {}): ReadySetTask {
@@ -65,6 +65,43 @@ describe('computeReadySet', () => {
     ])
     expect(result.block).toEqual([{ taskId: 'd', from: 'pending', reason: `${DEPENDENCY_BLOCK_PREFIX}b is failed` }])
     expect(result.ready).toEqual([])
+  })
+
+  it('blocks transitively in ONE evaluation: every descendant of a failed task is blocked', () => {
+    const result = computeReadySet([
+      t('a', 'failed'),
+      t('b', 'pending', ['a']),
+      t('c', 'pending', ['b']),
+      t('d', 'ready', ['c']),
+      t('e', 'pending', ['ghost']),
+      t('f', 'pending', ['e']),
+      t('ok', 'pending'),
+    ])
+    const blocked = Object.fromEntries(result.block.map((b) => [b.taskId, b.reason]))
+    expect(Object.keys(blocked).sort()).toEqual(['b', 'c', 'd', 'e', 'f'])
+    expect(blocked.b).toBe(`${DEPENDENCY_BLOCK_PREFIX}a is failed`)
+    expect(blocked.c).toMatch(/^dependency:b is blocked/)
+    expect(blocked.d).toMatch(/^dependency:c is blocked/)
+    expect(blocked.f).toMatch(/^dependency:e is blocked/)
+    expect(result.promote).toEqual([{ taskId: 'ok', from: 'pending' }])
+  })
+
+  it('an already dependency-blocked task blocks its dependents; a manual retry of the root un-dooms the chain', () => {
+    const doomed = computeDoomed([
+      t('a', 'failed'),
+      t('b', 'blocked', ['a'], { failureReason: `${DEPENDENCY_BLOCK_PREFIX}a is failed` }),
+      t('c', 'pending', ['b']),
+    ])
+    expect([...doomed.keys()].sort()).toEqual(['b', 'c'])
+
+    const afterRetry = computeReadySet([
+      t('a', 'ready'),
+      t('b', 'blocked', ['a'], { failureReason: `${DEPENDENCY_BLOCK_PREFIX}a is failed` }),
+      t('c', 'pending', ['b']),
+    ])
+    expect(afterRetry.block).toEqual([])
+    expect(afterRetry.promote).toEqual([]) // b waits for a to complete, then is promoted
+    expect(computeDoomed([t('a', 'running'), t('b', 'pending', ['a'])]).size).toBe(0)
   })
 
   it('blocks on missing dependencies', () => {

@@ -122,6 +122,12 @@ export class FakeProvisioner implements WorktreeProvisioner {
   readonly provisioned: Array<{ workflowId: string; taskId: string; role: string; worktreeId: string }> = []
   readonly released: string[] = []
   failNext: Error | null = null
+  /** Error thrown by release() (e.g. a CONFLICT for a dirty worktree). */
+  releaseError: Error | null = null
+  /** release() never settles (to test bounded shutdown). */
+  releaseHangs = false
+  /** Worktree id to return instead of a registered one (to provoke internal errors). */
+  returnUnregistered: string | null = null
 
   constructor(private readonly context: ForgeContext, private readonly root: string) {}
 
@@ -131,6 +137,7 @@ export class FakeProvisioner implements WorktreeProvisioner {
       this.failNext = null
       throw error
     }
+    if (this.returnUnregistered) return { worktreeId: this.returnUnregistered, path: path.join(this.root, 'ghost') }
     const id = globalThis.crypto.randomUUID()
     const worktreePath = path.join(this.root, 'worktrees', id)
     this.context.repositories.worktrees.create({
@@ -147,6 +154,8 @@ export class FakeProvisioner implements WorktreeProvisioner {
   }
 
   async release(worktreeId: string): Promise<void> {
+    if (this.releaseHangs) return new Promise<void>(() => undefined)
+    if (this.releaseError) throw this.releaseError
     this.released.push(worktreeId)
   }
 }
@@ -218,6 +227,8 @@ export function makeHarness(options: { dbDir?: string } = {}): Harness {
         ownerId: 'owner-test',
         autoTick: false,
         backoff: { baseMs: 0, maxMs: 0, factor: 2 },
+        abortGraceMs: 50,
+        shutdownTimeoutMs: 2_000,
         ...overrides,
       })
       schedulers.push(scheduler)
