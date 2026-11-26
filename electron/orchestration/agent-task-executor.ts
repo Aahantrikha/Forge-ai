@@ -547,7 +547,7 @@ export class AgentTaskExecutor implements TaskExecutor {
       // Exactly the strict E1 result shape.
       return { outcome: 'succeeded', summary }
     } catch (error) {
-      throw this.classify(error, signal, agentId)
+      throw this.classify(error, signal, agentId, commandFailures)
     } finally {
       offApproval()
       offFailure()
@@ -639,7 +639,12 @@ export class AgentTaskExecutor implements TaskExecutor {
     return providerSessionId ? monitor.isPoisoned(providerSessionId) : false
   }
 
-  private classify(error: unknown, signal: AbortSignal, agentId: string | null): TaskExecutionError {
+  private classify(
+    error: unknown,
+    signal: AbortSignal,
+    agentId: string | null,
+    commandFailures: CommandFailedNotice[] = []
+  ): TaskExecutionError {
     // After an abort the scheduler decides (cancelled / timed_out); report a
     // retryable class so a timeout is never turned into a non-retryable one.
     if (signal.aborted) {
@@ -649,6 +654,8 @@ export class AgentTaskExecutor implements TaskExecutor {
       return new TaskExecutionError('security_violation', 'The agent session was stopped by a security policy.')
     }
     if (error instanceof TaskExecutionError) return error
+    const denied = commandFailures.find((failure) => failure.code === 'PERMISSION_DENIED')
+    if (denied) return new TaskExecutionError('security_violation', `Command refused by policy: ${boundedReason(denied.message)}`)
     if (error instanceof ForgeErrorImpl) {
       if (error.code === 'PERMISSION_DENIED') {
         if (error.details && 'budget' in error.details) {
