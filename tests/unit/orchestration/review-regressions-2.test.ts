@@ -290,7 +290,11 @@ describe('re-review: worktree release never destroys uncommitted work (real git)
         return n === 1 ? { outcome: 'failed', summary: 'flaky' } : { outcome: 'succeeded', summary: 'ok' }
       },
     }
-    const lookup: AssignmentLookup = { getActiveAssignment: (taskId) => assignment({ assignmentId: `asg-${taskId}` }) }
+    // The attempt deadline also covers real `git worktree add` provisioning, so
+    // give this retention test a generous budget; it does not test timeouts.
+    const lookup: AssignmentLookup = {
+      getActiveAssignment: (taskId) => assignment({ assignmentId: `asg-${taskId}`, budgets: { timeoutMs: 45_000 } }),
+    }
     const scheduler = new ExecutionScheduler({
       database: env.context.database,
       repositories: repos,

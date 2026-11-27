@@ -10,7 +10,7 @@ import { WorkflowStateMachine } from '../../../electron/orchestration/workflow-s
 import { ApprovalService } from '../../../electron/security/approval-service'
 import { ForgeErrorImpl } from '../../../src/shared/errors'
 import { createGitFixture, removeDirectoryWithRetry } from '../git-worktrees/git-fixture'
-import { FakeApprovalGate, FakeAssignments, FakeExecutor } from '../../unit/orchestration/execution-harness'
+import { FakeApprovalGate, FakeAssignments, FakeExecutor, assignment } from '../../unit/orchestration/execution-harness'
 
 interface Env {
   base: string
@@ -112,7 +112,8 @@ describe('WorktreeManagerProvisioner over the existing WorktreeManager (temp git
     const scheduler = new ExecutionScheduler({
       database: env.context.database,
       repositories: env.context.repositories,
-      assignments: new FakeAssignments().set('task-1'),
+      // The attempt deadline also covers real `git worktree add`; not a timeout test.
+      assignments: new FakeAssignments().set('task-1', assignment({ budgets: { timeoutMs: 45_000 } })),
       executor,
       provisioner: env.provisioner,
       approvalGate: gate,
