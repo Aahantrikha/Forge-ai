@@ -38,11 +38,217 @@ const SIDE_EFFECT_TOOLS: ReadonlySet<ForgeToolName> = new Set(['write_file', 'ed
 const UNUSABLE_WORKTREE_STATUSES = new Set(['removing', 'removed', 'error'])
 
 export interface ForgeToolExecutorOptions {
-  repositories: Pick<Repositories, 'agents' | 'worktrees'>
+  /**
+   * `dispatch` is REQUIRED (review R-3): it lets the executor recognise an
+   * agent bound to a dispatch attempt, whose missing narrowing entry fails CLOSED.
+   */
+  repositories: Pick<Repositories, 'agents' | 'worktrees'> & { dispatch: Pick<Repositories['dispatch'], 'getByAgentId'> }
   toolRegistry?: ToolRegistry
   /** Late-bound so the composition root can wire AgentRuntime after construction. */
   getCommandRunner: () => CommandRunner | null
+  /** Per-agent Agent Profile narrowing. Defaults to the process-wide registry. */
+  narrowing?: AgentToolNarrowingRegistry
+  /** Where profile / scope refusals are published. Defaults to the process-wide channel. */
+  refusals?: ToolRefusalChannel
 }
+
+/** Why a worker's Forge tool call was refused by profile or scope enforcement. */
+export type ToolRefusalKind = 'profile_tool' | 'read_only' | 'scope' | 'narrowing_missing'
+
+export interface ToolRefusal {
+  agentId: string
+  workflowId: string
+  taskId: string | null
+  tool: ForgeToolName
+  kind: ToolRefusalKind
+  reason: string
+}
+
+export type ToolRefusalListener = (refusal: ToolRefusal) => void
+
+/**
+ * Process-wide channel for profile / scope refusals (task E2, m-5). It is
+ * independent of any narrowing registry instance, so a registry mismatch or a
+ * lost entry is still observed by the attempt's executor.
+ */
+export class ToolRefusalChannel {
+  private readonly listeners = new Set<ToolRefusalListener>()
+
+  on(listener: ToolRefusalListener): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  publish(refusal: ToolRefusal): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(Object.freeze({ ...refusal }))
+      } catch {
+        // Observers never change the refusal itself.
+      }
+    }
+  }
+}
+
+export const toolRefusals = new ToolRefusalChannel()
+
+function refused(kind: ToolRefusalKind, message: string): ForgeErrorImpl {
+  return new ForgeErrorImpl('PERMISSION_DENIED', message, { refusal: kind })
+}
+
+function refusalKindOf(error: unknown): ToolRefusalKind | null {
+  if (!(error instanceof ForgeErrorImpl) || error.code !== 'PERMISSION_DENIED') return null
+  const kind = error.details?.refusal
+  return kind === 'profile_tool' || kind === 'read_only' || kind === 'scope' || kind === 'narrowing_missing' ? kind : null
+}
+
+/** Re-throws an agent-path PERMISSION_DENIED as a classified refusal (message unchanged). */
+function asRefusal(error: unknown, fallback: ToolRefusalKind): unknown {
+  if (!(error instanceof ForgeErrorImpl) || error.code !== 'PERMISSION_DENIED' || refusalKindOf(error)) return error
+  const kind: ToolRefusalKind = /cannot use tool/.test(error.message) ? 'profile_tool' : fallback
+  return new ForgeErrorImpl('PERMISSION_DENIED', error.message, { ...(error.details ?? {}), refusal: kind })
+}
+
+/**
+ * Agent Profile narrowing of one running agent instance (task E2). It can
+ * only REMOVE capabilities on top of the agent record (whose availableTools
+ * and writableOwnership are already narrowed) and the worker ceiling.
+ */
+export interface AgentToolNarrowing {
+  /** Forge tools this agent may use: worker ceiling ∩ profile snapshot toolPermissions. */
+  allowedTools: readonly ForgeToolName[]
+  /** No writes and no commands at all. */
+  readOnly: boolean
+  /**
+   * Every write target must match at least one glob in EACH set (set
+   * intersection). An empty set means nothing is writable.
+   */
+  writableGlobSets: ReadonlyArray<readonly string[]>
+}
+
+function hasWildcard(value: string): boolean {
+  return /[*?]/.test(value)
+}
+
+/**
+ * Sound subset test for the ToolRegistry glob dialect: true only when EVERY
+ * path matched by `inner` is also matched by `outer`. Conservative: it
+ * returns false whenever it cannot prove containment.
+ */
+export function globSubsumes(outer: string, inner: string): boolean {
+  if (outer === inner) return true
+  if (outer === '**') return true
+  if (outer.endsWith('/**')) {
+    const prefix = outer.slice(0, -3)
+    // `P/**` matches exactly the paths that start with the literal "P/".
+    return prefix.length > 0 && !hasWildcard(prefix) && inner.startsWith(`${prefix}/`)
+  }
+  return false
+}
+
+/**
+ * A single glob list whose matches are a SUBSET of (a ∩ b): for every pair
+ * the narrower glob is kept when containment is provable; pairs that cannot
+ * be proven are dropped (fail closed — never wider than the true
+ * intersection). Persisted on the agent record so the ToolRegistry ownership
+ * check enforces the profile globs even without a narrowing entry.
+ */
+export function intersectGlobLists(a: readonly string[], b: readonly string[]): string[] {
+  const result: string[] = []
+  const add = (glob: string) => {
+    if (!result.includes(glob)) result.push(glob)
+  }
+  for (const left of a) {
+    for (const right of b) {
+      if (globSubsumes(left, right)) add(right)
+      else if (globSubsumes(right, left)) add(left)
+      else for (const glob of [...directoryTailIntersection(left, right), ...directoryTailIntersection(right, left)]) add(glob)
+    }
+  }
+  return result
+}
+
+/**
+ * Proves `P/**` ∩ `**\/T` (literal directory P, single-segment tail pattern T)
+ * = { `P/T`, `P/**\/T` } — EXACTLY the true intersection in this dialect:
+ * `**\/T` matches any path whose last segment matches T below at least one
+ * directory, and in this dialect `P/**\/T` needs an intermediate segment, so
+ * direct children are covered by `P/T`. Any other shape yields nothing.
+ */
+function directoryTailIntersection(directoryGlob: string, tailGlob: string): string[] {
+  if (!directoryGlob.endsWith('/**') || !tailGlob.startsWith('**/')) return []
+  const prefix = directoryGlob.slice(0, -3)
+  const tail = tailGlob.slice(3)
+  if (prefix.length === 0 || hasWildcard(prefix)) return []
+  if (tail.length === 0 || tail.includes('/') || tail.includes('**')) return []
+  return [`${prefix}/${tail}`, `${prefix}/**/${tail}`]
+}
+
+function globToRegExp(glob: string): RegExp {
+  const normalized = glob.replace(/\\/g, '/').replace(/^\.\//, '')
+  let pattern = ''
+  for (let index = 0; index < normalized.length; index += 1) {
+    const char = normalized[index]
+    if (char === '*') {
+      if (normalized[index + 1] === '*') {
+        pattern += '.*'
+        index += 1
+      } else {
+        pattern += '[^/]*'
+      }
+    } else if (char === '?') {
+      pattern += '[^/]'
+    } else {
+      pattern += char.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    }
+  }
+  return new RegExp(`^${pattern}$`)
+}
+
+/**
+ * True when a repository-relative path may be written under `narrowing`:
+ * never a protected path (.git, secrets), never for readOnly, and it must
+ * match every glob set. Same glob semantics as ToolRegistry ownership.
+ */
+export function isWritableUnderNarrowing(relativePath: string, narrowing: AgentToolNarrowing): boolean {
+  const normalized = relativePath.replace(/\\/g, '/')
+  if (normalized.length === 0 || normalized === '.' || isProtectedPath(normalized)) return false
+  if (normalized.split('/').some((segment) => segment === '..')) return false
+  if (narrowing.readOnly) return false
+  return narrowing.writableGlobSets.every((set) => set.some((glob) => globToRegExp(glob).test(normalized)))
+}
+
+/**
+ * Main-process registry of per-agent narrowing. Entries are frozen copies;
+ * the executor that created an agent registers it before the first prompt
+ * and removes it once the agent is terminal (a terminal agent can no longer
+ * use tools at all).
+ */
+export class AgentToolNarrowingRegistry {
+  private readonly entries = new Map<string, AgentToolNarrowing>()
+
+  set(agentId: string, narrowing: AgentToolNarrowing): void {
+    this.entries.set(
+      agentId,
+      Object.freeze({
+        allowedTools: Object.freeze([...narrowing.allowedTools]),
+        readOnly: narrowing.readOnly,
+        writableGlobSets: Object.freeze(narrowing.writableGlobSets.map((set) => Object.freeze([...set]))),
+      })
+    )
+  }
+
+  get(agentId: string): AgentToolNarrowing | null {
+    return this.entries.get(agentId) ?? null
+  }
+
+  delete(agentId: string): void {
+    this.entries.delete(agentId)
+  }
+}
+
+/** Shared by the OpencodeRuntime's executor and the AgentTaskExecutor (single main process). */
+export const sharedAgentToolNarrowing = new AgentToolNarrowingRegistry()
 
 interface Scope {
   root: string
@@ -120,9 +326,13 @@ export function isProtectedPath(relativePath: string): boolean {
  */
 export class ForgeToolExecutor {
   private readonly toolRegistry: ToolRegistry
+  private readonly narrowing: AgentToolNarrowingRegistry
+  private readonly refusals: ToolRefusalChannel
 
   constructor(private readonly options: ForgeToolExecutorOptions) {
     this.toolRegistry = options.toolRegistry ?? new ToolRegistry()
+    this.narrowing = options.narrowing ?? sharedAgentToolNarrowing
+    this.refusals = options.refusals ?? toolRefusals
   }
 
   async execute(tool: ForgeToolName, rawArgs: unknown, binding: SessionBinding): Promise<string> {
@@ -132,6 +342,26 @@ export class ForgeToolExecutor {
     if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw invalid('Tool arguments must be an object.')
     const args = rawArgs as Record<string, unknown>
     const scope = this.resolveScope(binding)
+    try {
+      return await this.dispatchTool(tool, args, scope)
+    } catch (error) {
+      const kind = scope.agent ? refusalKindOf(error) : null
+      if (scope.agent && kind) {
+        this.refusals.publish({
+          agentId: scope.agent.id,
+          workflowId: scope.agent.workflowId,
+          taskId: scope.agent.assignedTaskId,
+          tool,
+          kind,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      }
+      throw error
+    }
+  }
+
+  private async dispatchTool(tool: ForgeToolName, args: Record<string, unknown>, scope: Scope): Promise<string> {
+    if (scope.agent) this.assertProfileAllows(scope.agent, tool)
     if (scope.agent && SIDE_EFFECT_TOOLS.has(tool)) this.assertWorktreeRoot(scope.agent, scope.root)
 
     switch (tool) {
@@ -199,6 +429,16 @@ export class ForgeToolExecutor {
    * sessions are read-only and only need containment.
    */
   private authorize(scope: Scope, tool: ForgeToolName, input: string): { resolved: string; relative: string } {
+    if (!scope.agent) return this.authorizePath(scope, tool, input)
+    try {
+      return this.authorizePath(scope, tool, input)
+    } catch (error) {
+      // Every worker path refusal is a classified, published scope refusal.
+      throw asRefusal(error, 'scope')
+    }
+  }
+
+  private authorizePath(scope: Scope, tool: ForgeToolName, input: string): { resolved: string; relative: string } {
     const relativeInput = normalizeRelativePath(input)
     let guard: PathGuard
     try {
@@ -209,6 +449,7 @@ export class ForgeToolExecutor {
     const candidate = path.join(guard.getRoot(), relativeInput)
     let resolved: string
     if (scope.agent) {
+      if (tool === 'write_file' || tool === 'edit_file') this.assertWithinNarrowing(scope.agent, guard, candidate)
       // Present the registry with the canonical root so its own guard agrees with ours.
       const agent: Agent = {
         ...scope.agent,
@@ -227,6 +468,53 @@ export class ForgeToolExecutor {
     const relative = path.relative(guard.getRoot(), resolved)
     if (isProtectedPath(relative)) throw denied('This path is protected and cannot be accessed by tools.')
     return { resolved, relative: relative.replace(/\\/g, '/') || '.' }
+  }
+
+  /**
+   * E2 profile narrowing on the REAL resolved path (links followed), checked
+   * before the agent-record ownership check so its refusal is attributable.
+   */
+  private assertWithinNarrowing(agent: Agent, guard: PathGuard, candidate: string): void {
+    const narrowing = this.narrowing.get(agent.id)
+    if (!narrowing) return
+    let real: string
+    try {
+      real = guard.resolve(candidate)
+    } catch (error) {
+      if (error instanceof PathGuardError) throw refused('scope', 'Path is outside the workspace.')
+      throw error
+    }
+    const relative = path.relative(guard.getRoot(), real).replace(/\\/g, '/')
+    if (!isWritableUnderNarrowing(relative, narrowing)) {
+      throw refused('scope', `"${relative}" is outside this agent's writable scope (profile narrowing).`)
+    }
+  }
+
+  /**
+   * Agent Profile narrowing, enforced here in main and never by prompt: a
+   * tool the profile snapshot does not grant is refused even if the model
+   * calls it, and a read-only profile can neither write nor run commands.
+   * Fail CLOSED: an agent bound to a dispatch attempt must have a narrowing
+   * entry; without one every side-effect tool is refused.
+   */
+  private assertProfileAllows(agent: Agent, tool: ForgeToolName): void {
+    const narrowing = this.narrowing.get(agent.id)
+    if (!narrowing) {
+      if (SIDE_EFFECT_TOOLS.has(tool) && this.isAttemptBound(agent.id)) {
+        throw refused('narrowing_missing', `Tool "${tool}" refused: this task agent has no profile narrowing in force.`)
+      }
+      return
+    }
+    if (!narrowing.allowedTools.includes(tool)) {
+      throw refused('profile_tool', `Tool "${tool}" is not permitted by this agent's profile.`)
+    }
+    if (narrowing.readOnly && SIDE_EFFECT_TOOLS.has(tool)) {
+      throw refused('read_only', `Tool "${tool}" is not permitted for a read-only profile.`)
+    }
+  }
+
+  private isAttemptBound(agentId: string): boolean {
+    return this.options.repositories.dispatch.getByAgentId(agentId) !== null
   }
 
   private readFile(scope: Scope, args: Record<string, unknown>): string {
@@ -424,6 +712,8 @@ export class ForgeToolExecutor {
       args: rawArgs as string[],
       cwd: path.join(guard.getRoot(), normalizeRelativePath(cwdInput)),
     }
+    // APPROVAL_REQUIRED propagates: describeToolError turns it into the
+    // structured "approval pending" result the model sees (nothing executed).
     const job = await runner(scope.agent.id, command, {
       tool: 'execute_command',
       ...(approvalId ? { approvalId } : {}),
@@ -462,7 +752,16 @@ export function describeToolError(error: unknown): string {
   if (error instanceof ForgeErrorImpl) {
     const approvalId = typeof error.details?.approvalId === 'string' ? error.details.approvalId : null
     if (error.code === 'APPROVAL_REQUIRED' && approvalId) {
-      return `APPROVAL_REQUIRED: a human must approve this exact command. After approval, call run_command again with the identical arguments and approvalId "${approvalId}".`
+      // Structured "approval pending" result (E2 / finding 12): nothing ran,
+      // the agent is waiting (not failed), and the approval is single-use and
+      // bound to the exact command and scope.
+      return [
+        `APPROVAL_REQUIRED: a human must approve this exact command. After approval, call run_command again with the identical arguments and approvalId "${approvalId}".`,
+        'status: approval_pending',
+        `approvalId: ${approvalId}`,
+        'executed: false',
+        'Do not retry until Forge tells you the decision.',
+      ].join('\n')
     }
     if (error.code === 'PERMISSION_DENIED' || error.code === 'INVALID_ARGUMENT' || error.code === 'CONFLICT' || error.code === 'NOT_FOUND') {
       return `${error.code}: ${error.message}`

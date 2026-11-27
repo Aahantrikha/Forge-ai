@@ -5,6 +5,7 @@ import { MIGRATIONS as CHAT_HISTORY_MIGRATIONS } from './migrations/004-chat-his
 import { MIGRATIONS as AGENT_PROFILES_MIGRATIONS } from './migrations/005-agent-profiles'
 import { MIGRATIONS as EXECUTION_RELIABILITY_MIGRATIONS } from './migrations/006-execution-reliability'
 import { MIGRATIONS as EXECUTION_START_APPROVAL_MIGRATIONS } from './migrations/007-execution-start-approval'
+import { MIGRATIONS as ATTEMPT_RESULTS_MIGRATIONS } from './migrations/008-attempt-results'
 
 export const TABLES = [
   'projects',
@@ -39,6 +40,7 @@ export const MIGRATIONS = [
   ...AGENT_PROFILES_MIGRATIONS,
   ...EXECUTION_RELIABILITY_MIGRATIONS,
   ...EXECUTION_START_APPROVAL_MIGRATIONS,
+  ...ATTEMPT_RESULTS_MIGRATIONS,
 ]
 
 export {
@@ -49,4 +51,5 @@ export {
   AGENT_PROFILES_MIGRATIONS,
   EXECUTION_RELIABILITY_MIGRATIONS,
   EXECUTION_START_APPROVAL_MIGRATIONS,
+  ATTEMPT_RESULTS_MIGRATIONS,
 }

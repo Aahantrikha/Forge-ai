@@ -13,7 +13,8 @@ import { OpencodeServerSupervisor } from './server-supervisor'
 export interface OpencodeRuntimeOptions {
   /** Forge-owned directory (under userData). Nothing from a user repository lives here. */
   rootDirectory: string
-  repositories: Pick<Repositories, 'agents' | 'worktrees'>
+  /** `dispatch` lets the tool executor fail closed for attempt-bound agents without narrowing (E2 R-3). */
+  repositories: Pick<Repositories, 'agents' | 'worktrees' | 'dispatch'>
   recordSecurity: (record: SecurityRecord) => void
   binaryPath?: string
   pollIntervalMs?: number

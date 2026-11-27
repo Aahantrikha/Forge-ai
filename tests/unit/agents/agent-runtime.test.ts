@@ -22,6 +22,7 @@ import type { LocalExecutionService } from '../../../electron/execution/local-ex
 import type { WorktreeManager } from '../../../electron/execution/worktree-manager'
 import { ModelGateway } from '../../../electron/models/model-gateway'
 import { ProviderRegistry } from '../../../electron/models/provider-registry'
+import { ApprovalService } from '../../../electron/security/approval-service'
 import type { CommandPolicy } from '../../../electron/security/command-policy'
 import { FakeProviderAdapter, type FakeProviderBehavior } from '../models/fake-provider'
 
@@ -273,7 +274,10 @@ describe('AgentRuntime', () => {
     expect(gateway.listSessions()).toHaveLength(0)
   })
 
-  it('records real provider usage and completes execution', async () => {
+  // E2 / finding 12: execute() used to complete the agent as soon as the
+  // prompt was ACCEPTED, so every later Forge tool call was refused. A run now
+  // completes only on the provider's terminal event, so these tests emit it.
+  it('records real provider usage and completes execution on the terminal event', async () => {
     const { runtime, fake, context, request } = createHarness({}, {
       onPrompt: (options, provider) => {
         provider.emitUsage(options.sessionId, {
@@ -282,6 +286,7 @@ describe('AgentRuntime', () => {
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
         })
+        provider.emitDone(options.sessionId)
       },
     })
 
@@ -295,6 +300,87 @@ describe('AgentRuntime', () => {
     expect(fake.submitCalls[0]).toMatchObject({ agentId: agent.id, prompt: 'Do the task' })
   })
 
+  it('keeps the agent running after the prompt is accepted, until the terminal event (finding 12)', async () => {
+    let sessionId = ''
+    const { runtime, fake, context, request } = createHarness({}, {
+      onPrompt: (options) => {
+        sessionId = options.sessionId
+      },
+    })
+    const agent = await runtime.spawn(request())
+
+    const execution = runtime.execute(agent.id, 'Do the task')
+    await vi.waitFor(() => expect(fake.submitCalls).toHaveLength(1))
+    // The prompt was accepted; the agent is still running and may still use tools.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(context.repositories.agents.getById(agent.id)?.status).toBe('running')
+
+    fake.emitText(sessionId, 'all done')
+    fake.emitDone(sessionId)
+    await expect(execution).resolves.toMatchObject({ status: 'completed' })
+
+    const ran = await runtime.spawn(request())
+    const run = runtime.run(ran.id, 'Second agent')
+    await vi.waitFor(() => expect(fake.submitCalls).toHaveLength(2))
+    fake.emitText(sessionId, 'partial ')
+    fake.emitText(sessionId, 'text')
+    fake.emitDone(sessionId)
+    await expect(run).resolves.toMatchObject({ text: 'partial text', truncated: false })
+    // run() never completes the agent by itself; the caller decides.
+    expect(context.repositories.agents.getById(ran.id)?.status).toBe('running')
+  })
+
+  it('fails the agent on a provider error event and on the run timeout (cancelling through the provider)', async () => {
+    const { runtime, fake, context, request } = createHarness({}, {
+      onPrompt: (options, provider) => {
+        if (options.prompt === 'error') provider.emitError(options.sessionId, 'model refused')
+      },
+    })
+    const errored = await runtime.spawn(request())
+    await expect(runtime.run(errored.id, 'error')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' })
+    expect(context.repositories.agents.getById(errored.id)?.status).toBe('failed')
+
+    const slow = await runtime.spawn(request())
+    await expect(runtime.run(slow.id, 'never ends', { timeoutMs: 50 })).rejects.toMatchObject({ code: 'TIMEOUT' })
+    expect(context.repositories.agents.getById(slow.id)?.status).toBe('failed')
+    expect(fake.cancelCalls.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('aborting a run cancels it through the provider and leaves the teardown to the caller', async () => {
+    const { runtime, fake, context, request } = createHarness()
+    const agent = await runtime.spawn(request())
+    const controller = new AbortController()
+    const run = runtime.run(agent.id, 'long task', { signal: controller.signal })
+    await vi.waitFor(() => expect(fake.submitCalls).toHaveLength(1))
+    controller.abort(new Error('cancelled by test'))
+    await expect(run).rejects.toMatchObject({ code: 'CONFLICT' })
+    expect(fake.cancelCalls).toHaveLength(1)
+    // Not failed: the aborting caller (AgentTaskExecutor) terminates it.
+    expect(context.repositories.agents.getById(agent.id)?.status).toBe('running')
+  })
+
+  it('stops an in-flight run whose live usage exceeds the token budget', async () => {
+    const { runtime, fake, context, request } = createHarness({ runWatchdogMs: 20 }, {
+      onPrompt: (options, provider) => {
+        provider.emitUsage(options.sessionId, { inputTokens: 500, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
+      },
+    })
+    const agent = await runtime.spawn(
+      request({
+        dynamicProfile: dynamicProfile({
+          executionLimits: { timeoutMs: 60_000, tokenBudget: 10, maxRetries: 1, maxRecursionDepth: 1 },
+        }),
+      })
+    )
+    await expect(runtime.run(agent.id, 'burn tokens')).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+      details: expect.objectContaining({ budget: 10 }),
+    })
+    expect(fake.cancelCalls).toHaveLength(1)
+    expect(context.repositories.agents.getById(agent.id)?.status).toBe('failed')
+    expect(context.repositories.agents.getById(agent.id)?.failureReason).toContain('Token budget exceeded')
+  })
+
   it('fails an agent that exceeds its token budget', async () => {
     const { runtime, context, request } = createHarness({}, {
       onPrompt: (options, provider) => {
@@ -304,6 +390,7 @@ describe('AgentRuntime', () => {
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
         })
+        provider.emitDone(options.sessionId)
       },
     })
 
@@ -318,6 +405,34 @@ describe('AgentRuntime', () => {
     await expect(runtime.execute(agent.id, 'Exceed budget')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
     expect(context.repositories.agents.getById(agent.id)?.status).toBe('failed')
     expect(context.repositories.agents.getById(agent.id)?.failureReason).toContain('Token budget exceeded')
+  })
+
+  // Review m-3: an agent left `waiting` by the legacy execute() IPC path (or a
+  // crashed executor) must not stay waiting forever.
+  it('sweeps waiting agents nobody drives: no pending approval, or idle past the approval TTL', async () => {
+    const { runtime, agentRegistry, context, request } = createHarness({ heartbeatTimeoutMs: 1_000, approvalWaitTtlMs: 60_000, maxConcurrentPerWorkflow: 10 })
+    const approvals = new ApprovalService(context.repositories, context.events)
+    const park = async (heartbeatAgoMs: number, withApproval: boolean) => {
+      const agent = await runtime.spawn(request())
+      runtime.wait(agent.id)
+      if (withApproval) {
+        approvals.requestForCommand({ workflowId: 'wf-1', agentId: agent.id, command: testCommand(context.repositories.projects.getById('project-1')!.path) })
+      }
+      agentRegistry.register({ ...agentRegistry.require(agent.id), heartbeatAt: Date.now() - heartbeatAgoMs })
+      return agent.id
+    }
+    const noApproval = await park(5_000, false)
+    const pendingRecent = await park(5_000, true)
+    const pendingPastTtl = await park(120_000, true)
+    const fresh = await park(10, false)
+
+    const swept = runtime.sweepStale().map((agent) => agent.id)
+
+    expect(swept.sort()).toEqual([noApproval, pendingPastTtl].sort())
+    expect(context.repositories.agents.getById(noApproval)?.failureReason).toContain('no pending approval')
+    expect(context.repositories.agents.getById(pendingPastTtl)?.failureReason).toContain('approval TTL')
+    expect(context.repositories.agents.getById(pendingRecent)?.status).toBe('waiting')
+    expect(context.repositories.agents.getById(fresh)?.status).toBe('waiting')
   })
 
   it('detects stale running agents during sweeps', async () => {
@@ -460,7 +575,13 @@ describe('AgentRuntime worktree and command execution', () => {
     }
   })
 
-  it('propagates APPROVAL_REQUIRED without starting an execution and fails the agent', async () => {
+  // E2 / finding 12 (updated expectation, justified): APPROVAL_REQUIRED used
+  // to FAIL the agent, so an approved command could never be run by it. It
+  // now moves the agent to `waiting` and notifies listeners (the task
+  // executor moves the task to awaiting_approval). What is unchanged and still
+  // asserted: the error still propagates (the tool call gets the structured
+  // approval-pending result), nothing is executed, and CommandPolicy decides.
+  it('propagates APPROVAL_REQUIRED without starting an execution and parks the agent in waiting', async () => {
     const approvalError = new ForgeErrorImpl('APPROVAL_REQUIRED', 'Command requires approval.', {
       approvalId: 'appr-2',
     })
@@ -471,6 +592,10 @@ describe('AgentRuntime worktree and command execution', () => {
       commandPolicy: policy.policy,
     })
     const agent = await runtime.spawn(request())
+    const notices: unknown[] = []
+    const failures: unknown[] = []
+    runtime.onApprovalRequired((notice) => notices.push(notice))
+    runtime.onCommandFailed((notice) => failures.push(notice))
 
     await expect(runtime.runCommand(agent.id, testCommand(dir))).rejects.toMatchObject({
       code: 'APPROVAL_REQUIRED',
@@ -478,8 +603,48 @@ describe('AgentRuntime worktree and command execution', () => {
     })
 
     expect(executions.calls).toHaveLength(0)
+    expect(policy.calls).toHaveLength(1)
+    expect(context.repositories.agents.getById(agent.id)?.status).toBe('waiting')
+    expect(context.repositories.agents.getById(agent.id)?.failureReason).toBeNull()
+    expect(notices).toEqual([{ agentId: agent.id, workflowId: 'wf-1', taskId: null, approvalId: 'appr-2' }])
+    expect(failures).toEqual([])
+  })
+
+  it('still fails the agent on an APPROVAL_REQUIRED error that carries no valid approval id', async () => {
+    const executions = executionFake()
+    const policy = policyFake({ authorizeError: new ForgeErrorImpl('APPROVAL_REQUIRED', 'Command requires approval.') })
+    const { runtime, context, request, dir } = createHarness({
+      executionService: executions.service,
+      commandPolicy: policy.policy,
+    })
+    const agent = await runtime.spawn(request())
+    await expect(runtime.runCommand(agent.id, testCommand(dir))).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' })
     expect(context.repositories.agents.getById(agent.id)?.status).toBe('failed')
-    expect(context.repositories.agents.getById(agent.id)?.failureReason).toContain('approval')
+  })
+
+  it('an approved re-issue from a waiting agent runs the command with the approval id', async () => {
+    let calls = 0
+    const executions = executionFake()
+    const policy = {
+      authorize(_agent: unknown, command: StructuredCommand, options: { approvalId?: string }) {
+        calls += 1
+        if (!options.approvalId) {
+          throw new ForgeErrorImpl('APPROVAL_REQUIRED', 'needs approval', { approvalId: 'appr-9' })
+        }
+        return { cwd: command.cwd, command, hash: 'h', approval: { id: options.approvalId } as Approval }
+      },
+    } as unknown as CommandPolicy
+    const { runtime, context, request, dir } = createHarness({ executionService: executions.service, commandPolicy: policy })
+    const agent = await runtime.spawn(request())
+
+    await expect(runtime.runCommand(agent.id, testCommand(dir))).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' })
+    expect(context.repositories.agents.getById(agent.id)?.status).toBe('waiting')
+    await expect(runtime.runCommand(agent.id, testCommand(dir), { approvalId: 'appr-9' })).resolves.toMatchObject({
+      status: 'completed',
+    })
+    expect(calls).toBe(2)
+    expect(executions.calls).toHaveLength(1)
+    expect(executions.calls[0]).toMatchObject({ approvalId: 'appr-9' })
   })
 
   it('fails the agent when execution rejects', async () => {

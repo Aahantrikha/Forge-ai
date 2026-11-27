@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import {
   DispatchAttemptSchema,
   canTransitionDispatchAttempt,
@@ -73,6 +74,42 @@ function map(row: DispatchAttemptRow): DispatchAttempt {
 }
 
 const ACTIVE_SQL = "('claimed','provisioning','running')"
+
+const COMMIT_SHA = /^[0-9a-f]{40,64}$/
+
+/** Repository-relative, forward-slash paths; bounded. */
+export const AttemptChangedFilesSchema = z
+  .array(z.string().min(1).max(4_096).refine((value) => !value.includes('\0') && !value.includes('\\')))
+  .max(100_000)
+
+export interface AttemptResultInput {
+  agentId: string
+  modelId: string
+  baseCommit: string
+  headCommit: string
+  changedFiles: string[]
+}
+
+/** Result facts recorded on dispatch_attempts by migration 008. */
+export interface AttemptResult {
+  agentId: string | null
+  modelId: string | null
+  baseCommit: string | null
+  headCommit: string | null
+  changedFiles: string[] | null
+}
+
+interface AttemptResultRow {
+  agent_id: string | null
+  model_id: string | null
+  base_commit: string | null
+  head_commit: string | null
+  changed_files_json: string | null
+}
+
+export function isCommitSha(value: unknown): value is string {
+  return typeof value === 'string' && COMMIT_SHA.test(value)
+}
 
 export interface InsertDispatchAttemptInput {
   workflowId: string
@@ -347,6 +384,84 @@ export class DispatchRepository {
       )
       .run(at, leaseExpiresAt, at, id, leaseOwner)
     return result.changes > 0
+  }
+
+  /**
+   * Links the attempt to its running agent instance and records the exact
+   * model id (and the worktree base commit) BEFORE the agent is prompted, so
+   * the model used is on record even if the run fails. Only an active attempt
+   * may be linked, and only once (an agent link is never replaced).
+   */
+  recordAttemptAgent(
+    id: string,
+    input: { agentId: string; modelId: string; baseCommit: string },
+    at: number = now()
+  ): boolean {
+    if (!isCommitSha(input.baseCommit)) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'baseCommit must be a full commit hash.', { attemptId: id })
+    }
+    if (!input.agentId || !input.modelId) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'agentId and modelId are required.', { attemptId: id })
+    }
+    const result = this.store.db
+      .prepare(
+        `UPDATE dispatch_attempts SET agent_id = ?, model_id = ?, base_commit = ?, updated_at = ? WHERE id = ? AND agent_id IS NULL AND state IN ${ACTIVE_SQL}`
+      )
+      .run(input.agentId, input.modelId, input.baseCommit, at, id)
+    return result.changes > 0
+  }
+
+  /**
+   * Records the result facts of an attempt's Forge-owned commit. Requires the
+   * agent link written by recordAttemptAgent (same agent and base commit) and
+   * an attempt that is still active: a cancelled / timed-out attempt never
+   * gets a result recorded.
+   */
+  recordAttemptResult(id: string, input: AttemptResultInput, at: number = now()): boolean {
+    if (!isCommitSha(input.headCommit) || !isCommitSha(input.baseCommit)) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Commits must be full commit hashes.', { attemptId: id })
+    }
+    const files = AttemptChangedFilesSchema.parse(input.changedFiles)
+    const result = this.store.db
+      .prepare(
+        `UPDATE dispatch_attempts SET head_commit = ?, changed_files_json = ?, updated_at = ?
+         WHERE id = ? AND agent_id = ? AND model_id = ? AND base_commit = ? AND head_commit IS NULL AND state IN ${ACTIVE_SQL}`
+      )
+      .run(input.headCommit, JSON.stringify(files), at, id, input.agentId, input.modelId, input.baseCommit)
+    return result.changes > 0
+  }
+
+  /** Result facts of an attempt, or null when the attempt does not exist. */
+  getAttemptResult(id: string): AttemptResult | null {
+    const row = this.store.db
+      .prepare(
+        'SELECT agent_id, model_id, base_commit, head_commit, changed_files_json FROM dispatch_attempts WHERE id = ?'
+      )
+      .get(id) as AttemptResultRow | undefined
+    if (!row) return null
+    let changedFiles: string[] | null = null
+    if (row.changed_files_json !== null) {
+      const parsed = AttemptChangedFilesSchema.safeParse(JSON.parse(row.changed_files_json))
+      if (!parsed.success) {
+        throw new ForgeErrorImpl('INTERNAL', 'Attempt changed-files record is malformed.', { attemptId: id })
+      }
+      changedFiles = parsed.data
+    }
+    return {
+      agentId: row.agent_id,
+      modelId: row.model_id,
+      baseCommit: row.base_commit,
+      headCommit: row.head_commit,
+      changedFiles,
+    }
+  }
+
+  /** The attempt whose running agent instance is `agentId`, if any. */
+  getByAgentId(agentId: string): DispatchAttempt | null {
+    const row = this.store.db.prepare('SELECT * FROM dispatch_attempts WHERE agent_id = ?').get(agentId) as
+      | DispatchAttemptRow
+      | undefined
+    return row ? map(row) : null
   }
 
   /** Concurrency slots currently held per profile id. */
