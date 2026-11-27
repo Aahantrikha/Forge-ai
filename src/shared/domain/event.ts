@@ -68,6 +68,15 @@ export const EventTypeSchema = z.enum([
   'assignment:policy_updated',
   'profile:version_created',
   'profile:status_changed',
+  // Task W: pipeline wiring (dispatch attempts, verification, integration, merge).
+  'task:attempt_started',
+  'task:attempt_finished',
+  'verification:completed',
+  'integration:completed',
+  'integration:blocked',
+  'merge:completed',
+  /** Worker (task agent) provider activity, bounded + redacted. Ephemeral: never persisted. */
+  'agent:activity',
 ])
 
 export type EventType = z.infer<typeof EventTypeSchema>

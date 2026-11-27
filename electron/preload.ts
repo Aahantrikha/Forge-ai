@@ -203,6 +203,39 @@ const api: ForgeApi = {
     list: () => invokeForge(IpcChannels.projectList),
     register: () => invokeForge(IpcChannels.projectRegister),
   },
+  // Task W: one explicit function per channel; arguments are validated again in main.
+  verification: {
+    getProfile: (request) => invokeForge(IpcChannels.verificationGetProfile, request),
+    saveProfile: (request) => invokeForge(IpcChannels.verificationSaveProfile, request),
+    approveProfile: (request) => invokeForge(IpcChannels.verificationApproveProfile, request),
+  },
+  task: {
+    getDetail: (request) => invokeForge(IpcChannels.taskGetDetail, request),
+    getDiff: (request) => invokeForge(IpcChannels.taskGetDiff, request),
+    getLogs: (request) => invokeForge(IpcChannels.taskGetLogs, request),
+    retry: (request) => invokeForge(IpcChannels.taskRetry, request),
+  },
+  integration: {
+    get: (request) => invokeForge(IpcChannels.integrationGet, request),
+    getDiff: (request) => invokeForge(IpcChannels.integrationGetDiff, request),
+    reintegrate: (request) => invokeForge(IpcChannels.integrationReintegrate, request),
+  },
+  merge: {
+    get: (request) => invokeForge(IpcChannels.mergeGet, request),
+    approve: (request) => invokeForge(IpcChannels.mergeApprove, request),
+    execute: (request) => invokeForge(IpcChannels.mergeExecute, request),
+    reject: (request) => invokeForge(IpcChannels.mergeReject, request),
+  },
+  approval: {
+    history: (request) => invokeForge(IpcChannels.approvalHistory, request ?? {}),
+  },
+  report: {
+    get: (request) => invokeForge(IpcChannels.reportGet, request),
+  },
+  settings: {
+    getDefaultModel: () => invokeForge(IpcChannels.settingsGetDefaultModel),
+    setDefaultModel: (request) => invokeForge(IpcChannels.settingsSetDefaultModel, request),
+  },
   events: {
     onForgeEvent: (listener: (event: ForgeEvent) => void) => {
       const wrapped = (_event: IpcRendererEvent, event: ForgeEvent) => listener(event)

@@ -103,7 +103,11 @@ export function registerWorkflowIpc(ipc: IpcMainLike, deps: WorkflowIpcDependenc
   route(IpcChannels.workflowGet, IpcArgs.workflowGet, ([request]) =>
     services.review.getWorkflowDetail(request.workflowId, services.createPlan.isPlanning(request.workflowId))
   )
-  route(IpcChannels.workflowGetPlan, IpcArgs.workflowGetPlan, ([request]) => services.review.getPlan(request.workflowId))
+  route(IpcChannels.workflowGetPlan, IpcArgs.workflowGetPlan, ([request]) => ({
+    ...services.review.getPlan(request.workflowId),
+    // Task W: report whether main runs the real dispatch pipeline.
+    dispatchEnabled: services.control.dispatchEnabled,
+  }))
   route(IpcChannels.workflowApprovePlan, IpcArgs.workflowApprovePlan, ([request]) =>
     services.review.approve(request.workflowId, request.planFingerprint)
   )

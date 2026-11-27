@@ -2,6 +2,7 @@ import type {
   CancelPlanningResult,
   RenewExecutionApprovalResult,
   Task,
+  TaskRetryResult,
   WorkflowStatus,
   WorkflowControlResult,
   WorkflowStartExecutionResult,
@@ -12,15 +13,31 @@ import type { TypedEventBus } from '../coordination/event-bus'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
 import type { CreatePlanCommand } from './create-plan-command'
-import { ExecutionStartApprovals, type ExecutionBinding } from './execution-start-gate'
+import { effectiveMaxAttempts } from './dispatch-ledger'
+import { ExecutionStartApprovals, type ExecutionBinding, type ExecutionStartGate } from './execution-start-gate'
 import { displayText, type HumanConfirmation, type HumanConfirmationKind, type HumanConfirmationRequest } from './human-confirmation'
 import type { PlanReviewService } from './plan-review-service'
-import { TaskExecutionError, type TaskExecutor, type WorktreeProvisioner } from './ports'
+import { TaskExecutionError, type PlanApprovalGate, type TaskExecutor, type WorktreeProvisioner } from './ports'
 import { ExecutionScheduler } from './scheduler'
 
 export const DISPATCH_DISABLED_NOTE =
   'Execution started: the workflow is executing and its ready set was computed, but agent dispatch is not wired yet ' +
   '(a later task). No task was dispatched, no worktree was created and no agent was started.'
+
+export const DISPATCH_ENABLED_NOTE =
+  'Execution started: ready tasks are dispatched to isolated worktrees within the concurrency limits; ' +
+  'each attempt is verified independently before it counts as completed.'
+
+/** Failure classes a human retry may NOT override: policy violations stay final. */
+const NON_OVERRIDABLE_FAILURES = new Set(['security_violation', 'profile_violation'])
+
+/** Gates handed to the scheduler factory (task W). */
+export interface SchedulerGates {
+  /** B+C fingerprint-bound plan approval (E1 PlanApprovalGate). */
+  planApprovalGate: PlanApprovalGate
+  /** B+C ExecutionStartGate: consulted before every claim (fail closed). */
+  claimGate: ExecutionStartGate
+}
 
 const TERMINAL_TASK_STATUSES = new Set<Task['status']>(['completed', 'cancelled'])
 const RUNNING_STATUSES = new Set<WorkflowStatus>(['executing', 'paused'])
@@ -49,6 +66,11 @@ export interface WorkflowControlServiceOptions {
   /** Main-owned native confirmation for start, renewal and running-workflow assignment changes. */
   confirmation: HumanConfirmation
   onError?: (error: unknown, context: string) => void
+  /**
+   * Task W: builds the REAL scheduler (createExecutionServices) once the gates
+   * exist. Without it the zero-capacity, dispatch-disabled scheduler is used.
+   */
+  createScheduler?: (gates: SchedulerGates) => ExecutionScheduler
 }
 
 function boundedUserReason(reason: string | undefined, fallback: string): string {
@@ -66,6 +88,7 @@ export class WorkflowControlService {
   readonly scheduler: ExecutionScheduler
   /** ExecutionStartGate (plan fingerprint + exact active assignment set, human-confirmed). */
   readonly executionApprovals: ExecutionStartApprovals
+  private readonly enabled: boolean
 
   constructor(private readonly options: WorkflowControlServiceOptions) {
     this.executionApprovals = new ExecutionStartApprovals({
@@ -74,7 +97,15 @@ export class WorkflowControlService {
       events: options.events,
       review: options.review,
     })
-    this.scheduler = new ExecutionScheduler({
+    this.enabled = Boolean(options.createScheduler)
+    this.scheduler = options.createScheduler
+      ? options.createScheduler({ planApprovalGate: options.review, claimGate: this.executionApprovals })
+      : this.disabledScheduler()
+  }
+
+  private disabledScheduler(): ExecutionScheduler {
+    const options = this.options
+    return new ExecutionScheduler({
       database: options.database,
       repositories: options.repositories,
       assignments: createAssignmentLookup(options.repositories.taskAssignments),
@@ -89,8 +120,9 @@ export class WorkflowControlService {
     })
   }
 
-  get dispatchEnabled(): false {
-    return false
+  /** True when the real dispatch pipeline is wired (task W). */
+  get dispatchEnabled(): boolean {
+    return this.enabled
   }
 
   private requireWorkflow(workflowId: string) {
@@ -100,7 +132,7 @@ export class WorkflowControlService {
   }
 
   private result(workflowId: string): WorkflowControlResult {
-    return { workflow: this.requireWorkflow(workflowId), dispatchEnabled: false }
+    return { workflow: this.requireWorkflow(workflowId), dispatchEnabled: this.enabled }
   }
 
   /** Throws unless the workflow may start (state + plan approval); returns tasks still unassigned. */
@@ -139,7 +171,7 @@ export class WorkflowControlService {
     const titles = this.planTitles(workflowId)
     const unassigned = this.startBlockers(workflowId, titles)
     if (unassigned.length > 0) {
-      return { started: false, reason: 'unassigned_tasks', unassignedTasks: unassigned, dispatchEnabled: false }
+      return { started: false, reason: 'unassigned_tasks', unassignedTasks: unassigned, dispatchEnabled: this.enabled }
     }
 
     // Main-owned confirmation of exactly what will be authorized: each task ->
@@ -149,7 +181,7 @@ export class WorkflowControlService {
     // Re-validate after the dialog: nothing displayed may have changed.
     this.assertStartable(workflowId)
     const binding = this.executionApprovals.currentBinding(workflowId)
-    if (!confirmed) return { started: false, reason: 'user_declined', dispatchEnabled: false }
+    if (!confirmed) return { started: false, reason: 'user_declined', dispatchEnabled: this.enabled }
     if (binding.hash !== shown.hash) {
       throw new ForgeErrorImpl('CONFLICT', 'The plan or its assignments changed while confirming; review them and start again.', { workflowId })
     }
@@ -164,7 +196,7 @@ export class WorkflowControlService {
       this.executionApprovals.revoke(workflowId, `Execution start failed (approval ${approval.id}).`)
       throw error
     }
-    if (tick.dispatched.length > 0) {
+    if (!this.enabled && tick.dispatched.length > 0) {
       // Unreachable with a zero-capacity scheduler; fail loudly if it ever happens.
       throw new ForgeErrorImpl('INTERNAL', 'Dispatch is disabled but an attempt was claimed.', { workflowId })
     }
@@ -174,9 +206,9 @@ export class WorkflowControlService {
       workflow: this.requireWorkflow(workflowId),
       readyTaskIds: tasks.filter((task) => task.status === 'ready').map((task) => task.id),
       blockedTaskIds: tasks.filter((task) => task.status === 'blocked').map((task) => task.id),
-      dispatchedCount: 0,
-      dispatchEnabled: false,
-      note: DISPATCH_DISABLED_NOTE,
+      dispatchedCount: tick.dispatched.length,
+      dispatchEnabled: this.enabled,
+      note: this.enabled ? DISPATCH_ENABLED_NOTE : DISPATCH_DISABLED_NOTE,
     }
   }
 
@@ -187,7 +219,7 @@ export class WorkflowControlService {
       .map((assignment) => {
         const profile = assignment.profileSnapshot.profile
         const flags = [profile.filesystem.readOnly ? 'read-only' : 'writes files', ...(profile.toolPermissions.includes('run_command') ? ['run_command'] : [])]
-        return `� ${displayText(titles.get(assignment.taskId) ?? assignment.taskId, 80)} -> ${displayText(profile.name, 60)}@v${assignment.profileVersion} [${flags.join(', ')}]`
+        return `• ${displayText(titles.get(assignment.taskId) ?? assignment.taskId, 80)} -> ${displayText(profile.name, 60)}@v${assignment.profileVersion} [${flags.join(', ')}]`
       })
     const more = binding.assignments.length - lines.length
     const verb = kind === 'start_execution' ? 'Start execution' : 'Confirm the assignment set'
@@ -197,7 +229,7 @@ export class WorkflowControlService {
       message: `${verb}: ${binding.assignments.length} task(s) will be authorized to run with these agent profiles.`,
       detail: [
         ...lines,
-        ...(more > 0 ? [`� and ${more} more`] : []),
+        ...(more > 0 ? [`… and ${more} more`] : []),
         '',
         `Plan fingerprint: ${binding.planFingerprint.slice(0, 12)}`,
         'Any later assignment change requires a new confirmation before further tasks can start.',
@@ -282,10 +314,76 @@ export class WorkflowControlService {
     return this.result(workflowId)
   }
 
+  /**
+   * paused -> executing. Task W: the ExecutionStartGate is checked here too:
+   * if the plan or the assignment set changed while paused, the human must
+   * re-confirm (renew-execution-approval) before the workflow may resume.
+   */
   async resume(workflowId: string, actor = 'user'): Promise<WorkflowControlResult> {
-    this.requireWorkflow(workflowId)
+    const workflow = this.requireWorkflow(workflowId)
+    if (workflow.status === 'paused' && !this.executionApprovals.isApproved(workflowId)) {
+      throw new ForgeErrorImpl('APPROVAL_REQUIRED', 'The plan or its assignments changed; confirm the current assignment set before resuming.', {
+        workflowId,
+        reason: 'execution_not_approved',
+      })
+    }
     await this.scheduler.resumeWorkflow(workflowId, actor)
     return this.result(workflowId)
+  }
+
+  /** Why a human retry of `taskId` is not allowed, or null. */
+  private retryBlocker(taskId: string): { task: Task; problem: string | null; reason: string | null } {
+    const task = this.options.repositories.tasks.getById(taskId)
+    if (!task) throw new ForgeErrorImpl('NOT_FOUND', 'Task does not exist.', { taskId })
+    const workflow = this.requireWorkflow(task.workflowId)
+    if (task.status !== 'failed') return { task, problem: `Only a failed task can be retried (it is "${task.status}").`, reason: 'not_failed' }
+    if (!['executing', 'blocked', 'paused'].includes(workflow.status) || workflow.cancelRequestedAt) {
+      return { task, problem: `The workflow is "${workflow.status}"; tasks can only be retried while it runs.`, reason: 'workflow_not_running' }
+    }
+    const latest = this.options.repositories.dispatch.latestForTask(task.id)
+    if (latest?.failureClass && NON_OVERRIDABLE_FAILURES.has(latest.failureClass)) {
+      return { task, problem: `The last attempt failed with ${latest.failureClass}; a policy violation cannot be retried.`, reason: 'policy_violation' }
+    }
+    const assignment = createAssignmentLookup(this.options.repositories.taskAssignments).getActiveAssignment(task.id)
+    if (!assignment) return { task, problem: 'The task has no active assignment.', reason: 'unassigned' }
+    const maxAttempts = effectiveMaxAttempts(task, assignment)
+    if (task.attemptCount >= maxAttempts) {
+      return { task, problem: `The task used all ${maxAttempts} attempt(s) its budget allows.`, reason: 'attempts_exhausted' }
+    }
+    return { task, problem: null, reason: null }
+  }
+
+  /**
+   * forge:task:retry — explicit human retry (failed -> ready) of a task that
+   * still has attempts left. Policy violations are never retried. Main shows
+   * a native confirmation; nothing changes unless the human confirms.
+   */
+  async retryTask(taskId: string, actor = 'user'): Promise<TaskRetryResult> {
+    const before = this.retryBlocker(taskId)
+    if (before.problem) throw new ForgeErrorImpl('CONFLICT', before.problem, { taskId, reason: before.reason })
+    const title = this.planTitles(before.task.workflowId).get(taskId) ?? before.task.objective
+    const latest = this.options.repositories.dispatch.latestForTask(taskId)
+    const confirmed = await this.options.confirmation.confirm({
+      kind: 'retry_task',
+      title: 'Retry task',
+      message: `Retry the failed task "${displayText(title, 160)}"?`,
+      detail: [
+        `Attempts used: ${before.task.attemptCount}`,
+        latest?.failureClass ? `Last failure: ${latest.failureClass}${latest.failureReason ? ` — ${displayText(latest.failureReason, 300)}` : ''}` : null,
+        '',
+        'A new agent instance runs the task again in a fresh worktree with the same assigned profile.',
+      ]
+        .filter((line): line is string => line !== null)
+        .join('\n'),
+      confirmLabel: 'Retry task',
+    })
+    const after = this.retryBlocker(taskId)
+    if (!confirmed) return { retried: false, reason: 'user_declined', task: after.task }
+    if (after.problem) throw new ForgeErrorImpl('CONFLICT', after.problem, { taskId, reason: after.reason })
+    this.scheduler.tasks.transition(taskId, 'failed', 'ready', { reason: 'retry requested by user', actor, patch: { failureReason: null } })
+    this.scheduler.workflows.recompute(after.task.workflowId)
+    await this.scheduler.tick(after.task.workflowId)
+    return { retried: true, task: this.options.repositories.tasks.getById(taskId)! }
   }
 
   /** Cancels any non-terminal workflow. A planning workflow has its planner run aborted. */

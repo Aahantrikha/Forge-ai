@@ -43,6 +43,30 @@ import type { ModelCatalogEntry, ModelUsageSummary } from './model'
 import type {
   AcceptSuggestionRequest,
   Agent,
+  ApprovalHistoryEntry,
+  ApprovalHistoryRequest,
+  ApproveVerificationProfileRequest,
+  ApproveVerificationProfileResult,
+  DefaultModelSetting,
+  DeliveryReportReadModel,
+  DiffReadModel,
+  IntegrationReadModel,
+  IntegrationReintegrateResult,
+  LogsReadModel,
+  MergeApproveResult,
+  MergeExecuteResult,
+  MergeReadModel,
+  MergeRejectRequest,
+  ProjectRef,
+  SaveVerificationProfileRequest,
+  SetDefaultModelRequest,
+  TaskDetailReadModel,
+  TaskDiffRequest,
+  TaskLogsRequest,
+  TaskRef,
+  TaskRetryResult,
+  VerificationProfileReadModel,
+  VerificationProfileView,
   AgentProfile,
   AgentProfileVersionSummary,
   ApprovePlanRequest,
@@ -235,6 +259,26 @@ export const IpcChannels = {
   // Project channels (M5.2-H)
   projectList: 'forge:project:list',
   projectRegister: 'forge:project:register',
+
+  // Task W: verification / task detail / integration / merge / approvals / report / settings
+  verificationGetProfile: 'forge:verification:get-profile',
+  verificationSaveProfile: 'forge:verification:save-profile',
+  verificationApproveProfile: 'forge:verification:approve-profile',
+  taskGetDetail: 'forge:task:get-detail',
+  taskGetDiff: 'forge:task:get-diff',
+  taskGetLogs: 'forge:task:get-logs',
+  taskRetry: 'forge:task:retry',
+  integrationGet: 'forge:integration:get',
+  integrationGetDiff: 'forge:integration:get-diff',
+  integrationReintegrate: 'forge:integration:reintegrate',
+  mergeGet: 'forge:merge:get',
+  mergeApprove: 'forge:merge:approve',
+  mergeExecute: 'forge:merge:execute',
+  mergeReject: 'forge:merge:reject',
+  approvalHistory: 'forge:approval:history',
+  reportGet: 'forge:report:get',
+  settingsGetDefaultModel: 'forge:settings:get-default-model',
+  settingsSetDefaultModel: 'forge:settings:set-default-model',
 } as const
 
 export type IpcChannel = (typeof IpcChannels)[keyof typeof IpcChannels]
@@ -370,6 +414,46 @@ export interface ForgeApi {
     list(): Promise<ProjectView[]>
     /** Opens the native folder picker in main; returns null if cancelled. No path crosses the boundary either way. */
     register(): Promise<ProjectView | null>
+  }
+  /** Task W. Every approving action shows a native confirmation in main; the renderer only asks. */
+  verification: {
+    getProfile(request: ProjectRef): Promise<VerificationProfileReadModel>
+    /** Records a NEW, unapproved profile version. */
+    saveProfile(request: SaveVerificationProfileRequest): Promise<VerificationProfileView>
+    /** Main lists the exact commands in a native confirmation. */
+    approveProfile(request: ApproveVerificationProfileRequest): Promise<ApproveVerificationProfileResult>
+  }
+  task: {
+    getDetail(request: TaskRef): Promise<TaskDetailReadModel>
+    getDiff(request: TaskDiffRequest): Promise<DiffReadModel>
+    getLogs(request: TaskLogsRequest): Promise<LogsReadModel>
+    /** failed -> ready, only if allowed; native confirmation. */
+    retry(request: TaskRef): Promise<TaskRetryResult>
+  }
+  integration: {
+    get(request: WorkflowRef): Promise<IntegrationReadModel>
+    getDiff(request: WorkflowRef): Promise<DiffReadModel>
+    /** Re-integrates on the current target head; native confirmation. */
+    reintegrate(request: WorkflowRef): Promise<IntegrationReintegrateResult>
+  }
+  merge: {
+    get(request: WorkflowRef): Promise<MergeReadModel>
+    /** Main builds the binding from live git state and shows a native confirmation. */
+    approve(request: WorkflowRef): Promise<MergeApproveResult>
+    /** Re-validates everything; never pushes. */
+    execute(request: WorkflowRef): Promise<MergeExecuteResult>
+    reject(request: MergeRejectRequest): Promise<{ rejected: boolean; approvalId: string }>
+  }
+  approval: {
+    history(request?: ApprovalHistoryRequest): Promise<ApprovalHistoryEntry[]>
+  }
+  report: {
+    get(request: WorkflowRef): Promise<DeliveryReportReadModel>
+  }
+  settings: {
+    getDefaultModel(): Promise<DefaultModelSetting>
+    /** Validated against the live model list; an unavailable model is refused. */
+    setDefaultModel(request: SetDefaultModelRequest): Promise<DefaultModelSetting>
   }
   events: {
     /** Subscribe to durable, enriched Forge domain events from the main process. */

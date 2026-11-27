@@ -15,7 +15,6 @@ import { LocalExecutionService } from './execution/local-execution-service'
 import { WorktreeManager } from './execution/worktree-manager'
 import { IpcArgs, validateArgs } from './ipc/validation'
 import { registerWorkflowIpc } from './ipc/workflow-ipc'
-import { createWorkflowServices } from './orchestration/workflow-services'
 import { isPlannerProviderEvent } from './orchestration/create-plan-command'
 import { createDialogConfirmation } from './orchestration/human-confirmation'
 import { ModelGateway } from './models/model-gateway'
@@ -26,6 +25,20 @@ import { ApprovalService } from './security/approval-service'
 import { promptForApproval } from './security/approval-prompt'
 import { CommandPolicy } from './security/command-policy'
 import { createForgeContext, disposeForgeContext } from './context'
+import { AgentActivityRouter } from './ipc/agent-activity'
+import { registerApprovalPrompts } from './ipc/approval-routing'
+import { DefaultModelSettings } from './ipc/default-model-settings'
+import { registerPipelineIpc } from './ipc/pipeline-ipc'
+import { resolveUserDataOverride } from './ipc/user-data'
+import { createPipelineServices } from './orchestration/workflow-services'
+import { OpencodeReviewer, type ReviewerAdapter } from './verification/opencode-reviewer'
+import type { AgentEvent } from '../src/shared/agent'
+
+// Task W: FORGE_USER_DATA_DIR (absolute) redirects userData BEFORE anything
+// below opens the database, the log or the OpenCode runtime. Used by smoke
+// tests so they never touch the real %APPDATA%\Forge AI\forge.db.
+const userDataOverride = resolveUserDataOverride(process.env)
+if (userDataOverride) app.setPath('userData', userDataOverride)
 
 const logPath = path.join(app.getPath('userData'), 'electron-debug.log')
 try {
@@ -111,15 +124,44 @@ const opencodeRuntime = new OpencodeRuntime({
     forge.events.emit(securityRecordToEvent(record))
   },
 })
-modelGateway
-  .getRegistry()
-  .register(new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event), opencodeRuntime))
+const opencodeAdapter = new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event), opencodeRuntime)
+modelGateway.getRegistry().register(opencodeAdapter)
 const agentService = new AgentService(() => win, modelGateway, chatHistoryService)
+
+// Task W: the independent reviewer runs on the hardened OpenCode stack (read-only
+// `chat` profile rooted at the task worktree). Its sessions are Forge-internal:
+// their raw output never leaves main.
+const reviewerSessions = new Set<string>()
+const reviewerListeners = new Set<(event: AgentEvent) => void>()
+const reviewerAdapter: ReviewerAdapter = {
+  createSession: async (options) => {
+    const session = await opencodeAdapter.createSession(options)
+    reviewerSessions.add(session.id)
+    return session
+  },
+  submitPrompt: (options) => opencodeAdapter.submitPrompt(options),
+  cancel: (sessionId) => opencodeAdapter.cancel(sessionId),
+}
+const activityRouter = new AgentActivityRouter({
+  sendActivity: (event) => {
+    if (win && !win.isDestroyed()) win.webContents.send(IpcChannels.forgeEvent, event)
+  },
+  sendChat: (event) => agentService.broadcastEvent(event),
+  isInternalSession: (sessionId) => reviewerSessions.has(sessionId),
+})
 modelGateway.setEventSink((event) => {
-  // Planner sessions (workflow-bound, no agent) stream raw model output that
-  // must never reach the renderer: only the validated, persisted plan does.
+  for (const listener of reviewerListeners) {
+    try {
+      listener(event)
+    } catch {
+      // a reviewer listener failure never affects routing
+    }
+  }
+  // Planner output is dropped (only the validated plan reaches the renderer),
+  // reviewer output stays in main, worker (task agent) events become bounded,
+  // redacted agent:activity events, and chat events go to the chat view.
   if (isPlannerProviderEvent(event)) return
-  agentService.broadcastEvent(event)
+  activityRouter.route(event)
 })
 const agentRegistry = new AgentRegistry()
 const agentFactory = new AgentFactory(forge.repositories, modelGateway, forge.events, forge.logger)
@@ -130,20 +172,14 @@ const trustedSpawnRequestBuilder = new TrustedSpawnRequestBuilder(forge.reposito
 const artifactDirectory = path.join(userDataPath, 'artifacts')
 const approvalService = new ApprovalService(forge.repositories, forge.events)
 const commandPolicy = new CommandPolicy(approvalService)
-// M5.2-H: trusted create-plan, plan review/approval (bound to E1's
-// PlanApprovalGate), profiles and assignments. Seeds built-in profiles and
-// fails planning runs orphaned by a previous process (both idempotent).
-// Plan approval, execution start and running-workflow assignment changes are
-// confirmed by the human in a native dialog owned by main (same model as the
-// approval:required flow below); the renderer can only ask.
-const workflowServices = createWorkflowServices({
-  context: forge,
-  gateway: modelGateway,
-  confirmation: createDialogConfirmation(
-    (options, parent) => (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options)),
-    () => (win && !win.isDestroyed() ? win : null)
-  ),
-})
+// Plan approval, execution start, running-workflow assignment changes, task
+// retry, verification-profile and merge approvals are confirmed by the human in
+// a native dialog owned by main; the renderer can only ask.
+const humanConfirmation = createDialogConfirmation(
+  (options, parent) => (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options)),
+  () => (win && !win.isDestroyed() ? win : null)
+)
+const defaultModelSettings = new DefaultModelSettings(userDataPath, modelGateway)
 const worktreeManager = new WorktreeManager({
   repositories: forge.repositories,
   events: forge.events,
@@ -177,26 +213,58 @@ const agentRuntime = new AgentRuntime(
 // CommandPolicy -> ApprovalService -> LocalExecutionService path as every other command.
 opencodeRuntime.setCommandRunner((agentId, command, options) => agentRuntime.runCommand(agentId, command, options))
 const heartbeatSweep = setInterval(() => agentRuntime.sweepStale(), 30_000)
+
+// Task W composition: B+C workflow services + the REAL execution core
+// (createExecutionServices: AgentTaskExecutor, WorktreeManagerProvisioner, D1
+// assignment lookup, B+C plan approval gate, ExecutionStartGate checked before
+// every claim) + F verification / integration / merge + the PipelineCoordinator.
+// Startup recovery and orphan reaping run inside createPipelineServices BEFORE
+// the scheduler exists; the monitor and the coordinator start in whenReady.
+// Called exactly once, before any agent can be spawned.
+const pipelineServices = createPipelineServices({
+  context: forge,
+  gateway: modelGateway,
+  confirmation: humanConfirmation,
+  runtime: agentRuntime,
+  models: modelGateway,
+  worktreeManager,
+  execution: localExecutionService,
+  approvals: approvalService,
+  reviewer: {
+    // The reviewer uses the current default model when it is an OpenCode model (read per review).
+    review: (request) => {
+      const model = defaultModelSettings.get()
+      return new OpencodeReviewer({
+        adapter: reviewerAdapter,
+        subscribe: (listener) => {
+          reviewerListeners.add(listener)
+          return () => reviewerListeners.delete(listener)
+        },
+        ...(model.providerId === 'opencode' ? { modelId: model.modelId } : {}),
+      }).review(request)
+    },
+  },
+  defaultModel: defaultModelSettings.liveRef(),
+  securityMonitor: opencodeRuntime.mediator,
+  artifactDirectory: path.join(artifactDirectory, 'verification'),
+})
+const workflowServices = pipelineServices
+
 forge.events.on('*', (event) => win?.webContents.send(IpcChannels.forgeEvent, event))
 
 // Approvals are decided only here, in the trusted main process. The renderer
 // still receives the read-only approval event for display, but exposing a
-// decide API would let a compromised renderer approve its own actions.
-forge.events.on('approval:required', (event) => {
-  const approvalId =
-    event.correlationId ??
-    (typeof event.payload.approvalId === 'string' ? event.payload.approvalId : null)
-  if (!approvalId) return
-  const approval = forge.repositories.approvals.getById(approvalId)
-  if (!approval || approval.status !== 'pending') return
-
-  void promptForApproval(approval, dialog, win)
-    .then((decision) => {
-      approvalService.decide(approval.id, decision, 'user', null, approval.actionPayloadHash)
-    })
-    .catch((error: unknown) => {
-      debugLog(`approval prompt failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
+// decide API would let a compromised renderer approve its own actions. Command
+// approvals raised by task agents (run_command) take exactly this path; F's
+// quiet verifier approvals (requestedBy "verifier:…") are skipped.
+const unregisterApprovalPrompts = registerApprovalPrompts({
+  events: forge.events,
+  approvals: forge.repositories.approvals,
+  prompt: (approval) => promptForApproval(approval, dialog, win),
+  decide: (approval, decision) => {
+    approvalService.decide(approval.id, decision, 'user', null, approval.actionPayloadHash)
+  },
+  onError: (error) => debugLog(`approval prompt failed: ${error instanceof Error ? error.message : String(error)}`),
 })
 
 function isSameDirectory(a: string, b: string): boolean {
@@ -394,6 +462,46 @@ function registerIpcHandlers() {
     pickProjectDirectory: async () => (await workspaceService.openFolder())?.workspace.path ?? null,
     log: (event, fields) => forge.logger.warn(event, fields),
   })
+
+  // Task W channels (verification / task detail / integration / merge /
+  // approvals / report / settings); see electron/ipc/pipeline-ipc.ts.
+  registerPipelineIpc(ipcMain, {
+    services: pipelineServices,
+    repositories: forge.repositories,
+    confirmation: humanConfirmation,
+    settings: defaultModelSettings,
+    log: (event, fields) => forge.logger.warn(event, fields),
+  })
+}
+
+const SHUTDOWN_TIMEOUT_MS = 15_000
+let shutdownPromise: Promise<void> | null = null
+
+/**
+ * Clean, bounded shutdown: stop new pipeline work, abort planner runs, shut
+ * the scheduler down (running attempts stay active and are recovered at the
+ * next start), stop executions, dispose the OpenCode runtime, then close the
+ * database. Never waits longer than SHUTDOWN_TIMEOUT_MS.
+ */
+function shutdown(): Promise<void> {
+  if (shutdownPromise) return shutdownPromise
+  shutdownPromise = (async () => {
+    clearInterval(heartbeatSweep)
+    unregisterApprovalPrompts()
+    activityRouter.dispose()
+    const steps = (async () => {
+      await pipelineServices.dispose().catch((error: unknown) => debugLog(`pipeline dispose failed: ${String(error)}`))
+      workspaceService.dispose()
+      await agentService.dispose().catch(() => undefined)
+      localExecutionService.dispose()
+      await opencodeRuntime.dispose().catch((error: unknown) => debugLog(`opencode dispose failed: ${String(error)}`))
+    })()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([steps, new Promise<void>((resolve) => (timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS)))])
+    if (timer) clearTimeout(timer)
+    disposeForgeContext(forge)
+  })()
+  return shutdownPromise
 }
 
 function setupApplicationMenu() {
@@ -550,16 +658,12 @@ function createWindow() {
 // for applications and their menu bar to stay active until the user quits
 // explicitly with Cmd + Q.
 app.on('window-all-closed', () => {
-  clearInterval(heartbeatSweep)
-  void workflowServices.dispose()
-  workspaceService.dispose()
-  void agentService.dispose()
-  localExecutionService.dispose()
-  disposeForgeContext(forge)
-  if (process.platform !== 'darwin') {
-    app.quit()
-    win = null
-  }
+  void shutdown().finally(() => {
+    if (process.platform !== 'darwin') {
+      app.quit()
+      win = null
+    }
+  })
 })
 
 app.on('activate', () => {
@@ -573,4 +677,7 @@ app.whenReady().then(() => {
   setupApplicationMenu()
   registerIpcHandlers()
   createWindow()
+  // Starts the stuck-attempt monitor and the pipeline coordinator (re-drives
+  // persisted verification / integration work) and re-ticks running workflows.
+  void pipelineServices.start().catch((error: unknown) => debugLog(`pipeline start failed: ${String(error)}`))
 })

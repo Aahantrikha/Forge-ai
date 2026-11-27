@@ -7,7 +7,16 @@
  * be authorized and records the decision only on an explicit confirm.
  */
 
-export type HumanConfirmationKind = 'approve_plan' | 'start_execution' | 'assignment_change' | 'renew_execution'
+export type HumanConfirmationKind =
+  | 'approve_plan'
+  | 'start_execution'
+  | 'assignment_change'
+  | 'renew_execution'
+  // Task W
+  | 'retry_task'
+  | 'approve_verification_profile'
+  | 'approve_merge'
+  | 'reintegrate'
 
 export interface HumanConfirmationRequest {
   kind: HumanConfirmationKind
