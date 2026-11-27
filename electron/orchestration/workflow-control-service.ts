@@ -256,6 +256,10 @@ export class WorkflowControlService {
       throw new ForgeErrorImpl('CONFLICT', 'Assignments changed while confirming; review them and confirm again.', { workflowId })
     }
     this.executionApprovals.record(binding, 'Assignment set re-confirmed by user.')
+    // The pre-claim gate is open again: dispatch what is ready now (task W).
+    if (this.enabled) {
+      void this.scheduler.tick(workflowId).catch((error: unknown) => this.options.onError?.(error, 'renew-tick'))
+    }
     return { workflowId, executionApproved: true }
   }
 

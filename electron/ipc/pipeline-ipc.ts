@@ -113,7 +113,7 @@ function short(sha: string | null | undefined): string {
 export function sanitizeValue(value: unknown, depth = 0): unknown {
   if (value === null || typeof value === 'number' || typeof value === 'boolean') return value
   if (typeof value === 'string') return scrubText(value, MAX_DETAIL_TEXT)
-  if (depth >= 5) return undefined
+  if (depth >= 10) return undefined
   if (Array.isArray(value)) return value.slice(0, 200).map((item) => sanitizeValue(item, depth + 1))
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {}
