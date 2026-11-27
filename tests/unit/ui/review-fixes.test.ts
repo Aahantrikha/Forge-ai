@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { normalizeVerificationProfile, type IntegrationView, type LogEntryView, type MergeView } from '../../../src/app/view-models/contract'
 import { parseGitHeaderPaths, parseUnifiedDiff } from '../../../src/app/view-models/diff'
-import { applyLogsPage, createRequestGate, cursorFor, initialLogsState, MAX_LOG_ENTRIES } from '../../../src/app/view-models/logs'
+import { parseIssueString } from '../../../src/app/view-models/errors'
+import { applyLogsPage, createRequestGate, cursorFor, initialLogsState, MAX_LOG_ENTRIES, retryMode, shouldQueue } from '../../../src/app/view-models/logs'
 import { mergeActions } from '../../../src/app/view-models/merge'
 import { emptyProfileForm, parseSecondsToMs, validateProfileForm } from '../../../src/app/view-models/profile-form'
 
@@ -61,6 +62,41 @@ describe('F-3 logs paging reducer', () => {
     const newer = gate.begin('t2')
     expect(gate.isCurrent(newTask)).toBe(false)
     expect(gate.isCurrent(newer)).toBe(true)
+  })
+})
+
+describe('R-1 failed first logs load is retried', () => {
+  it('ticks / deferred / manual retries request page 1 until a page has loaded, then refresh the tail', () => {
+    const fresh = initialLogsState('t1')
+    expect(retryMode(fresh)).toBe('first')
+    const loaded = applyLogsPage(fresh, 'first', null, { entries: [], nextCursor: null, total: null })
+    expect(retryMode(loaded)).toBe('refresh')
+  })
+  it('first-page and refresh requests are queued while one is in flight; "more" is not', () => {
+    expect(shouldQueue('first')).toBe(true)
+    expect(shouldQueue('refresh')).toBe(true)
+    expect(shouldQueue('more')).toBe(false)
+  })
+})
+
+describe('R-3 service issue strings', () => {
+  it('splits on the first ": " whose left side is a valid path and keeps non-code text verbatim', () => {
+    expect(parseIssueString('name: Too big: expected string to have <=80 characters')).toEqual(['name', 'Too big: expected string to have <=80 characters'])
+    expect(parseIssueString('toolPermissions.1: A read-only profile cannot use "write_file".')).toEqual([
+      'toolPermissions.1',
+      'A read-only profile cannot use "write_file".',
+    ])
+    expect(parseIssueString('[0].definition.name: too_big')).toEqual(['definition.name', 'Too long or too large.'])
+    expect(parseIssueString('Something went wrong: details here')).toEqual(['', 'Something went wrong: details here'])
+  })
+})
+
+describe('R-2 contradictory merge signals', () => {
+  it('explicit approved:false wins over any status', async () => {
+    const { mergeDecision } = await import('../../../src/app/forge-client')
+    expect(mergeDecision({ approved: false, status: 'approved' }).approved).toBe(false)
+    expect(mergeDecision({ status: 'approved', merge: { approved: false, status: 'approved' } }).approved).toBe(false)
+    expect(mergeDecision({ approved: true, merge: { status: 'approved' } }).approved).toBe(true)
   })
 })
 

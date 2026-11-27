@@ -68,13 +68,31 @@ export function normalizeIssuePath(raw: string): string {
   return parts.join('.')
 }
 
-/** Parses one main issue string "<path>: <code>" into [path, message]. */
+/** A path as main formats it: segments are identifiers, plain indices or `[n]`, joined by '.'. */
+const ISSUE_PATH_RE = /^(?:\[\d+\]|\d+|[A-Za-z_$][\w$-]*)(?:\.(?:\[\d+\]|\d+|[A-Za-z_$][\w$-]*))*$/
+const ZOD_CODE_RE = /^[a-z][a-z_]*$/
+
+/**
+ * Parses one main issue string into [path, message]. Two real producers:
+ * - IPC validation: "<path>: <zod code>" (e.g. "[0].definition.name: too_big")
+ * - service errors flattened by scrubDetailValue: "<path>: <zod message>",
+ *   where zod 4 messages may themselves contain ": " ("name: Too big: expected …").
+ * So split on the FIRST ": " whose left side is a valid path; a known/plausible
+ * zod code becomes readable text, any other text is shown verbatim.
+ */
 export function parseIssueString(issue: string): [string, string] {
-  const index = issue.lastIndexOf(': ')
-  if (index < 0) return ['', issue]
-  const path = normalizeIssuePath(issue.slice(0, index))
-  const code = issue.slice(index + 2).trim()
-  return [path, zodCodeMessage(code)]
+  let from = 0
+  for (;;) {
+    const index = issue.indexOf(': ', from)
+    if (index < 0) return ['', issue]
+    const left = issue.slice(0, index).trim()
+    if (ISSUE_PATH_RE.test(left)) {
+      const rest = issue.slice(index + 2).trim()
+      const message = ZOD_CODE_MESSAGES[rest] ?? (ZOD_CODE_RE.test(rest) ? zodCodeMessage(rest) : rest || 'Invalid.')
+      return [normalizeIssuePath(left), message]
+    }
+    from = index + 1
+  }
 }
 
 function issuesToFieldErrors(issues: unknown): Record<string, string> {

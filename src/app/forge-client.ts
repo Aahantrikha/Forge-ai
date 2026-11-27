@@ -125,7 +125,9 @@ export function mergeDecision(value: unknown): MergeApproveResult {
   if (!value || typeof value !== 'object') return { approved: false, reason: 'unrecognized_response' }
   const record = value as Record<string, unknown>
   const nested = record.merge && typeof record.merge === 'object' ? (record.merge as Record<string, unknown>) : null
-  const approved = record.approved === true || record.status === 'approved' || nested?.status === 'approved'
+  // An explicit `approved: false` anywhere wins over any status (contradictory signals fail closed).
+  const explicitlyDeclined = record.approved === false || nested?.approved === false
+  const approved = !explicitlyDeclined && (record.approved === true || record.status === 'approved' || nested?.status === 'approved')
   if (approved) return { approved }
   const reason = typeof record.reason === 'string' ? record.reason : record.approved === false ? undefined : 'unrecognized_response'
   return { approved: false, ...(reason ? { reason } : {}) }

@@ -32,6 +32,20 @@ export function initialLogsState(taskId: string): LogsState {
   return { taskId, entries: [], lastPageStart: 0, lastPageCursor: null, nextCursor: null, dropped: 0, loaded: false }
 }
 
+/**
+ * Mode for a live tick, a deferred refresh or a manual retry: until the first
+ * page has loaded successfully, (re)try the FIRST page, so a failed initial
+ * load is retried instead of being stuck; afterwards refresh the tail.
+ */
+export function retryMode(state: LogsState): LogsMode {
+  return state.loaded ? 'refresh' : 'first'
+}
+
+/** A queued request must never be lost; 'more' is user-driven and not queued. */
+export function shouldQueue(mode: LogsMode): boolean {
+  return mode !== 'more'
+}
+
 /** The cursor a request of `mode` must use. */
 export function cursorFor(state: LogsState, mode: LogsMode): LogCursor {
   if (mode === 'first') return null

@@ -9,6 +9,8 @@ import {
   createRequestGate,
   cursorFor,
   initialLogsState,
+  retryMode,
+  shouldQueue,
   type LogsMode,
   type LogsState,
 } from '../../app/view-models/logs'
@@ -240,8 +242,8 @@ function LogsSection({ taskId }: { taskId: string }) {
       const current = stateRef.current
       if (current.taskId !== taskId) return
       if (inFlight.current) {
-        // Never let a live refresh supersede an in-flight request; run it afterwards.
-        if (mode === 'refresh') pendingRefresh.current = true
+        // Never let a live refresh / retry supersede an in-flight request; run it afterwards.
+        if (shouldQueue(mode)) pendingRefresh.current = true
         return
       }
       const cursor = cursorFor(current, mode)
@@ -263,7 +265,7 @@ function LogsSection({ taskId }: { taskId: string }) {
           setLoading(false)
           if (pendingRefresh.current) {
             pendingRefresh.current = false
-            void requestRef.current('refresh')
+            void requestRef.current(retryMode(stateRef.current))
           }
         }
       }
@@ -288,16 +290,30 @@ function LogsSection({ taskId }: { taskId: string }) {
   }, [gate, request, taskId])
 
   // Live refresh: re-fetch only the last loaded page (earlier pages are kept).
+  // Until the first page has loaded (e.g. the initial load failed), ticks retry page 1.
+  // Acts only when the tick itself changed (not on mount or task change: the
+  // task-change effect already requested page 1).
+  const lastTick = useRef(tick)
   useEffect(() => {
-    if (!stateRef.current.loaded) return
-    void request('refresh')
+    if (lastTick.current === tick) return
+    lastTick.current = tick
+    void request(retryMode(stateRef.current))
   }, [request, tick])
 
   const entries = state.entries
   const cursor = state.nextCursor
 
   return (
-    <Section title="Logs">
+    <Section
+      title="Logs"
+      actions={
+        error ? (
+          <button type="button" className="btn btn-sm" onClick={() => void request(retryMode(stateRef.current))} disabled={loading}>
+            Retry
+          </button>
+        ) : undefined
+      }
+    >
       <ErrorBanner error={error} />
       {state.dropped > 0 ? (
         <div className="ag-muted ag-small">
