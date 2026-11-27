@@ -5,6 +5,9 @@ import type { Repositories } from '../persistence/repositories'
 
 const DEFAULT_APPROVAL_TTL_MS = 15 * 60 * 1000
 
+/** Additive (task F, N3): identity markers of the per-run agents created by the verification runner. */
+export const FORGE_VERIFIER_AGENT = Object.freeze({ role: 'verifier', providerId: 'forge', modelId: 'verification-runner' })
+
 export interface ApprovalScope {
   workflowId?: string | null
   taskId?: string | null
@@ -104,13 +107,31 @@ export class ApprovalService {
    * must start with `verifier:`. Returns an unregister function.
    */
   registerQuietRequester(agentId: string, label: string): () => void {
-    if (!agentId || !label.startsWith('verifier:')) {
-      throw new Error('Quiet approval requesters must be verifier agents.')
+    if (!agentId || !label.startsWith('verifier:') || !this.isForgeVerifier(agentId)) {
+      throw new Error('Quiet approval requesters must be Forge verification-runner agents.')
     }
     this.quietRequesters.set(agentId, label)
     return () => {
       if (this.quietRequesters.get(agentId) === label) this.quietRequesters.delete(agentId)
     }
+  }
+
+  /**
+   * Additive (task F, N3). True only for an agent record created by the
+   * verification runner: role `verifier`, tools exactly ['run_tests'], no
+   * write ownership, and the runner's model marker.
+   */
+  private isForgeVerifier(agentId: string): boolean {
+    const agent = this.repositories.agents?.getById?.(agentId)
+    if (!agent) return false
+    return (
+      agent.role === FORGE_VERIFIER_AGENT.role &&
+      agent.availableTools.length === 1 &&
+      agent.availableTools[0] === 'run_tests' &&
+      agent.filesystemPermissions.writableOwnership.length === 0 &&
+      agent.modelConfig.providerId === FORGE_VERIFIER_AGENT.providerId &&
+      agent.modelConfig.modelId === FORGE_VERIFIER_AGENT.modelId
+    )
   }
 
   /**
@@ -171,7 +192,9 @@ export class ApprovalService {
     })
     const hash = this.hashCommand(input.command, scope)
     const proposedCommand = formatCommand(input.command)
-    const quietLabel = input.agentId ? this.quietRequesters.get(input.agentId) : undefined
+    const registered = input.agentId ? this.quietRequesters.get(input.agentId) : undefined
+    // Re-checked per request: a registered id whose record no longer looks like a verifier prompts normally.
+    const quietLabel = registered && input.agentId && this.isForgeVerifier(input.agentId) ? registered : undefined
     const approval = this.repositories.approvals.create({
       workflowId: input.workflowId,
       taskId: input.taskId ?? null,
@@ -287,14 +310,43 @@ export class ApprovalService {
     return approval
   }
 
+  /** Pending listener dispatches while inside withDeferredEvents (null = dispatch immediately). */
+  private deferredDispatches: Array<() => void> | null = null
+
+  /**
+   * Additive (task F, NIT). Runs `fn` (typically wrapping a DB transaction)
+   * with approval events PERSISTED inside it but DISPATCHED to listeners only
+   * after `fn` returns, i.e. after the caller's transaction committed. If `fn`
+   * throws (rollback), nothing is dispatched. Nested calls join the outer one.
+   */
+  withDeferredEvents<T>(fn: () => T): T {
+    if (this.deferredDispatches) return fn()
+    const pending: Array<() => void> = []
+    this.deferredDispatches = pending
+    let result: T
+    try {
+      result = fn()
+    } finally {
+      this.deferredDispatches = null
+    }
+    for (const dispatch of pending) dispatch()
+    return result
+  }
+
   private emit(approval: Approval, type: 'approval:required' | 'approval:completed', payload: Record<string, unknown>): void {
-    this.events.emit({
+    const draft = {
       workflowId: approval.workflowId,
       taskId: approval.taskId,
       agentId: approval.agentId,
       type,
       correlationId: approval.id,
       payload,
-    })
+    }
+    if (this.deferredDispatches) {
+      const event = this.repositories.events.append(draft)
+      this.deferredDispatches.push(() => this.events.dispatch(event))
+      return
+    }
+    this.events.emit(draft)
   }
 }

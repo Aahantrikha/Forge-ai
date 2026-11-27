@@ -4,7 +4,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { checkScope, isNonRegularChange, parseNameStatusZ, parseNumstatZ, parseRawZ, pathOwnedBy, pathProblem, type DiffFile } from '../../../electron/verification/diff-facts'
 import { assertLocalOnly } from '../../../electron/verification/git'
-import { isEnvFile, runStaticChecks, scanAddedLines, LARGE_BINARY_BYTES, MAX_SCANNABLE_BLOB_BYTES } from '../../../electron/verification/static-checks'
+import { archiveKind, decodeForScan, isEnvFile, runStaticChecks, scanAddedLines, scanContent, LARGE_BINARY_BYTES, MAX_SCANNABLE_BLOB_BYTES } from '../../../electron/verification/static-checks'
 import {
   assertUserActor,
   detectVerificationCommands,
@@ -236,5 +236,60 @@ describe('R5: verification profile command policy', () => {
     expect(forbiddenPackageManagerUse('npm', ['run', 'build'])).toBeNull()
     expect(forbiddenPackageManagerUse('npx', ['vitest', 'run', 'token'])).toBeNull()
     expect(forbiddenPackageManagerUse('node', ['publish.js'])).toBeNull()
+  })
+})
+
+describe('re-review fixes (N4, N5, R5 residual)', () => {
+  const awsKey = key('AKIA', 'IOSFODNN7', 'QWERTYU')
+
+  it('N4: refuses -c alias.* and --config-env', () => {
+    expect(() => assertLocalOnly(['-c', 'alias.sync=push', 'sync'])).toThrowError(/alias/)
+    expect(() => assertLocalOnly(['-cALIAS.get=!git fetch', 'get'])).toThrowError(/alias/)
+    expect(() => assertLocalOnly(['--config-env', 'core.x=ENV', 'status'])).toThrowError(/config-env/)
+    expect(() => assertLocalOnly(['--config-env=core.x=ENV', 'status'])).toThrowError(/config-env/)
+  })
+
+  it('N5: decodes UTF-16 LE/BE (BOM or NUL pattern) before scanning', () => {
+    const text = `aws = ${awsKey}\n`
+    const le = Buffer.from(text, 'utf16le')
+    const be = Buffer.from(le)
+    for (let index = 0; index + 1 < be.length; index += 2) [be[index], be[index + 1]] = [be[index + 1], be[index]]
+    for (const bytes of [le, be, Buffer.concat([Buffer.from([0xff, 0xfe]), le]), Buffer.concat([Buffer.from([0xfe, 0xff]), be])]) {
+      const latin1 = bytes.toString('latin1')
+      expect(decodeForScan(latin1).some((view) => view.includes(awsKey))).toBe(true)
+      expect(scanContent('creds.txt', latin1).map((finding) => finding.rule)).toEqual(['aws_access_key_id'])
+    }
+    expect(decodeForScan('plain ascii text')).toHaveLength(1)
+  })
+
+  it('N5: archives are held as unscannable by magic bytes', () => {
+    const latin1 = (bytes: number[], tail = 'payload') => Buffer.concat([Buffer.from(bytes), Buffer.from(tail)]).toString('latin1')
+    expect(archiveKind(latin1([0x50, 0x4b, 0x03, 0x04]))).toBe('zip')
+    expect(archiveKind(latin1([0x1f, 0x8b, 0x08]))).toBe('gzip')
+    expect(archiveKind(latin1([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]))).toBe('7z')
+    expect(archiveKind(latin1([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07]))).toBe('rar')
+    expect(archiveKind(`${'\0'.repeat(257)}ustar\0`)).toBe('tar')
+    expect(archiveKind('PK is just text')).toBeNull()
+    const held = runStaticChecks({
+      scanText: '',
+      files: [{ path: 'fixtures/data.zip', status: 'A', added: null, deleted: null, binary: true, oldMode: '000000', newMode: '100644' }],
+      blobs: new Map([['fixtures/data.zip', { size: 10, content: latin1([0x50, 0x4b, 0x03, 0x04]) }]]),
+    })
+    expect(held).toMatchObject({ ok: false, hold: true })
+    expect(held.findings[0].preview).toContain('zip archive')
+  })
+
+  it('R5 residual: package-manager exec verbs are refused; npx <tool> stays allowed', () => {
+    expect(forbiddenPackageManagerUse('npm', ['exec', 'git', 'push'])).toBe('npm exec')
+    expect(forbiddenPackageManagerUse('npm', ['x', 'something'])).toBe('npm x')
+    expect(forbiddenPackageManagerUse('pnpm', ['dlx', 'tool'])).toBe('pnpm dlx')
+    expect(forbiddenPackageManagerUse('pnpm', ['exec', 'tool'])).toBe('pnpm exec')
+    expect(forbiddenPackageManagerUse('yarn', ['dlx', 'tool'])).toBe('yarn dlx')
+    expect(forbiddenPackageManagerUse('yarn', ['exec', 'tool'])).toBe('yarn exec')
+    expect(forbiddenPackageManagerUse('bun', ['x', 'tool'])).toBe('bun x')
+    expect(forbiddenPackageManagerUse('bunx', ['tool'])).toBe('bunx')
+    expect(forbiddenPackageManagerUse('pnpx', ['git', 'push'])).toBe('pnpx git')
+    expect(forbiddenPackageManagerUse('npx', ['vitest', 'run'])).toBeNull()
+    expect(forbiddenPackageManagerUse('npx', ['tsc', '--noEmit'])).toBeNull()
   })
 })

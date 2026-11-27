@@ -256,6 +256,28 @@ describe('MergeApprovalService (real git)', () => {
     })
   }, 180_000)
 
+  it('N2: integration and the user checkout honour repository .gitattributes (eol) exactly like plain git', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['.gitattributes', 'notes.txt'], files: { '.gitattributes': '*.txt text eol=crlf\n', 'notes.txt': 'one\ntwo\n' } })
+      expect((await f.verification.verifyTask(prepared.subject)).passed).toBe(true)
+      const integrated = await f.integration.integrate(f.workflow.id)
+      expect(integrated.status, integrated.reason ?? '').toBe('ready')
+      const run = f.context.repositories.integration.getRun(integrated.runId)!
+      // The tree the verification commands ran on has the eol the user will get.
+      expect(fs.readFileSync(path.join(run.worktreePath!, 'notes.txt'), 'utf8')).toBe('one\r\ntwo\r\n')
+      const request = await f.merges.requestApproval(f.workflow.id)
+      await f.merges.approve(request.id, 'user')
+      const result = await f.merges.executeMerge(request.id, 'user')
+      // Reference: what the user's own git writes for the same commit.
+      const reference = path.join(f.base, 'reference-checkout')
+      git(f.repo, 'worktree', 'add', '--detach', reference, result.mergeCommitSha)
+      expect(fs.readFileSync(path.join(f.repo, 'notes.txt'))).toEqual(fs.readFileSync(path.join(reference, 'notes.txt')))
+      expect(fs.readFileSync(path.join(f.repo, 'notes.txt'), 'utf8')).toBe('one\r\ntwo\r\n')
+      expect(git(f.repo, 'status', '--porcelain')).toBe('')
+    })
+  }, 180_000)
+
   it('R10: a failed merge approval leaves the shared approval undecided (one transaction)', async () => {
     await withFixture(async (f) => {
       await readyForMerge(f)

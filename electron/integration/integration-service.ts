@@ -243,9 +243,11 @@ export class IntegrationService {
       for (const task of order) {
         const passed = verified.get(task.id)!
         const message = `Forge: integrate task ${task.id}\n\n${task.objective.slice(0, 200)}\nVerified head ${passed.headCommit} (verification run ${passed.id})`
+        // Writes the integration worktree: normal attribute handling (eol/filters) so commands run on what the user will get.
         const merge = await runGit(worktree.path, ['merge', '--no-ff', '--no-edit', '--no-verify', '-m', message, passed.headCommit], {
           identity: true,
           allowFailure: true,
+          attributes: 'repository',
         })
         if (merge.exitCode !== 0) return await this.recordConflict(run.id, workflowId, worktree.path, task, changed, outcome, merge.stderr || merge.stdout)
         const mergeCommit = await resolveCommit(worktree.path, 'HEAD')
@@ -350,7 +352,7 @@ export class IntegrationService {
     const unmerged = await runGit(worktreePath, ['diff', '--name-only', '--diff-filter=U', '-z'], { allowFailure: true })
     const files = [...new Set(unmerged.stdout.split('\0').filter((entry) => entry.length > 0))].sort()
     // Never auto-resolve: abort and prove the tree is back to the last good merge.
-    await runGit(worktreePath, ['merge', '--abort'], { allowFailure: true })
+    await runGit(worktreePath, ['merge', '--abort'], { allowFailure: true, attributes: 'repository' })
     const remaining = await statusEntries(worktreePath)
     const headNow = await resolveCommit(worktreePath, 'HEAD')
     const run = this.repos.integration.getRun(runId)!

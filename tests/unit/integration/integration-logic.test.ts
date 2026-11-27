@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderMarkdown } from '../../../electron/integration/delivery-report'
 import { dependencyOrder, detectOverlaps } from '../../../electron/integration/integration-service'
-import { collidingPaths, hashMergeBinding } from '../../../electron/integration/merge-approval-service'
+import { collidingPaths, hashMergeBinding, pathKey } from '../../../electron/integration/merge-approval-service'
 import type { MergeBinding, Task } from '../../../src/shared/domain'
 
 function task(id: string, dependencies: string[] = [], priority = 0, createdAt = 0): Task {
@@ -103,5 +103,17 @@ describe('collidingPaths (R4)', () => {
   it('detects exact files, files under ignored directories and occupied paths below a written file', () => {
     expect(collidingPaths(['cfg/local.json', 'src/a.ts', 'build', 'docs/x.md'], ['cfg/local.json', 'node_modules/', 'build/out.js', 'docs/'])).toEqual(['build', 'cfg/local.json', 'docs/x.md'])
     expect(collidingPaths(['src/a.ts'], ['src/a.ts.bak', 'srcx/'])).toEqual([])
+  })
+})
+
+describe('case-insensitive collisions (N1)', () => {
+  const insensitive = { caseInsensitive: true, normalizeUnicode: true }
+  it('folds case (and NFC) when the file system is case-insensitive', () => {
+    expect(collidingPaths(['CFG/Local.json'], ['cfg/local.json'], insensitive)).toEqual(['CFG/Local.json'])
+    expect(collidingPaths(['Build/Out.js'], ['build/'], insensitive)).toEqual(['Build/Out.js'])
+    expect(collidingPaths(['CFG/Local.json'], ['cfg/local.json'])).toEqual([])
+    const decomposed = 'café.txt'
+    expect(pathKey(decomposed, insensitive)).toBe(pathKey('CAFÉ.txt', insensitive))
+    expect(collidingPaths(['CAFÉ.txt'], [decomposed], insensitive)).toEqual(['CAFÉ.txt'])
   })
 })

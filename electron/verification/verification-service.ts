@@ -230,7 +230,9 @@ export class VerificationService {
     const cwd = subject.worktreePath
 
     // (0) subject: the worktree really is at the reported head, clean, base is an ancestor.
-    const mismatch = await this.subjectProblem(subject, workflow.baseCommit)
+    // After reintegrate() the workflow base moves; tasks verified on an earlier integration base remain valid subjects.
+    const allowedBases = [workflow.baseCommit, ...this.repos.integration.listRuns(workflow.id).map((run) => run.baseCommit)].filter((base): base is string => Boolean(base))
+    const mismatch = await this.subjectProblem(subject, allowedBases)
     if (mismatch) {
       repo.addCheck({ runId, kind: 'subject', name: 'subject', status: 'error', details: { problem: mismatch } })
       return { kind: 'hold', status: 'error', failureClass: 'subject_mismatch', reason: mismatch }
@@ -304,12 +306,13 @@ export class VerificationService {
     if (staticResult.findings.some((finding) => finding.severity === 'failure')) {
       return this.skipRest(runId, { kind: 'fail', failureClass: 'secret_detected', reason: `secret material in change: ${describe(['secret', 'env_file'])}` })
     }
+    if (!scope.ok) {
+      return this.skipRest(runId, { kind: 'fail', failureClass: 'scope_violation', reason: `changes outside file ownership: ${scope.outOfScope.join(', ')}` })
+    }
+    // A scope violation fails outright; only a change that is otherwise acceptable is held for a human.
     if (staticResult.hold) {
       this.skipRest(runId, { kind: 'pass' })
       return { kind: 'hold', status: 'blocked', failureClass: 'unscannable_content', reason: `content could not be scanned for secrets; a human must review: ${describe(['unscannable'])}` }
-    }
-    if (!scope.ok) {
-      return this.skipRest(runId, { kind: 'fail', failureClass: 'scope_violation', reason: `changes outside file ownership: ${scope.outOfScope.join(', ')}` })
     }
 
     // (d) approved verification commands (mandatory).
@@ -362,7 +365,7 @@ export class VerificationService {
     return decision
   }
 
-  private async subjectProblem(subject: VerificationSubject, workflowBase: string | null): Promise<string | null> {
+  private async subjectProblem(subject: VerificationSubject, allowedBases: readonly string[]): Promise<string | null> {
     const cwd = subject.worktreePath
     if (!COMMIT_SHA.test(subject.baseCommit) || !COMMIT_SHA.test(subject.headCommit)) return 'base/head must be full commit SHAs'
     if ((await resolveCommit(cwd, subject.baseCommit)) !== subject.baseCommit) return `base commit ${subject.baseCommit} not found`
@@ -370,7 +373,7 @@ export class VerificationService {
     const head = await resolveCommit(cwd, 'HEAD')
     if (head !== subject.headCommit) return `worktree HEAD is ${head}, expected ${subject.headCommit}`
     if (!(await isAncestor(cwd, subject.baseCommit, subject.headCommit))) return 'base commit is not an ancestor of head'
-    if (workflowBase && workflowBase !== subject.baseCommit) return `base commit ${subject.baseCommit} is not the workflow base ${workflowBase}`
+    if (allowedBases.length > 0 && !allowedBases.includes(subject.baseCommit)) return `base commit ${subject.baseCommit} is not the workflow base ${allowedBases[0]}`
     return null
   }
 

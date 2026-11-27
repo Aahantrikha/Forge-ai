@@ -5,7 +5,7 @@ import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { LocalExecutionService } from '../execution/local-execution-service'
 import type { Repositories } from '../persistence/repositories'
 import type { ApprovalService } from '../security/approval-service'
-import { formatCommand } from '../security/approval-service'
+import { FORGE_VERIFIER_AGENT, formatCommand } from '../security/approval-service'
 import { samePath } from './git'
 
 /**
@@ -28,7 +28,7 @@ import { samePath } from './git'
  * consumed by LocalExecutionService (single use).
  */
 
-export const VERIFIER_ROLE = 'verifier'
+export const VERIFIER_ROLE = FORGE_VERIFIER_AGENT.role
 
 /** requestedBy of verifier command approvals (the wiring skips the approval dialog for this prefix). */
 export function verifierLabel(profile: Pick<VerificationProfile, 'id' | 'version'>): string {
@@ -74,7 +74,7 @@ export class VerificationCommandRunner {
       workflowId: input.workflowId,
       role: VERIFIER_ROLE,
       systemInstructions: 'Forge verification runner: executes the user-approved verification profile only.',
-      modelConfig: { providerId: 'forge', modelId: 'none' },
+      modelConfig: { providerId: FORGE_VERIFIER_AGENT.providerId, modelId: FORGE_VERIFIER_AGENT.modelId },
       worktreeId: null,
       assignedTaskId: input.taskId,
       availableTools: ['run_tests'],

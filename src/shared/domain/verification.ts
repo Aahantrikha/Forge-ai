@@ -62,6 +62,7 @@ export const VerificationFailureClassSchema = z.enum([
   'scope_violation',
   'invalid_path',
   'secret_detected',
+  /** Symlink (120000) or gitlink (160000) added/modified: not allowed (no allow-list yet). */
   'non_regular_file',
   'dirty_worktree',
   'command_failed',
@@ -71,10 +72,8 @@ export const VerificationFailureClassSchema = z.enum([
   'profile_not_approved',
   'subject_mismatch',
   'internal_error',
-  /** A changed blob is too large to scan for secrets: held for a human, never passed. */
+  /** A changed blob cannot be scanned for secrets (too large, archive): held for a human, never passed. */
   'unscannable_content',
-  /** Symlink (120000) or gitlink (160000) added/modified: not allowed (no allow-list yet). */
-  'non_regular_file',
 ])
 export type VerificationFailureClass = z.infer<typeof VerificationFailureClassSchema>
 

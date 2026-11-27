@@ -45,18 +45,56 @@ function splitZ(output: string): string[] {
  * the target worktree (pure). `occupied` entries may be directories (ending
  * in '/', from `ls-files --directory`).
  */
-export function collidingPaths(touched: readonly string[], occupied: readonly string[]): string[] {
+export interface PathComparison {
+  /** NTFS / APFS / core.ignorecase: `CFG/Local.json` and `cfg/local.json` are the same file. */
+  caseInsensitive: boolean
+  /** macOS / core.precomposeunicode: compare Unicode NFC forms. */
+  normalizeUnicode: boolean
+}
+
+/** Comparison key for a repo-relative path under the given file-system semantics. */
+export function pathKey(value: string, comparison: PathComparison): string {
+  let key = value.replace(/\\/g, '/')
+  if (comparison.normalizeUnicode) key = key.normalize('NFC')
+  if (comparison.caseInsensitive) key = key.normalize('NFC').toLowerCase()
+  return key
+}
+
+export function collidingPaths(
+  touched: readonly string[],
+  occupied: readonly string[],
+  comparison: PathComparison = { caseInsensitive: false, normalizeUnicode: false }
+): string[] {
   const hits = new Set<string>()
+  const files = touched.map((file) => ({ file, key: pathKey(file, comparison) }))
   for (const entry of occupied) {
-    const normalized = entry.replace(/\\/g, '/')
+    const normalized = pathKey(entry, comparison)
     const asDir = normalized.endsWith('/') ? normalized : `${normalized}/`
     const bare = normalized.replace(/\/$/, '')
-    for (const file of touched) {
+    for (const { file, key } of files) {
       // exact file, file inside an untracked/ignored directory, or an untracked/ignored file below a path the merge writes as a file
-      if (file === bare || file.startsWith(asDir) || bare.startsWith(`${file}/`)) hits.add(file)
+      if (key === bare || key.startsWith(asDir) || bare.startsWith(`${key}/`)) hits.add(file)
     }
   }
   return [...hits].sort()
+}
+
+async function gitBool(cwd: string, key: string): Promise<boolean> {
+  const result = await runGit(cwd, ['config', '--type=bool', '--get', key], { allowFailure: true })
+  return result.exitCode === 0 && result.stdout.trim() === 'true'
+}
+
+/**
+ * How the target worktree's file system compares names. Case-insensitive on
+ * Windows/macOS or when core.ignorecase is set; NFC-normalised on macOS or
+ * when core.precomposeunicode is set. Errs towards treating more names as equal.
+ */
+export async function pathComparisonFor(worktreePath: string): Promise<PathComparison> {
+  const platformInsensitive = process.platform === 'win32' || process.platform === 'darwin'
+  return {
+    caseInsensitive: platformInsensitive || (await gitBool(worktreePath, 'core.ignorecase')),
+    normalizeUnicode: process.platform === 'darwin' || (await gitBool(worktreePath, 'core.precomposeunicode')),
+  }
 }
 
 /**
@@ -99,6 +137,11 @@ export class MergeApprovalService {
 
   private get repos(): Repositories {
     return this.options.repositories
+  }
+
+  /** One DB transaction; workflow events and approval events reach listeners only after it commits. */
+  private tx<T>(fn: () => T): T {
+    return this.options.approvals.withDeferredEvents(() => runInTransaction(this.options.database, this.outbox, fn))
   }
 
   private readyRun(workflow: Workflow): IntegrationRun {
@@ -165,7 +208,7 @@ export class MergeApprovalService {
     const overlapNote = run.overlaps.length
       ? ` ATTENTION: ${run.overlaps.length} file overlap(s) between tasks (${run.overlaps.map((overlap) => `${overlap.taskIds.join('+')}: ${overlap.files.join(', ')}`).join('; ').slice(0, 1_000)}).`
       : ''
-    return runInTransaction(this.options.database, this.outbox, () => {
+    return this.tx(() => {
       for (const open of this.repos.integration.listMergeApprovals(workflowId)) {
         if (open.status === 'pending' || open.status === 'approved') this.markStale(open, 'superseded by a newer merge approval request')
       }
@@ -192,7 +235,7 @@ export class MergeApprovalService {
     const record = this.requireMergeApproval(mergeApprovalId)
     if (record.status !== 'pending') throw new ForgeErrorImpl('CONFLICT', `Merge approval is "${record.status}".`, { mergeApprovalId })
     await this.assertCurrent(record)
-    return runInTransaction(this.options.database, this.outbox, () => {
+    return this.tx(() => {
       const decided = this.options.approvals.decide(record.approvalId, 'approved', USER_ACTOR, note ?? null, record.bindingHash)
       if (!decided || decided.status !== 'approved') {
         throw new ForgeErrorImpl('CONFLICT', 'The merge approval could not be recorded (expired or already decided).', { mergeApprovalId })
@@ -206,7 +249,7 @@ export class MergeApprovalService {
   reject(mergeApprovalId: string, actor: string, note?: string): MergeApproval {
     assertUserActor(actor, 'reject a merge')
     const record = this.requireMergeApproval(mergeApprovalId)
-    return runInTransaction(this.options.database, this.outbox, () => {
+    return this.tx(() => {
       const rejected = this.repos.integration.transitionMergeApproval(record.id, ['pending', 'approved'], 'rejected', { decidedBy: USER_ACTOR })
       if (!rejected) throw new ForgeErrorImpl('CONFLICT', `Merge approval is "${record.status}".`, { mergeApprovalId })
       const current = this.repos.approvals.getById(record.approvalId)
@@ -247,7 +290,7 @@ export class MergeApprovalService {
     }
 
     // Single use: consume first; a failure afterwards requires a new approval.
-    const consumed = runInTransaction(this.options.database, this.outbox, () => {
+    const consumed = this.tx(() => {
       const used = this.options.approvals.consume(record.approvalId, record.bindingHash, 'git_merge')
       if (!used) return null
       return this.repos.integration.transitionMergeApproval(record.id, 'approved', 'consumed')
@@ -266,7 +309,7 @@ export class MergeApprovalService {
       mode = 'fast_forward'
     }
 
-    runInTransaction(this.options.database, this.outbox, () => {
+    this.tx(() => {
       this.repos.integration.transitionMergeApproval(record.id, 'consumed', 'consumed', {
         mergeCommitSha,
         mergeMode: mode,
@@ -321,7 +364,7 @@ export class MergeApprovalService {
     const touched = splitZ((await runGit(worktreePath, ['diff', '--no-renames', '--name-only', '-z', binding.targetHeadSha, binding.sourceHeadSha, '--'])).stdout)
     const untracked = splitZ((await runGit(worktreePath, ['ls-files', '-z', '--others', '--exclude-standard'])).stdout)
     const ignored = splitZ((await runGit(worktreePath, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'])).stdout)
-    const collisions = collidingPaths(touched, [...untracked, ...ignored])
+    const collisions = collidingPaths(touched, [...untracked, ...ignored], await pathComparisonFor(worktreePath))
     if (collisions.length > 0) {
       refuse(`The merge would overwrite untracked or ignored files in ${worktreePath}: ${collisions.slice(0, 20).join(', ')}. Move them away first.`, { collisions: collisions.slice(0, 200) })
     }
@@ -340,7 +383,8 @@ export class MergeApprovalService {
     if (!COMMIT_SHA.test(commit)) throw new ForgeErrorImpl('INTERNAL', 'commit-tree returned no commit.', {})
     // R7: re-check immediately before touching the worktree.
     await this.assertTargetWorktreeSafe(record.id, worktreePath, binding)
-    const advanced = await runGit(worktreePath, ['merge', '--ff-only', '--no-edit', '--no-verify', commit], { identity: true, allowFailure: true })
+    // Writes the USER's worktree: normal attribute handling (eol, filters) exactly like the user's own git; hooks stay disabled.
+    const advanced = await runGit(worktreePath, ['merge', '--ff-only', '--no-edit', '--no-verify', commit], { identity: true, allowFailure: true, attributes: 'repository' })
     const head = await resolveCommit(worktreePath, 'HEAD')
     if (advanced.exitCode !== 0 || head !== commit) {
       throw new ForgeErrorImpl('CONFLICT', 'The target branch could not be fast-forwarded to the prepared merge commit; the worktree was left as git left it (no reset was run). Inspect it and renew the approval.', {
@@ -401,7 +445,7 @@ export class MergeApprovalService {
 
   /** Marks the merge row stale and invalidates the shared approval through ApprovalService (emits approval:completed). */
   private markStale(record: MergeApproval, reason: string): void {
-    runInTransaction(this.options.database, this.outbox, () => {
+    this.tx(() => {
       this.repos.integration.transitionMergeApproval(record.id, ['pending', 'approved'], 'stale', { staleReason: reason.slice(0, 2_000) })
       this.options.approvals.invalidate(record.approvalId, `stale: ${reason}`.slice(0, 2_000), MERGE_ACTOR)
     })

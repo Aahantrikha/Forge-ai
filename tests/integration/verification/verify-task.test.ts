@@ -271,6 +271,54 @@ describe('review fixes (R9, R10, R11, unscannable content)', () => {
     })
   }, 60_000)
 
+  it('a scope violation takes precedence over an unscannable hold', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/huge.txt': 'a'.repeat(2 * 1024 * 1024 + 10), 'outside.txt': 'x\n' } })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'scope_violation', taskStatus: 'failed' })
+    })
+  }, 60_000)
+
+  it('approval:completed reaches listeners only after commit (nothing is announced for a rolled-back approval)', async () => {
+    await withFixture(async (f) => {
+      const seen: string[] = []
+      const off = f.context.events.on('approval:completed', (event) => seen.push(String((event.payload as { status?: string }).status)))
+      const profile = f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [CHECK_COMMAND], requestedBy: 'detector' })
+      const spy = vi.spyOn(f.context.repositories.verification, 'decideProfile').mockReturnValue(null)
+      expect(() => f.profiles.approve(profile.id, 'user')).toThrow()
+      spy.mockRestore()
+      expect(seen).toEqual([])
+      expect(f.context.repositories.events.listByWorkflow(f.workflow.id).filter((event) => event.type === 'approval:completed')).toEqual([])
+      f.profiles.approve(profile.id, 'user')
+      expect(seen).toEqual(['approved'])
+      off()
+    })
+  }, 60_000)
+
+  it('N3: a non-verifier agent can never use the quiet (dialog-free) approval path', async () => {
+    await withFixture(async (f) => {
+      const lookalike = f.context.repositories.agents.create({
+        workflowId: f.workflow.id,
+        role: 'verifier',
+        systemInstructions: 'pretends to be a verifier',
+        modelConfig: { providerId: 'opencode', modelId: 'x' },
+        availableTools: ['run_tests'],
+        filesystemPermissions: { roots: [f.repo], writableOwnership: [] },
+        workingDirectory: f.repo,
+      })
+      expect(() => f.approvals.registerQuietRequester(lookalike.id, 'verifier:fake@v1')).toThrow()
+      const genuine = f.runner.createVerifierAgent({ workflowId: f.workflow.id, taskId: null, worktreePath: f.repo })
+      const unregister = f.approvals.registerQuietRequester(genuine.id, 'verifier:p@v1')
+      // If the record stops looking like a verifier, its requests prompt normally again.
+      f.context.repositories.agents.update(genuine.id, { filesystemPermissions: { roots: [f.repo], writableOwnership: ['**'] } })
+      const approval = f.approvals.requestForCommand({ workflowId: f.workflow.id, agentId: genuine.id, command: { executable: 'node', args: [], cwd: f.repo } })
+      expect(approval.requestedBy).not.toMatch(/^verifier:/)
+      expect(f.context.repositories.events.listByWorkflow(f.workflow.id).filter((event) => event.type === 'approval:required')).toHaveLength(1)
+      unregister()
+    })
+  }, 60_000)
+
   it('R5: git and package publish commands are refused as verification commands', async () => {
     await withFixture(async (f) => {
       for (const command of [

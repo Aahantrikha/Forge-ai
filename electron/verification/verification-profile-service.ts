@@ -42,6 +42,14 @@ const PUBLISH_COMMANDS = new Set([
   'version',
 ])
 
+/** Package-manager verbs that run an arbitrary package/binary (R5 residual): refused in profiles. */
+const EXEC_VERBS: Readonly<Record<string, ReadonlySet<string>>> = {
+  npm: new Set(['exec', 'x']),
+  pnpm: new Set(['dlx', 'exec']),
+  yarn: new Set(['dlx', 'exec']),
+  bun: new Set(['x']),
+}
+
 const UNAMBIGUOUS_PUBLISH_COMMANDS = new Set(['publish', 'unpublish', 'deprecate', 'dist-tag', 'dist-tags', 'login', 'logout', 'adduser', 'add-user'])
 
 /**
@@ -93,7 +101,11 @@ export function forbiddenPackageManagerUse(executableName: string, args: readonl
   const tokens = [executableName, ...args].map((token) => token.toLowerCase())
   for (let index = 0; index < tokens.length; index += 1) {
     if (!PACKAGE_MANAGERS.has(tokens[index])) continue
+    // Arbitrary-package runners other than `npx`/`pnpx <tool>` are refused outright.
+    if (tokens[index] === 'bunx') return 'bunx'
     const rest = tokens.slice(index + 1)
+    const execVerb = rest.find((token) => !token.startsWith('-'))
+    if (execVerb && EXEC_VERBS[tokens[index]]?.has(execVerb)) return `${tokens[index]} ${execVerb}`
     // Unambiguous verbs are refused wherever they appear (option values such as `--filter x` cannot hide them).
     const anywhere = rest.find((token) => UNAMBIGUOUS_PUBLISH_COMMANDS.has(token))
     if (anywhere) return `${tokens[index]} ${anywhere}`
@@ -196,8 +208,9 @@ export class VerificationProfileService {
     if (expected !== profile.commandsHash) {
       throw new ForgeErrorImpl('CONFLICT', 'Verification profile content does not match its approved hash.', { profileId })
     }
-    // R10: the shared approval decision and the profile row change in ONE transaction.
-    return this.options.database.transaction(() => {
+    // R10: the shared approval decision and the profile row change in ONE transaction;
+    // approval:completed reaches listeners only after it commits.
+    return this.options.approvals.withDeferredEvents(() => this.options.database.transaction(() => {
       const decided = this.options.approvals.decide(profile.approvalId, 'approved', USER_ACTOR, note ?? null, expected)
       if (!decided || decided.status !== 'approved') {
         throw new ForgeErrorImpl('CONFLICT', 'The verification profile approval could not be recorded.', { profileId, status: decided?.status })
@@ -206,16 +219,20 @@ export class VerificationProfileService {
       if (!approved) throw new ForgeErrorImpl('CONFLICT', 'Verification profile changed concurrently.', { profileId })
       this.repo.supersedeOtherProfiles(profile.projectId, profileId)
       return approved
-    })
+    }))
   }
 
   reject(profileId: string, actor: string, note?: string): VerificationProfile {
     assertUserActor(actor, 'reject a verification profile')
     const profile = this.requireProfile(profileId)
-    this.options.approvals.decide(profile.approvalId, 'rejected', USER_ACTOR, note ?? null, profile.commandsHash)
-    const rejected = this.repo.decideProfile(profileId, 'pending_approval', 'rejected', USER_ACTOR)
-    if (!rejected) throw new ForgeErrorImpl('CONFLICT', `Verification profile is "${profile.status}".`, { profileId })
-    return rejected
+    return this.options.approvals.withDeferredEvents(() =>
+      this.options.database.transaction(() => {
+        const rejected = this.repo.decideProfile(profileId, 'pending_approval', 'rejected', USER_ACTOR)
+        if (!rejected) throw new ForgeErrorImpl('CONFLICT', `Verification profile is "${profile.status}".`, { profileId })
+        this.options.approvals.decide(profile.approvalId, 'rejected', USER_ACTOR, note ?? null, profile.commandsHash)
+        return rejected
+      })
+    )
   }
 
   /**

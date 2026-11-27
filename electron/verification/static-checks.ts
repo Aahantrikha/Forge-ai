@@ -162,13 +162,67 @@ export function scanAddedLines(unifiedDiff: string): StaticFinding[] {
   return findings
 }
 
-/** Scans the full content of one blob (decoded as latin1, so binary bytes cannot hide ASCII key shapes). */
+function swapBytes(bytes: Buffer): Buffer {
+  const swapped = Buffer.alloc(bytes.length - (bytes.length % 2))
+  for (let index = 0; index + 1 < bytes.length; index += 2) {
+    swapped[index] = bytes[index + 1]
+    swapped[index + 1] = bytes[index]
+  }
+  return swapped
+}
+
+/**
+ * Text views of a blob to scan (N5): always the raw bytes as latin1, plus a
+ * UTF-16 LE/BE decoding when the blob has a UTF-16 BOM or the typical
+ * alternating-NUL byte pattern (so `A\0K\0I\0A\0...` cannot hide a key).
+ */
+export function decodeForScan(content: string): string[] {
+  const views = [content]
+  const bytes = Buffer.from(content, 'latin1')
+  if (bytes.length < 4) return views
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return [...views, bytes.subarray(2).toString('utf16le')]
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return [...views, swapBytes(bytes.subarray(2)).toString('utf16le')]
+  const sample = bytes.subarray(0, 8192)
+  let nulEven = 0
+  let nulOdd = 0
+  for (let index = 0; index < sample.length; index += 1) {
+    if (sample[index] === 0) {
+      if (index % 2 === 0) nulEven += 1
+      else nulOdd += 1
+    }
+  }
+  const half = sample.length / 2
+  if (nulOdd / half > 0.3 && nulEven / half < 0.05) views.push(bytes.toString('utf16le'))
+  else if (nulEven / half > 0.3 && nulOdd / half < 0.05) views.push(swapBytes(bytes).toString('utf16le'))
+  return views
+}
+
+/** Compressed / archive containers cannot be pattern-scanned (N5): detected by magic bytes. */
+export function archiveKind(content: string): string | null {
+  const head = content.slice(0, 16)
+  if (['PK\x03\x04', 'PK\x05\x06', 'PK\x07\x08'].some((magic) => head.startsWith(magic))) return 'zip'
+  if (head.startsWith('\x1f\x8b')) return 'gzip'
+  if (head.startsWith('7z\xbc\xaf\x27\x1c')) return '7z'
+  if (head.startsWith('Rar!\x1a\x07')) return 'rar'
+  if (/^BZh[1-9]1AY&SY/.test(head)) return 'bzip2'
+  if (head.startsWith('\xfd7zXZ\x00')) return 'xz'
+  if (head.startsWith('\x28\xb5\x2f\xfd')) return 'zstd'
+  if (content.length >= 262 && content.slice(257, 262) === 'ustar') return 'tar'
+  return null
+}
+
+/** Scans the full content of one blob (latin1 bytes, plus UTF-16 decodings). */
 export function scanContent(file: string, content: string): StaticFinding[] {
   const findings: StaticFinding[] = []
-  const lines = content.split(/\n/)
-  for (let index = 0; index < lines.length; index += 1) {
-    const found = firstSecret(lines[index])
-    if (found) findings.push({ kind: 'secret', severity: 'failure', file, line: index + 1, rule: found.rule.id, preview: redactLine(lines[index], found.match) })
+  const seen = new Set<string>()
+  for (const view of decodeForScan(content)) {
+    const lines = view.split(/\n/)
+    for (let index = 0; index < lines.length; index += 1) {
+      const found = firstSecret(lines[index])
+      if (!found || seen.has(`${index}|${found.rule.id}`)) continue
+      seen.add(`${index}|${found.rule.id}`)
+      findings.push({ kind: 'secret', severity: 'failure', file, line: index + 1, rule: found.rule.id, preview: redactLine(lines[index], found.match) })
+    }
   }
   return findings
 }
@@ -208,6 +262,11 @@ export function runStaticChecks(input: StaticCheckInput): StaticCheckResult {
         rule: 'unscannable_content',
         preview: blob ? `blob of ${blob.size} bytes exceeds the ${MAX_SCANNABLE_BLOB_BYTES}-byte scan limit` : 'blob content could not be read',
       })
+      continue
+    }
+    const archive = archiveKind(blob.content)
+    if (archive) {
+      add({ kind: 'unscannable', severity: 'hold', file: file.path, line: null, rule: 'unscannable_content', preview: `${archive} archive cannot be scanned for secrets` })
       continue
     }
     for (const finding of scanContent(file.path, blob.content)) add(finding)

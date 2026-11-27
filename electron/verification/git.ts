@@ -66,8 +66,11 @@ export function assertLocalOnly(args: readonly string[]): void {
   let sub: string | null = null
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
-    const configValue = arg === '-c' || arg === '--config-env' ? args[index + 1] ?? '' : arg.startsWith('-c') && arg.length > 2 ? arg.slice(2) : null
+    if (arg === '--config-env' || arg.startsWith('--config-env=')) deny('Forge never passes --config-env to git.', { arg })
+    const configValue = arg === '-c' ? args[index + 1] ?? '' : arg.startsWith('-c') && arg.length > 2 ? arg.slice(2) : null
     if (configValue !== null && /^protocol\./i.test(configValue.trim())) deny('Forge never overrides git transport protocol settings.', { config: configValue })
+    // An alias could turn any word into push/fetch (or a shell command via `!`).
+    if (configValue !== null && /^alias\./i.test(configValue.trim())) deny('Forge never defines git aliases.', { config: configValue })
     if (GLOBAL_OPTIONS_WITH_VALUE.has(arg)) {
       index += 1
       continue
@@ -114,11 +117,21 @@ export interface GitRunOptions {
   timeoutMs?: number
   /** Forge commit identity (merges). */
   identity?: boolean
+  /**
+   * 'neutral' (default, INSPECTION calls: diff, cat-file, merge-tree, rev-parse...):
+   * repository .gitattributes and the user's global attributes file are ignored, so
+   * agent-committed attributes cannot change what Forge inspects.
+   * 'repository' (calls that WRITE or judge a worktree: integration merges, the
+   * --ff-only advance of the user's branch, status): normal attribute handling
+   * (eol, filters), exactly what the user's own git does. Hooks stay disabled.
+   */
+  attributes?: 'neutral' | 'repository'
 }
 
 /** Runs `git -C cwd <args>` with hardened config. */
 export function runGit(cwd: string, args: readonly string[], options: GitRunOptions = {}): Promise<GitResult> {
   assertLocalOnly(args)
+  const neutral = (options.attributes ?? 'neutral') === 'neutral'
   const hardening = [
     '-c', `core.hooksPath=${emptyHooksDirectory()}`,
     '-c', 'core.fsmonitor=false',
@@ -127,9 +140,8 @@ export function runGit(cwd: string, args: readonly string[], options: GitRunOpti
     '-c', 'protocol.allow=never',
     '-c', 'commit.gpgSign=false',
     '-c', 'merge.renormalize=false',
-    // Repository-committed .gitattributes (agent-writable) must not change what Forge sees:
-    // attributes come from an empty tree and an empty global attributes file.
-    '-c', `core.attributesFile=${emptyAttributes()}`,
+    // Inspection: repository-committed .gitattributes (agent-writable) must not change what Forge sees.
+    ...(neutral ? ['-c', `core.attributesFile=${emptyAttributes()}`] : []),
     ...(options.identity ? ['-c', `user.name=${FORGE_GIT_IDENTITY.name}`, '-c', `user.email=${FORGE_GIT_IDENTITY.email}`] : []),
   ]
   const fullArgs = ['-C', cwd, ...hardening, ...args]
@@ -142,8 +154,9 @@ export function runGit(cwd: string, args: readonly string[], options: GitRunOpti
     GIT_EDITOR: 'true',
     GIT_MERGE_AUTOEDIT: 'no',
     LC_ALL: 'C',
-    GIT_ATTR_SOURCE: EMPTY_TREE[objectFormat(cwd)],
   }
+  if (neutral) env.GIT_ATTR_SOURCE = EMPTY_TREE[objectFormat(cwd)]
+  else delete env.GIT_ATTR_SOURCE
   if (options.identity) {
     env.GIT_AUTHOR_NAME = FORGE_GIT_IDENTITY.name
     env.GIT_AUTHOR_EMAIL = FORGE_GIT_IDENTITY.email
@@ -191,7 +204,8 @@ export async function isAncestor(cwd: string, ancestor: string, descendant: stri
 
 /** `git status --porcelain` entries (tracked changes AND untracked files). */
 export async function statusEntries(cwd: string): Promise<string[]> {
-  const result = await runGit(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'])
+  // Worktree state is judged with the repository's own attributes (eol/filters), like the user's git.
+  const result = await runGit(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], { attributes: 'repository' })
   return result.stdout.split('\0').filter((entry) => entry.length > 0)
 }
 
@@ -224,7 +238,7 @@ export function samePath(left: string, right: string): boolean {
     } catch {
       // keep the lexical path
     }
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    return process.platform === 'win32' || process.platform === 'darwin' ? resolved.normalize('NFC').toLowerCase() : resolved
   }
   return canonical(left) === canonical(right)
 }
