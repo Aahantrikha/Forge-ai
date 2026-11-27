@@ -166,7 +166,7 @@ describe.skipIf(!live)('W-5 REAL pipeline (real OpenCode + real model: planner, 
     })
     const ipc = { handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => void handlers.set(channel, listener) }
     registerWorkflowIpc(ipc, { services, repositories: repos, pickProjectDirectory: async () => repo })
-    registerPipelineIpc(ipc, { services, repositories: repos, confirmation, settings })
+    registerPipelineIpc(ipc, { services, repositories: repos, confirmation, settings, events: context.events })
     await services.start()
   }, 120_000)
 

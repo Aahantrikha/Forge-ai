@@ -297,6 +297,11 @@ describe('W-4 full pipeline (always on)', () => {
     expect(git(h.repo, 'rev-parse', 'main')).toBe(run.headCommit)
     expect(git(h.repo, 'status', '--porcelain')).toBe('')
     expect(h.workflowStatus(setup.workflowId)).toBe('completed')
+    expect(h.events.find((event) => event.workflowId === setup.workflowId && event.type === 'merge:completed')?.payload).toMatchObject({
+      mergeSha: run.headCommit,
+      mode: 'fast_forward',
+      targetBranch: 'main',
+    })
     expect((await h.invoke<MergeReadModel>(IpcChannels.mergeGet, { workflowId: setup.workflowId })).result).toMatchObject({ mergeSha: run.headCommit, mode: 'fast_forward', targetBranch: 'main' })
 
     // Delivery report + approval history.

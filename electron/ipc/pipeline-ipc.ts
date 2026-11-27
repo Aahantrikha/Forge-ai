@@ -75,6 +75,8 @@ export interface PipelineIpcDependencies {
   /** Main-owned native confirmation. */
   confirmation: HumanConfirmation
   settings: DefaultModelStore
+  /** Durable event bus (TypedEventBus): `merge:completed` is emitted after a successful merge. */
+  events: { emit(draft: { workflowId: string; type: 'merge:completed'; correlationId?: string; payload: Record<string, unknown> }): unknown }
   log?: ErrorLogger
 }
 
@@ -622,6 +624,16 @@ export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependenc
         return { status: 'refused', reason: scrubText(error.message, MAX_DETAIL_TEXT) }
       }
       throw error
+    }
+    try {
+      deps.events.emit({
+        workflowId: workflow.id,
+        type: 'merge:completed',
+        correlationId: result.mergeApprovalId,
+        payload: { mergeApprovalId: result.mergeApprovalId, mergeSha: result.mergeCommitSha, mode: result.mode, targetBranch: result.targetBranch },
+      })
+    } catch (error) {
+      deps.log?.('ipc:merge-event-failed', { workflowId: workflow.id, message: scrubText(error instanceof Error ? error.message : String(error), 300) })
     }
     try {
       services.reports.generate(workflow.id)

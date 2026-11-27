@@ -346,7 +346,7 @@ export class PipelineHarness {
     const ipc = { handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => void handlers.set(channel, listener) }
     const log = (event: string, fields: Record<string, unknown>) => this.ipcLog.push({ event, ...fields })
     registerWorkflowIpc(ipc, { services, repositories: repos, pickProjectDirectory: async () => this.repo, log })
-    registerPipelineIpc(ipc, { services, repositories: repos, confirmation, settings, log })
+    registerPipelineIpc(ipc, { services, repositories: repos, confirmation, settings, events: context.events, log })
 
     let disposed = false
     return {

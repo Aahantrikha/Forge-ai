@@ -470,6 +470,7 @@ function registerIpcHandlers() {
     repositories: forge.repositories,
     confirmation: humanConfirmation,
     settings: defaultModelSettings,
+    events: forge.events,
     log: (event, fields) => forge.logger.warn(event, fields),
   })
 }
