@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAction, useAsyncData } from '../../app/forge-events'
 import { commandToRow, rowsToCommands, MAX_VERIFICATION_COMMANDS, type CommandFormRow, type VerificationCommandView, type VerificationProfileView } from '../../app/view-models/contract'
 import { formatTimestamp, shortHash } from '../../app/view-models/format'
+import { buildModelPickerItems, describeModelKey } from '../../app/view-models/model-picker'
 import { parseModelKey } from '../../app/view-models/profile-form'
 import { Empty, ErrorBanner, KeyValue, Loading, Section, StatusPill } from '../../components/agents/Common'
+import { ModelCatalogStatus, ModelPicker } from '../../components/agents/ModelPicker'
 
 export function DeliverySettingsScreen({ nav }: { nav: AgentNav }) {
   const projects = useAsyncData(() => forgeClient.listProjects(), 'projects', ['workflows'])
@@ -209,7 +211,8 @@ function DefaultModelSection() {
   const [choice, setChoice] = useState<string | null>(null)
   const currentKey = current.data ? `${current.data.providerId}/${current.data.modelId}` : ''
   const selected = choice ?? currentKey
-  const options = (models.data ?? []).flatMap((entry) => entry.models.map((model) => ({ key: `${model.providerId}/${model.id}`, label: `${model.name} (${model.providerId})${model.isFree ? ' · free' : ''}` })))
+  const items = useMemo(() => (models.data ? buildModelPickerItems(models.data) : null), [models.data])
+  const currentDescription = currentKey ? describeModelKey(currentKey, items) : null
 
   const save = () => {
     const parsed = parseModelKey(selected)
@@ -225,29 +228,25 @@ function DefaultModelSection() {
     <Section title="Default model">
       <p className="ag-muted ag-small">Used by agent profiles set to “App default”. The list comes live from the model gateway.</p>
       <ErrorBanner error={current.error} />
-      <ErrorBanner error={models.error} />
       <ErrorBanner error={action.error} onDismiss={() => action.setError(null)} />
-      {models.loading && !models.data ? <Loading label="Loading models…" /> : null}
-      {models.data && options.length === 0 ? <Empty>The model gateway returned no models.</Empty> : null}
+      {current.data && currentDescription ? (
+        <div className="ag-small ag-muted">
+          Current: <span>{currentDescription.label}</span>
+          {items && !currentDescription.inCatalog ? <span className="ag-warn-text"> (not available in live catalog)</span> : null}
+        </div>
+      ) : null}
+      <ModelCatalogStatus loading={models.loading} hasData={!!models.data} error={models.error} onRetry={models.reload} />
+      {models.data ? <ModelPicker label="Default model" catalog={models.data} value={selected} onChange={(key) => setChoice(key)} /> : null}
       <div className="ag-form-row">
-        <select value={selected} onChange={(event) => setChoice(event.target.value)} disabled={options.length === 0} aria-label="Default model">
-          <option value="">{current.data ? 'Choose model…' : 'Not set'}</option>
-          {currentKey && !options.some((option) => option.key === currentKey) ? <option value={currentKey}>{currentKey} (not in live list)</option> : null}
-          {options.map((option) => (
-            <option key={option.key} value={option.key}>
-              {option.label}
-            </option>
-          ))}
-        </select>
         <button type="button" className="btn btn-sm" onClick={save} disabled={!selected || selected === currentKey || !!action.busy || !!current.error}>
           Save default
         </button>
+        {choice !== null && choice !== currentKey ? (
+          <button type="button" className="btn btn-sm" onClick={() => setChoice(null)} disabled={!!action.busy}>
+            Revert
+          </button>
+        ) : null}
       </div>
-      {current.data ? (
-        <div className="ag-small ag-muted">
-          Current: <span className="ag-mono">{currentKey}</span>
-        </div>
-      ) : null}
     </Section>
   )
 }

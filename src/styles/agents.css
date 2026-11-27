@@ -153,6 +153,29 @@
 .ag-segmented button.active { background: var(--bg-active); color: var(--text-primary); }
 .ag-segmented button:disabled { color: var(--text-muted); cursor: not-allowed; }
 
+/* Model picker (task P): searchable, capped listbox for very large catalogs. */
+.ag-model-picker { display: flex; flex-direction: column; gap: 6px; min-width: 0; width: 100%; }
+.ag-model-search { flex: 1; min-width: 200px; }
+.ag-model-list {
+  max-height: 260px; overflow-y: auto; margin: 0; padding: 2px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-base);
+}
+.ag-model-option {
+  display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
+  padding: 5px 8px; border-radius: var(--radius-sm); cursor: pointer; font-size: 13px; color: var(--text-primary);
+}
+.ag-model-option.active { background: var(--bg-hover); }
+.ag-model-option.selected { background: var(--bg-active); box-shadow: inset 2px 0 0 var(--accent); }
+.ag-model-option.pinned { border-bottom: 1px dashed var(--border-strong); margin-bottom: 2px; }
+.ag-model-note { font-size: 11px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: 0.03em; }
+.ag-model-status { display: flex; gap: 8px; align-items: center; padding: 6px 0; color: var(--text-secondary); font-size: 13px; }
+.ag-spinner {
+  width: 14px; height: 14px; flex: none; border-radius: 50%;
+  border: 2px solid var(--border-strong); border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .ag-spinner { animation-duration: 3s; } }
+
 .ag-progress { margin-top: 12px; padding: 10px; border: 1px solid rgba(90, 169, 230, 0.3); border-radius: var(--radius-md); background: rgba(90, 169, 230, 0.06); display: flex; flex-direction: column; gap: 6px; }
 .ag-events { font-size: 12px; display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow-y: auto; }
 
