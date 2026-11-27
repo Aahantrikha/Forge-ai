@@ -31,17 +31,23 @@ import {
   type Workflow,
   type WorkflowTaskView,
 } from '../../src/shared/domain'
+import {
+  MAX_DISPLAYABLE_VERIFICATION_ARG_CHARS,
+  MAX_DISPLAYABLE_VERIFICATION_ARGS,
+  MAX_DISPLAYABLE_VERIFICATION_COMMANDS,
+  MAX_DISPLAYABLE_VERIFICATION_LINE_CHARS,
+  renderVerificationCommand,
+} from '../../src/shared/domain/verification'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import { IpcChannels, type IpcChannel } from '../../src/shared/ipc'
 import { encodeIpcError } from '../../src/shared/ipc-errors'
 import { renderMarkdown } from '../integration/delivery-report'
-import { displayText, type HumanConfirmation } from '../orchestration/human-confirmation'
+import { assertConfirmationFits, displayText, MAX_DETAIL_CHARS, type HumanConfirmation } from '../orchestration/human-confirmation'
 import type { PipelineServices } from '../orchestration/workflow-services'
 import type { Repositories } from '../persistence/repositories'
-import { formatCommand } from '../security/approval-service'
 import { computeDiffFacts } from '../verification/diff-facts'
 import { resolveCommit } from '../verification/git'
-import { detectVerificationCommands } from '../verification/verification-profile-service'
+import { detectVerificationCommands, hashVerificationCommands } from '../verification/verification-profile-service'
 import { scrubText, toPublicForgeError, type ErrorLogger } from './forge-errors'
 import type { IpcMainLike } from './workflow-ipc'
 import { IpcArgs, validateArgs } from './validation'
@@ -104,7 +110,6 @@ export const PIPELINE_IPC_CHANNELS = [
 const USER = 'user'
 const MAX_DETAIL_TEXT = 2_000
 const MAX_HISTORY = 500
-const MAX_LISTED_COMMANDS = 20
 const MAX_LISTED_FILES = 15
 
 function short(sha: string | null | undefined): string {
@@ -151,7 +156,19 @@ function commandName(executable: string, args: readonly string[]): string {
 }
 
 function describeCommand(command: VerificationCommand): string {
-  return `${formatCommand({ executable: command.executable, args: [...command.args], cwd: '.' })}  (timeout ${Math.round(command.timeoutMs / 1000)}s)`
+  return renderVerificationCommand(command)
+}
+
+/**
+ * Review B1: refuse to approve a profile whose exact bytes cannot be shown.
+ * The returned hash is F's canonical hash, so the displayed prefix and the
+ * approval binding are literally the same value.
+ */
+function canonicalProfileHash(projectId: string, commands: readonly VerificationCommand[]): string {
+  if (commands.length > MAX_DISPLAYABLE_VERIFICATION_COMMANDS || commands.some((command) => command.args.length > MAX_DISPLAYABLE_VERIFICATION_ARGS || command.args.some((arg) => arg.length > MAX_DISPLAYABLE_VERIFICATION_ARG_CHARS) || describeCommand(command).length > MAX_DISPLAYABLE_VERIFICATION_LINE_CHARS)) {
+    throw new ForgeErrorImpl('INVALID_ARGUMENT', 'profile too large to confirm')
+  }
+  return hashVerificationCommands(projectId, commands)
 }
 
 function runView(run: VerificationRun): VerificationEvidence['runs'][number] {
@@ -351,24 +368,31 @@ export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependenc
     if (shown.status !== 'pending_approval') {
       throw new ForgeErrorImpl('CONFLICT', `Verification profile v${shown.version} is "${shown.status}".`, { version: shown.version, status: shown.status })
     }
-    const listed = shown.commands.slice(0, MAX_LISTED_COMMANDS).map((command, index) => `${index + 1}. ${displayText(describeCommand(command), 400)}`)
-    const confirmed = await confirmation.confirm({
-      kind: 'approve_verification_profile',
+    const canonicalHash = canonicalProfileHash(project.id, shown.commands)
+    if (canonicalHash !== shown.commandsHash) {
+      throw new ForgeErrorImpl('CONFLICT', 'The stored verification profile hash does not match its commands.', { version: shown.version })
+    }
+    // Every approved argument is rendered exactly; no line or total detail is truncated.
+    const detail = [
+      `These ${shown.commands.length} command(s) will run, in order, in every task worktree and in the integration worktree:`,
+      ...shown.commands.map((command, index) => `${index + 1}. ${describeCommand(command)}`),
+      '',
+      `Commands sha256: ${canonicalHash.slice(0, 16)}`,
+      'Commands run without a shell, but approved test code can still start processes and use the network.',
+    ].join('\n')
+    if (detail.length > MAX_DETAIL_CHARS) throw new ForgeErrorImpl('INVALID_ARGUMENT', 'profile too large to confirm', { version: shown.version })
+    const shownRequest = {
+      kind: 'approve_verification_profile' as const,
       title: 'Approve verification commands',
       message: `Approve verification profile v${shown.version} for project "${displayText(project.name, 80)}"?`,
-      detail: [
-        `These ${shown.commands.length} command(s) will run, in order, in every task worktree and in the integration worktree:`,
-        ...listed,
-        ...(shown.commands.length > listed.length ? [`… and ${shown.commands.length - listed.length} more`] : []),
-        '',
-        `Commands hash: ${short(shown.commandsHash)}`,
-        'Commands run without a shell, but approved test code can still start processes and use the network.',
-      ].join('\n'),
+      detail,
       confirmLabel: 'Approve commands',
-    })
+    }
+    assertConfirmationFits(shownRequest, 'profile too large to confirm')
+    const confirmed = await confirmation.confirm(shownRequest)
     const current = find()
     if (!confirmed) return { approved: false, version: shown.version, reason: 'user_declined' }
-    if (!current || current.id !== shown.id || current.status !== 'pending_approval' || current.commandsHash !== shown.commandsHash) {
+    if (!current || current.id !== shown.id || current.status !== 'pending_approval' || current.commandsHash !== canonicalHash || canonicalProfileHash(project.id, current.commands) !== canonicalHash) {
       throw new ForgeErrorImpl('CONFLICT', 'The verification profile changed while confirming; review it again.', { version: request.version })
     }
     const approved = services.verificationProfiles.approve(current.id, USER, 'Approved by user in a native confirmation.')
@@ -442,17 +466,18 @@ export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependenc
 
   route(IpcChannels.taskGetLogs, IpcArgs.taskGetLogs, ([request]): LogsReadModel => {
     const task = requireTask(request.taskId)
-    let window: { from: number; to: number; attemptId: string } | null = null
+    let attemptId: string | null = null
     if (request.attemptId) {
       const attempt = repos.dispatch.getById(request.attemptId)
       if (!attempt || attempt.taskId !== task.id) throw new ForgeErrorImpl('NOT_FOUND', 'Attempt does not belong to this task.', { taskId: task.id })
-      window = { from: attempt.createdAt, to: attempt.finishedAt ?? Number.MAX_SAFE_INTEGER, attemptId: attempt.id }
+      attemptId = attempt.id
     }
     const after = request.cursor === undefined ? -1 : Number(request.cursor)
     const events = repos.events
       .listByWorkflow(task.workflowId)
       .filter((event) => event.taskId === task.id && event.sequence > after)
-      .filter((event) => !window || event.correlationId === window.attemptId || (event.occurredAt >= window.from && event.occurredAt <= window.to))
+      // Strict correlation: another attempt's event in the same time window is not this attempt's log.
+      .filter((event) => !attemptId || event.correlationId === attemptId)
       .sort((a, b) => a.sequence - b.sequence)
     const page = events.slice(0, MAX_LOG_PAGE)
     return { entries: page.map(logEntry), nextCursor: events.length > page.length ? String(page[page.length - 1].sequence) : null }
@@ -594,8 +619,10 @@ export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependenc
         `Target: ${binding.targetBranch} @ ${short(binding.targetHeadSha)}`,
         `Source: ${binding.sourceRef} @ ${short(binding.sourceHeadSha)}`,
         `${files.length} changed file(s); diff sha256 ${short(binding.diffHash)}`,
-        ...files.slice(0, MAX_LISTED_FILES).map((file) => `  - ${displayText(file, 200)}`),
-        ...(files.length > MAX_LISTED_FILES ? [`  … and ${files.length - MAX_LISTED_FILES} more`] : []),
+        // List every file when the list is shown; otherwise show only the count
+        // and say where the complete list lives. Nothing approved is dropped.
+        ...(files.length > 0 && files.length <= MAX_LISTED_FILES ? files.map((file) => `  - ${JSON.stringify(file)}`) : []),
+        ...(files.length > MAX_LISTED_FILES ? ['  The complete file list is in the Integration view; this dialog lists only the count.'] : []),
         ...(run && run.overlaps.length > 0 ? ['', `ATTENTION: ${run.overlaps.length} file overlap(s) between tasks.`] : []),
         '',
         'The approval is bound to exactly these revisions and is re-validated before the merge runs. Nothing is ever pushed.',

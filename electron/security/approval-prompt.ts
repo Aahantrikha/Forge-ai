@@ -32,13 +32,14 @@ export type ApprovalDecision = 'approved' | 'rejected'
 const MAX_LISTED_FILES = 20
 
 export function buildApprovalPrompt(approval: Approval): ApprovalPromptOptions {
-  const listedFiles = approval.affectedFiles.slice(0, MAX_LISTED_FILES)
-  const extraFiles = approval.affectedFiles.length - listedFiles.length
+  // Review B1: never show a partial list of what is being approved. When the
+  // list cannot be shown in full, show the exact count and where to see it.
+  const tooMany = approval.affectedFiles.length > MAX_LISTED_FILES
   const changedPaths = approval.affectedFiles.length
     ? [
         `Changed paths (${approval.affectedFiles.length}):`,
-        ...listedFiles.map((file) => `  - ${file}`),
-        ...(extraFiles > 0 ? [`  ... and ${extraFiles} more`] : []),
+        ...(tooMany ? [] : approval.affectedFiles.map((file) => `  - ${JSON.stringify(file)}`)),
+        ...(tooMany ? ['  The complete list is in the approval record; this dialog lists only the count.'] : []),
       ].join('\n')
     : null
   const detail = [

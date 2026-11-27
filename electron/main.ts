@@ -479,27 +479,56 @@ const SHUTDOWN_TIMEOUT_MS = 15_000
 let shutdownPromise: Promise<void> | null = null
 
 /**
- * Clean, bounded shutdown: stop new pipeline work, abort planner runs, shut
- * the scheduler down (running attempts stay active and are recovered at the
- * next start), stop executions, dispose the OpenCode runtime, then close the
- * database. Never waits longer than SHUTDOWN_TIMEOUT_MS.
+ * Clean, bounded shutdown for EVERY quit path: stop new pipeline work, abort
+ * planner runs, shut the scheduler down (running attempts stay active and are
+ * recovered at the next start), stop executions, dispose the OpenCode runtime,
+ * then close the database. If the bound expires, the OpenCode child is killed
+ * and remaining steps are aborted before the DB is closed.
  */
 function shutdown(): Promise<void> {
   if (shutdownPromise) return shutdownPromise
+  const abort = new AbortController()
+  const pending = new Set<string>()
   shutdownPromise = (async () => {
     clearInterval(heartbeatSweep)
     unregisterApprovalPrompts()
     activityRouter.dispose()
+    const step = async (name: string, run: () => void | Promise<void>) => {
+      if (abort.signal.aborted) {
+        debugLog(`shutdown skipped ${name}: already aborted`)
+        return
+      }
+      pending.add(name)
+      try {
+        await run()
+      } catch (error) {
+        debugLog(`shutdown ${name} failed: ${String(error)}`)
+      } finally {
+        pending.delete(name)
+      }
+    }
     const steps = (async () => {
-      await pipelineServices.dispose().catch((error: unknown) => debugLog(`pipeline dispose failed: ${String(error)}`))
-      workspaceService.dispose()
-      await agentService.dispose().catch(() => undefined)
-      localExecutionService.dispose()
-      await opencodeRuntime.dispose().catch((error: unknown) => debugLog(`opencode dispose failed: ${String(error)}`))
+      await step('pipeline', () => pipelineServices.dispose())
+      await step('workspace', () => workspaceService.dispose())
+      await step('agent-service', () => agentService.dispose())
+      await step('executions', () => localExecutionService.dispose())
+      await step('opencode', () => opencodeRuntime.dispose())
     })()
     let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([steps, new Promise<void>((resolve) => (timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS)))])
+    const timedOut = await Promise.race([
+      steps.then(() => false),
+      new Promise<true>((resolve) => {
+        timer = setTimeout(() => resolve(true), SHUTDOWN_TIMEOUT_MS)
+      }),
+    ])
     if (timer) clearTimeout(timer)
+    if (timedOut) {
+      abort.abort()
+      // Kill the owned child and every local execution before the DB closes.
+      opencodeRuntime.forceStop('Forge shutdown timed out.')
+      localExecutionService.dispose()
+      debugLog(`shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms; cut short: ${[...pending].join(', ') || 'none'}`)
+    }
     disposeForgeContext(forge)
   })()
   return shutdownPromise
@@ -655,16 +684,23 @@ function createWindow() {
   }
 }
 
-// Quit when all windows are closed, except on macOS. There, it's common
-// for applications and their menu bar to stay active until the user quits
-// explicitly with Cmd + Q.
+// Every quit path (File > Quit, Ctrl+Q, OS logoff) emits before-quit, not
+// necessarily window-all-closed. Prevent the default once, finish the bounded
+// shutdown, then exit. `shutdownPromise` makes this run exactly once.
+let quitHandled = false
+app.on('before-quit', (event) => {
+  // Keep a second quit signal from bypassing the still-running shutdown.
+  event.preventDefault()
+  if (quitHandled) return
+  quitHandled = true
+  void shutdown().finally(() => app.exit())
+})
+
+// Close the window on macOS without disposing: the app stays active there
+// until the user explicitly quits (before-quit above).
 app.on('window-all-closed', () => {
-  void shutdown().finally(() => {
-    if (process.platform !== 'darwin') {
-      app.quit()
-      win = null
-    }
-  })
+  win = null
+  if (process.platform !== 'darwin') app.quit()
 })
 
 app.on('activate', () => {

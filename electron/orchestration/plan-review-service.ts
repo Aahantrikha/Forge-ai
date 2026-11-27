@@ -301,7 +301,7 @@ export class PlanReviewService implements PlanApprovalGate {
       message: `Approve the plan for "${displayText(shown.plan.goal, 160)}"?`,
       detail: [
         `${taskCount} task${taskCount === 1 ? '' : 's'}`,
-        `Plan fingerprint: ${shown.fingerprint.slice(0, 12)}`,
+        `Plan fingerprint: ${shown.fingerprint}`,
         '',
         'This records your approval of exactly this plan. It does NOT start execution:',
         'starting requires a separate confirmation of the assigned agent profiles.',

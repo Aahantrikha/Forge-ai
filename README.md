@@ -86,3 +86,19 @@ $env:FORGE_USER_DATA_DIR = "$env:TEMP\forge-smoke"; npm run dev
 Gated real-model end-to-end pipeline run (planner, workers and reviewer on the
 real OpenCode server; free models are flaky):
 `FORGE_OPENCODE_INTEGRATION=1 FORGE_OPENCODE_MODEL=1 [FORGE_MODEL_ID=opencode/deepseek-v4.1-flash-free] npx vitest run tests/integration/pipeline/real-pipeline.test.ts`.
+
+## Restart and approval display
+
+On restart, attempts left active by the previous process are settled as
+`abandoned` and their tasks are re-queued only if the workflow is running. A
+**paused** workflow with recovered attempts is deliberately not re-dispatched:
+main logs `pipeline:resume-required` and emits a `workflow:updated` event with
+`resumeRequired: true`, so the UI can ask the user to resume. Resume re-checks
+the plan/assignment start gate before any new claim.
+
+Native confirmation dialogs never truncate what they authorize. Verification
+profiles are limited to 12 commands, 24 arguments per command, 256 characters
+per argument and 512 characters per rendered command line; an oversized detail
+is refused (`profile too large to confirm`) rather than partially shown. The
+dialog shows the first 16 hex characters of the same canonical sha256 that
+binds the approval in the database.

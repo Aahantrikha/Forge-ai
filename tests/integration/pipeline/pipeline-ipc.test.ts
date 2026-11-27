@@ -169,7 +169,8 @@ describe('W-3 handlers over the production composition', () => {
     h.confirmAnswer = false
     expect(await h.invoke(IpcChannels.verificationApproveProfile, { projectId: project.id, version: 1 })).toEqual({ approved: false, version: 1, reason: 'user_declined' })
     expect(h.confirmations.at(-1)).toMatchObject({ kind: 'approve_verification_profile' })
-    expect(h.confirmations.at(-1)!.detail).toContain('1. node check.js')
+    expect(h.confirmations.at(-1)!.detail).toContain('1. "node" "check.js"')
+    expect(h.confirmations.at(-1)!.detail).toMatch(/Commands sha256: [0-9a-f]{16}/)
     expect(await h.invoke(IpcChannels.verificationGetProfile, { projectId: project.id })).toMatchObject({ approved: false, profile: { status: 'pending_approval' } })
     expect(h.stack.services.verificationProfiles.getApproved(project.id)).toBeNull()
 

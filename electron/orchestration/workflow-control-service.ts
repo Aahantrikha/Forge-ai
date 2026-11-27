@@ -41,7 +41,7 @@ export interface SchedulerGates {
 
 const TERMINAL_TASK_STATUSES = new Set<Task['status']>(['completed', 'cancelled'])
 const RUNNING_STATUSES = new Set<WorkflowStatus>(['executing', 'paused'])
-const MAX_LISTED_ASSIGNMENTS = 40
+const MAX_LISTED_ASSIGNMENTS = 12
 
 /**
  * Agent dispatch is wired by a later task. Until then the scheduler runs with
@@ -196,10 +196,6 @@ export class WorkflowControlService {
       this.executionApprovals.revoke(workflowId, `Execution start failed (approval ${approval.id}).`)
       throw error
     }
-    if (!this.enabled && tick.dispatched.length > 0) {
-      // Unreachable with a zero-capacity scheduler; fail loudly if it ever happens.
-      throw new ForgeErrorImpl('INTERNAL', 'Dispatch is disabled but an attempt was claimed.', { workflowId })
-    }
     const tasks = this.options.repositories.tasks.listByWorkflow(workflowId)
     return {
       started: true,
@@ -213,29 +209,42 @@ export class WorkflowControlService {
   }
 
   private describeBinding(kind: HumanConfirmationKind, binding: ExecutionBinding, titles: Map<string, string>): HumanConfirmationRequest {
-    const lines = [...binding.assignments]
-      .sort((a, b) => (titles.get(a.taskId) ?? a.taskId).localeCompare(titles.get(b.taskId) ?? b.taskId))
-      .slice(0, MAX_LISTED_ASSIGNMENTS)
-      .map((assignment) => {
-        const profile = assignment.profileSnapshot.profile
-        const flags = [profile.filesystem.readOnly ? 'read-only' : 'writes files', ...(profile.toolPermissions.includes('run_command') ? ['run_command'] : [])]
-        return `• ${displayText(titles.get(assignment.taskId) ?? assignment.taskId, 80)} -> ${displayText(profile.name, 60)}@v${assignment.profileVersion} [${flags.join(', ')}]`
-      })
-    const more = binding.assignments.length - lines.length
+    const sorted = [...binding.assignments].sort((a, b) => (titles.get(a.taskId) ?? a.taskId).localeCompare(titles.get(b.taskId) ?? b.taskId))
+    const many = sorted.length > MAX_LISTED_ASSIGNMENTS
+    const lines = many
+      ? this.profileCounts(sorted)
+      : sorted.map((assignment) => {
+          const profile = assignment.profileSnapshot.profile
+          const flags = [profile.filesystem.readOnly ? 'read-only' : 'writes files', ...(profile.toolPermissions.includes('run_command') ? ['run_command'] : [])]
+          // Exact rendering: JSON.stringify escapes control characters and never truncates a title.
+          return `• ${JSON.stringify(titles.get(assignment.taskId) ?? assignment.taskId)} -> ${JSON.stringify(profile.name)}@v${assignment.profileVersion} [${flags.join(', ')}]`
+        })
     const verb = kind === 'start_execution' ? 'Start execution' : 'Confirm the assignment set'
     return {
       kind,
       title: verb,
       message: `${verb}: ${binding.assignments.length} task(s) will be authorized to run with these agent profiles.`,
       detail: [
-        ...lines,
-        ...(more > 0 ? [`… and ${more} more`] : []),
+        ...(many
+          ? [`${sorted.length} task(s); task-by-task details are in the Plan Review screen. This dialog lists exact counts per profile:`, ...lines]
+          : lines),
         '',
-        `Plan fingerprint: ${binding.planFingerprint.slice(0, 12)}`,
+        `Plan fingerprint: ${binding.planFingerprint}`,
+        `Assignment set hash: ${binding.hash}`,
         'Any later assignment change requires a new confirmation before further tasks can start.',
       ].join('\n'),
       confirmLabel: kind === 'start_execution' ? 'Start execution' : 'Confirm assignments',
     }
+  }
+
+  /** Exact counts per profile@version, used when a task list is too long to display safely. */
+  private profileCounts(assignments: ExecutionBinding['assignments']): string[] {
+    const counts = new Map<string, number>()
+    for (const assignment of assignments) {
+      const label = `${JSON.stringify(assignment.profileSnapshot.profile.name)}@v${assignment.profileVersion}`
+      counts.set(label, (counts.get(label) ?? 0) + 1)
+    }
+    return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([label, count]) => `• ${count} task(s) -> ${label}`)
   }
 
   /**

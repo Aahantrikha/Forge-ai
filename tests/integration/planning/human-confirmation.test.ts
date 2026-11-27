@@ -70,8 +70,7 @@ describe('workflow:approve-plan requires a native confirmation in main', () => {
     expect(request.kind).toBe('approve_plan')
     expect(request.message).toContain(GOAL)
     expect(request.detail).toContain('3 tasks')
-    expect(request.detail).toContain(created.planFingerprint.slice(0, 12))
-    expect(request.detail).not.toContain(created.planFingerprint.slice(12, 40))
+    expect(request.detail).toContain(created.planFingerprint)
     expect(request.detail).toMatch(/does NOT start execution/)
   })
 
@@ -138,9 +137,10 @@ describe('workflow:start-execution requires a native confirmation of the exact a
     const [request] = h.confirmations
     expect(request.kind).toBe('start_execution')
     expect(request.message).toContain('3 task(s)')
-    expect(request.detail).toMatch(/Build the API -> Backend@v1 \[writes files/)
-    expect(request.detail).toMatch(/Test everything -> Qa@v1 \[/)
-    expect(request.detail).toContain(created.planFingerprint.slice(0, 12))
+    expect(request.detail).toMatch(/"Build the API" -> "Backend"@v1 \[writes files/)
+    expect(request.detail).toMatch(/"Test everything" -> "Qa"@v1 \[/)
+    expect(request.detail).toContain(created.planFingerprint)
+    expect(request.detail).toMatch(/Assignment set hash: [0-9a-f]{64}/)
   })
 
   it('on confirm records an execution_start approval bound to plan fingerprint + assignment snapshots', async () => {
@@ -197,7 +197,7 @@ describe('workflow:start-execution requires a native confirmation of the exact a
       h.confirmAnswer = (request) => request.kind === 'assignment_change'
       await h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: 'builtin:database' })
       expect(h.confirmations.map((request) => request.kind)).toEqual(['assignment_change', 'renew_execution'])
-      expect(h.confirmations[1].detail).toMatch(/Build the API -> Database@v1/)
+      expect(h.confirmations[1].detail).toMatch(/"Build the API" -> "Database"@v1/)
       expect(h.services.control.executionApprovals.isApproved(wf())).toBe(false)
       expect((await getPlan()).executionApproved).toBe(false)
 

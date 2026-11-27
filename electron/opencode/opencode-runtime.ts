@@ -190,11 +190,16 @@ export class OpencodeRuntime {
     return path.join(this.options.rootDirectory, 'sessions', profile)
   }
 
-  async dispose(): Promise<void> {
+  /** Synchronous, idempotent kill path used when a bounded shutdown runs out of time. */
+  forceStop(reason = 'Forge is exiting.'): void {
     this.disposed = true
     this.mediator.stop()
-    this.mediator.releaseAll('The OpenCode runtime was disposed.')
+    this.mediator.releaseAll(reason)
     this.supervisor.stop()
+  }
+
+  async dispose(): Promise<void> {
+    this.forceStop('The OpenCode runtime was disposed.')
     await this.toolServer.stop()
   }
 }

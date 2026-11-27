@@ -300,6 +300,20 @@ export function createPipelineServices(options: PipelineServicesOptions): Pipeli
       started = true
       scheduler.startMonitor(options.monitorIntervalMs)
       coordinator.start()
+      // A paused workflow with attempts abandoned by startup recovery must not
+      // be re-driven implicitly. Surface it so the UI can ask for an explicit
+      // resume (the plan/assignment gate is re-checked there).
+      for (const workflowId of core.recoveryReport.workflowsRecomputed) {
+        const workflow = repositories.workflows.getById(workflowId)
+        if (workflow?.status !== 'paused') continue
+        const recovered = core.recoveryReport.abandonedAttempts.filter((attemptId) => repositories.dispatch.getById(attemptId)?.workflowId === workflowId).length
+        logger.warn('pipeline:resume-required', { workflowId, recoveredAttempts: recovered })
+        events.emit({
+          workflowId,
+          type: 'workflow:updated',
+          payload: { status: 'paused', resumeRequired: true, recoveredAttempts: recovered },
+        })
+      }
       for (const running of repositories.workflows.list()) {
         if (running.status !== 'executing' && running.status !== 'blocked') continue
         try {

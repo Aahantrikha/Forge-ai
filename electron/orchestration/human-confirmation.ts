@@ -1,3 +1,5 @@
+import { ForgeErrorImpl } from '../../src/shared/errors'
+
 /**
  * Main-owned human confirmation (review MAJOR-2, lead decision).
  *
@@ -45,29 +47,47 @@ export interface MessageBoxOptionsLike {
 
 export type ShowMessageBox<W> = (options: MessageBoxOptionsLike, parent: W | null) => Promise<{ response: number }>
 
-const MAX_DETAIL = 6_000
+export const MAX_DETAIL_CHARS = 6_000
+const MAX_TITLE_CHARS = 120
+const MAX_MESSAGE_CHARS = 500
+const MAX_CONFIRM_LABEL_CHARS = 40
 const CANCEL_LABEL = 'Cancel'
 
-function bounded(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+/**
+ * Task W (review B1): a native dialog is the authorizing control. If anything
+ * it would show does not fit in full, the confirmation is refused instead of
+ * silently truncating bytes the human never approved.
+ */
+export function confirmationFits(request: HumanConfirmationRequest): boolean {
+  return (
+    request.title.length <= MAX_TITLE_CHARS &&
+    request.message.length <= MAX_MESSAGE_CHARS &&
+    request.detail.length <= MAX_DETAIL_CHARS &&
+    request.confirmLabel.length <= MAX_CONFIRM_LABEL_CHARS
+  )
+}
+
+export function assertConfirmationFits(request: HumanConfirmationRequest, message = 'confirmation is too large to display'): void {
+  if (!confirmationFits(request)) throw new ForgeErrorImpl('INVALID_ARGUMENT', message)
 }
 
 /**
  * Production implementation: a modal native message box on the main window,
  * Cancel is the default and the escape button; only button 0 (the explicit
- * confirm label) confirms.
+ * confirm label) confirms. Oversized requests are refused, never truncated.
  */
 export function createDialogConfirmation<W>(showMessageBox: ShowMessageBox<W>, getWindow: () => W | null): HumanConfirmation {
   return {
     async confirm(request) {
+      assertConfirmationFits(request)
       try {
         const result = await showMessageBox(
           {
             type: 'warning',
-            title: bounded(request.title, 120),
-            message: bounded(request.message, 500),
-            detail: bounded(request.detail, MAX_DETAIL),
-            buttons: [bounded(request.confirmLabel, 40), CANCEL_LABEL],
+            title: request.title,
+            message: request.message,
+            detail: request.detail,
+            buttons: [request.confirmLabel, CANCEL_LABEL],
             defaultId: 1,
             cancelId: 1,
             noLink: true,
@@ -82,7 +102,11 @@ export function createDialogConfirmation<W>(showMessageBox: ShowMessageBox<W>, g
   }
 }
 
-/** Shortens user-supplied text for display in a confirmation dialog. */
+/**
+ * One-line display helper for non-authorizing labels. Approval details must
+ * use exact rendering (JSON.stringify) instead, so nothing is dropped.
+ */
 export function displayText(value: string, max = 300): string {
-  return bounded(value.replace(/[\r\n\t]+/g, ' ').trim(), max)
+  const flat = value.replace(/[\r\n\t]+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }

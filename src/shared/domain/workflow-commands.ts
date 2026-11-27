@@ -6,6 +6,13 @@ import { IdSchema } from './ids'
 import { CreatePlanRequestSchema } from './planning'
 import type { ExecutionLimits, Task, TaskStatus, TaskType } from './task'
 import type { Project, Workflow, WorkflowStatus } from './workflow'
+import {
+  MAX_DISPLAYABLE_VERIFICATION_ARG_CHARS,
+  MAX_DISPLAYABLE_VERIFICATION_ARGS,
+  MAX_DISPLAYABLE_VERIFICATION_COMMANDS,
+  MAX_DISPLAYABLE_VERIFICATION_LINE_CHARS,
+  renderVerificationCommand,
+} from './verification'
 
 /**
  * Renderer-facing request contracts for the workflow / plan / profile /
@@ -318,14 +325,21 @@ export type ProjectRef = z.infer<typeof ProjectRefSchema>
 export const VerificationCommandInputSchema = z
   .object({
     command: z.string().trim().min(1).max(260),
-    args: z.array(z.string().max(4096)).max(64),
+    args: z.array(z.string().max(MAX_DISPLAYABLE_VERIFICATION_ARG_CHARS)).max(MAX_DISPLAYABLE_VERIFICATION_ARGS),
     timeoutMs: z.number().int().positive().max(60 * 60 * 1000),
   })
   .strict()
+  .refine(
+    (command) => renderVerificationCommand({ executable: command.command, args: command.args, timeoutMs: command.timeoutMs }).length <= MAX_DISPLAYABLE_VERIFICATION_LINE_CHARS,
+    `A rendered verification command exceeds ${MAX_DISPLAYABLE_VERIFICATION_LINE_CHARS} characters and could not be approved exactly`
+  )
 export type VerificationCommandInput = z.infer<typeof VerificationCommandInputSchema>
 
 export const SaveVerificationProfileRequestSchema = z
-  .object({ projectId: ProjectIdRefSchema, commands: z.array(VerificationCommandInputSchema).min(1).max(20) })
+  .object({
+    projectId: ProjectIdRefSchema,
+    commands: z.array(VerificationCommandInputSchema).min(1).max(MAX_DISPLAYABLE_VERIFICATION_COMMANDS),
+  })
   .strict()
 export type SaveVerificationProfileRequest = z.infer<typeof SaveVerificationProfileRequestSchema>
 
