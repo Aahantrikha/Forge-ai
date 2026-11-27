@@ -1,10 +1,17 @@
-import type { DiffFile } from './diff-facts'
+import { isNonRegularChange, type DiffFile } from './diff-facts'
 
 /**
- * Static security checks over the ACTUAL diff (pure).
- * - Secrets: only ADDED lines are scanned (a removal of a leaked key is good).
+ * Static security checks over the ACTUAL change (pure).
+ *
+ * - Secrets: (1) every ADDED line of the `--text` diff (parsed with real
+ *   header/hunk state, so content such as `++ key` is still an added line),
+ *   and (2) the FULL content of every added/modified blob at head, read from
+ *   git as bytes (latin1) so binary files and attribute tricks (`-diff`,
+ *   `binary`) cannot hide anything. Blob scanning is independent of diff text.
+ * - A blob too large to scan is `hold` (never passes; a human must decide).
  * - `.env` files added/modified are a failure (examples/templates excepted).
- * - Large binary additions are flagged (warning, not a failure).
+ * - Symlinks / gitlinks (non-regular modes) are a failure (no allow-list yet).
+ * - Large binary additions are flagged (warning).
  * Findings never contain the secret itself: only rule, file, line and a
  * redacted preview.
  */
@@ -21,32 +28,35 @@ export const SECRET_RULES: readonly SecretRule[] = [
     description: 'PEM private key block',
     pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/,
   },
-  { id: 'aws_access_key_id', description: 'AWS access key id', pattern: /\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b/ },
+  { id: 'aws_access_key_id', description: 'AWS access key id', pattern: /(?<![0-9A-Z])(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}(?![0-9A-Z])/ },
   {
     id: 'aws_secret_access_key',
     description: 'AWS secret access key assignment',
-    pattern: /aws_?secret_?access_?key["']?\s*[:=]\s*["']?[A-Za-z0-9/+=]{40}\b/i,
+    pattern: /aws_?secret_?access_?key["']?\s*[:=]\s*["']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/i,
   },
-  { id: 'github_token', description: 'GitHub token', pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b/ },
-  { id: 'anthropic_key', description: 'Anthropic API key', pattern: /\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,}/ },
-  { id: 'anthropic_key_generic', description: 'Anthropic API key', pattern: /\bsk-ant-[A-Za-z0-9_-]{24,}/ },
+  { id: 'github_token', description: 'GitHub token', pattern: /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})/ },
+  { id: 'anthropic_key', description: 'Anthropic API key', pattern: /(?<![A-Za-z0-9_-])sk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,}/ },
+  { id: 'anthropic_key_generic', description: 'Anthropic API key', pattern: /(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{24,}/ },
   {
     id: 'openai_key',
     description: 'OpenAI API key',
     // sk-..., sk-proj-..., sk-svcacct-..., sk-admin-... (sk-ant- is Anthropic, matched above)
-    pattern: /\bsk-(?!ant-)(?:proj-|svcacct-|admin-|None-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}|\bsk-(?!ant-)(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{40,}|\bsk-[A-Za-z0-9]{48}\b/,
+    pattern: /(?<![A-Za-z0-9_-])sk-(?!ant-)(?:proj-|svcacct-|admin-|None-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}|(?<![A-Za-z0-9_-])sk-(?!ant-)(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{40,}|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{48}(?![A-Za-z0-9])/,
   },
-  { id: 'slack_token', description: 'Slack token', pattern: /\bxox[abposr]-[A-Za-z0-9-]{10,}/ },
-  { id: 'google_api_key', description: 'Google API key', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { id: 'slack_token', description: 'Slack token', pattern: /(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}/ },
+  { id: 'google_api_key', description: 'Google API key', pattern: /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/ },
 ]
 
 export const LARGE_BINARY_BYTES = 1024 * 1024
+/** Blobs larger than this cannot be scanned and are held for a human. */
+export const MAX_SCANNABLE_BLOB_BYTES = 2 * 1024 * 1024
 
-export type StaticFindingKind = 'secret' | 'env_file' | 'large_binary'
+export type StaticFindingKind = 'secret' | 'env_file' | 'large_binary' | 'unscannable' | 'non_regular_file'
 
 export interface StaticFinding {
   kind: StaticFindingKind
-  severity: 'failure' | 'warning'
+  /** failure => attempt fails; hold => never passes, task held for a human; warning => recorded only. */
+  severity: 'failure' | 'hold' | 'warning'
   file: string
   line: number | null
   rule: string
@@ -55,17 +65,27 @@ export interface StaticFinding {
 }
 
 export interface StaticCheckResult {
+  /** No failure and no hold. */
   ok: boolean
+  /** At least one finding requires a human (and nothing failed outright). */
+  hold: boolean
   findings: StaticFinding[]
+}
+
+/** Content of one added/modified blob at head (`content` null => too large / unreadable). */
+export interface BlobContent {
+  size: number
+  content: string | null
 }
 
 function redactLine(line: string, match: RegExpExecArray): string {
   const start = match.index
   const secret = match[0]
+  const printable = (value: string) => value.replace(/[^\x20-\x7e]/g, '.')
   const shown = secret.slice(0, Math.min(4, secret.length))
   const before = line.slice(Math.max(0, start - 20), start)
   const after = line.slice(start + secret.length, start + secret.length + 20)
-  return `${before}${shown}[REDACTED ${secret.length} chars]${after}`.slice(0, 200)
+  return printable(`${before}${shown}[REDACTED ${secret.length} chars]${after}`).slice(0, 200)
 }
 
 /** True for `.env`, `.env.local`, `prod.env`... but not `.env.example` / `.env.sample` / `.env.template`. */
@@ -76,71 +96,126 @@ export function isEnvFile(filePath: string): boolean {
   return lower === '.env' || lower.startsWith('.env.') || lower.endsWith('.env')
 }
 
-const HUNK = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/
+function firstSecret(content: string): { rule: SecretRule; match: RegExpExecArray } | null {
+  for (const rule of SECRET_RULES) {
+    const match = rule.pattern.exec(content)
+    if (match) return { rule, match }
+  }
+  return null
+}
+
+const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 
 /**
- * Scans added lines of a unified diff for secret shapes. Line numbers refer
- * to the new file.
+ * Scans added lines of a unified diff for secret shapes. Header lines
+ * (`diff --git`, `---`, `+++`, `index`, mode lines) are only recognised
+ * OUTSIDE a hunk; inside a hunk the remaining old/new line counts from the
+ * `@@` header decide, so an added line whose content starts with `++ ` is an
+ * added line, not a file header. Line numbers refer to the new file.
  */
 export function scanAddedLines(unifiedDiff: string): StaticFinding[] {
   const findings: StaticFinding[] = []
   let file: string | null = null
+  let oldRemaining = 0
+  let newRemaining = 0
   let newLine = 0
-  for (const line of unifiedDiff.split('\n')) {
-    if (line.startsWith('diff --git ')) {
-      file = null
-      continue
-    }
-    if (line.startsWith('+++ ')) {
-      const target = line.slice(4).replace(/\r$/, '')
-      file = target === '/dev/null' ? null : target.replace(/^b\//, '')
-      continue
-    }
-    if (line.startsWith('--- ')) continue
-    const hunk = HUNK.exec(line)
-    if (hunk) {
-      newLine = Number.parseInt(hunk[1], 10)
-      continue
-    }
-    if (line.startsWith('+')) {
-      const content = line.slice(1)
-      for (const rule of SECRET_RULES) {
-        const match = rule.pattern.exec(content)
-        if (match) {
-          findings.push({ kind: 'secret', severity: 'failure', file: file ?? '(unknown)', line: newLine, rule: rule.id, preview: redactLine(content, match) })
-          break
-        }
+  for (const rawLine of unifiedDiff.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    const inHunk = oldRemaining > 0 || newRemaining > 0
+    if (!inHunk) {
+      if (line.startsWith('diff --git ')) {
+        file = null
+        continue
       }
-      newLine += 1
-    } else if (line.startsWith(' ')) {
-      newLine += 1
+      if (line.startsWith('+++ ')) {
+        const target = line.slice(4)
+        file = target === '/dev/null' ? null : target.replace(/^b\//, '')
+        continue
+      }
+      const hunk = HUNK.exec(line)
+      if (hunk) {
+        oldRemaining = hunk[1] === undefined ? 1 : Number.parseInt(hunk[1], 10)
+        newLine = Number.parseInt(hunk[2], 10)
+        newRemaining = hunk[3] === undefined ? 1 : Number.parseInt(hunk[3], 10)
+      }
+      continue
     }
+    if (line.startsWith('\\')) continue // "\ No newline at end of file"
+    const marker = line.charAt(0)
+    if (marker === '+') {
+      const content = line.slice(1)
+      const found = firstSecret(content)
+      if (found) findings.push({ kind: 'secret', severity: 'failure', file: file ?? '(unknown)', line: newLine, rule: found.rule.id, preview: redactLine(content, found.match) })
+      newLine += 1
+      newRemaining -= 1
+    } else if (marker === '-') {
+      oldRemaining -= 1
+    } else {
+      // context line (' ' or an empty line produced by a stripped trailing space)
+      newLine += 1
+      newRemaining -= 1
+      oldRemaining -= 1
+    }
+    if (oldRemaining < 0) oldRemaining = 0
+    if (newRemaining < 0) newRemaining = 0
   }
   return findings
 }
 
-export function runStaticChecks(
-  unifiedDiff: string,
-  files: readonly DiffFile[],
-  binarySizes: ReadonlyMap<string, number>
-): StaticCheckResult {
-  const findings = scanAddedLines(unifiedDiff)
-  for (const file of files) {
+/** Scans the full content of one blob (decoded as latin1, so binary bytes cannot hide ASCII key shapes). */
+export function scanContent(file: string, content: string): StaticFinding[] {
+  const findings: StaticFinding[] = []
+  const lines = content.split(/\n/)
+  for (let index = 0; index < lines.length; index += 1) {
+    const found = firstSecret(lines[index])
+    if (found) findings.push({ kind: 'secret', severity: 'failure', file, line: index + 1, rule: found.rule.id, preview: redactLine(lines[index], found.match) })
+  }
+  return findings
+}
+
+export interface StaticCheckInput {
+  /** `--text` unified diff (scanned for added lines). */
+  scanText: string
+  files: readonly DiffFile[]
+  /** Content of every added/modified regular blob at head, keyed by path. */
+  blobs: ReadonlyMap<string, BlobContent>
+}
+
+export function runStaticChecks(input: StaticCheckInput): StaticCheckResult {
+  const findings: StaticFinding[] = []
+  const seen = new Set<string>()
+  const add = (finding: StaticFinding) => {
+    const key = `${finding.kind}|${finding.file}|${finding.line}|${finding.rule}`
+    if (seen.has(key)) return
+    seen.add(key)
+    findings.push(finding)
+  }
+  for (const finding of scanAddedLines(input.scanText)) add(finding)
+  for (const file of input.files) {
     if (file.status === 'D') continue
-    if (isEnvFile(file.path)) {
-      findings.push({ kind: 'env_file', severity: 'failure', file: file.path, line: null, rule: 'env_file', preview: 'environment file committed' })
+    if (isNonRegularChange(file)) {
+      add({ kind: 'non_regular_file', severity: 'failure', file: file.path, line: null, rule: `mode_${file.newMode}`, preview: file.newMode === '120000' ? 'symbolic link' : file.newMode === '160000' ? 'gitlink (submodule)' : `mode ${file.newMode}` })
+      continue
     }
-    const size = binarySizes.get(file.path)
-    if (file.binary && size !== undefined && size > LARGE_BINARY_BYTES) {
-      findings.push({
-        kind: 'large_binary',
-        severity: 'warning',
+    if (isEnvFile(file.path)) add({ kind: 'env_file', severity: 'failure', file: file.path, line: null, rule: 'env_file', preview: 'environment file committed' })
+    const blob = input.blobs.get(file.path)
+    if (!blob || blob.content === null) {
+      add({
+        kind: 'unscannable',
+        severity: 'hold',
         file: file.path,
         line: null,
-        rule: 'large_binary',
-        preview: `binary file of ${size} bytes`,
+        rule: 'unscannable_content',
+        preview: blob ? `blob of ${blob.size} bytes exceeds the ${MAX_SCANNABLE_BLOB_BYTES}-byte scan limit` : 'blob content could not be read',
       })
+      continue
+    }
+    for (const finding of scanContent(file.path, blob.content)) add(finding)
+    if (file.binary && blob.size > LARGE_BINARY_BYTES) {
+      add({ kind: 'large_binary', severity: 'warning', file: file.path, line: null, rule: 'large_binary', preview: `binary file of ${blob.size} bytes` })
     }
   }
-  return { ok: !findings.some((finding) => finding.severity === 'failure'), findings }
+  const failed = findings.some((finding) => finding.severity === 'failure')
+  const hold = !failed && findings.some((finding) => finding.severity === 'hold')
+  return { ok: !failed && !hold, hold, findings }
 }

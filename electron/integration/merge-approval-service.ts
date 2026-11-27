@@ -15,10 +15,13 @@ import { EventOutbox, runInTransaction } from '../orchestration/task-state-machi
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
 import type { ApprovalService } from '../security/approval-service'
 import { computeDiffFacts } from '../verification/diff-facts'
-import { isAncestor, listWorktrees, resolveCommit, runGit, samePath, statusEntries } from '../verification/git'
+import { COMMIT_SHA, isAncestor, listWorktrees, resolveCommit, runGit, samePath, statusEntries } from '../verification/git'
 import { assertUserActor, stableHash, USER_ACTOR } from '../verification/verification-profile-service'
 
 export const MERGE_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000
+export const MERGE_ACTOR = 'forge-merge'
+/** Refusal reason when the target moved since integration (lead decision R8): integrate again. */
+export const TARGET_MOVED_REINTEGRATE = 'target_moved_reintegrate'
 const SAFE_BRANCH = /^(?!-)(?!.*\.\.)(?!.*@\{)(?!.*\.lock(?:\/|$))[A-Za-z0-9._/-]{1,200}(?<![./])$/
 
 export interface MergeApprovalServiceOptions {
@@ -33,18 +36,48 @@ export function hashMergeBinding(workflowId: string, integrationRunId: string, b
   return stableHash({ kind: 'git_merge', workflowId, integrationRunId, binding })
 }
 
+function splitZ(output: string): string[] {
+  return output.split('\0').filter((entry) => entry.length > 0)
+}
+
+/**
+ * Paths a merge would write that collide with untracked or ignored files in
+ * the target worktree (pure). `occupied` entries may be directories (ending
+ * in '/', from `ls-files --directory`).
+ */
+export function collidingPaths(touched: readonly string[], occupied: readonly string[]): string[] {
+  const hits = new Set<string>()
+  for (const entry of occupied) {
+    const normalized = entry.replace(/\\/g, '/')
+    const asDir = normalized.endsWith('/') ? normalized : `${normalized}/`
+    const bare = normalized.replace(/\/$/, '')
+    for (const file of touched) {
+      // exact file, file inside an untracked/ignored directory, or an untracked/ignored file below a path the merge writes as a file
+      if (file === bare || file.startsWith(asDir) || bare.startsWith(`${file}/`)) hits.add(file)
+    }
+  }
+  return [...hits].sort()
+}
+
 /**
  * Human merge approval bound to exact revisions:
  * {repoPath, sourceRef, sourceHeadSha, targetBranch, targetHeadSha, diffHash}.
  *
- * - Only actor 'user' (the renderer IPC on behalf of the human) can approve
- *   or execute; an agent never can.
- * - executeMerge re-reads every bound value; ANY difference marks the
- *   approval stale (the shared approval row is expired) and refuses.
- * - The target branch must exist. If it is checked out in any worktree that
- *   worktree must be completely clean (user work is never touched) and the
- *   merge is `git merge --no-ff` there; otherwise only a fast-forward update
- *   (compare-and-swap on the ref) is allowed.
+ * - Only actor 'user' (renderer IPC on behalf of the human) can approve,
+ *   reject or execute; an agent never can.
+ * - Any difference between the bound and the current values marks the
+ *   approval stale (the shared approval is invalidated through
+ *   ApprovalService, emitting approval:completed) and refuses.
+ * - R8: the target head must equal the integration base, so the merged tree
+ *   is exactly the tree the verification commands ran on; otherwise refuse
+ *   with `target_moved_reintegrate` (IntegrationService.reintegrate).
+ * - Checked-out target: the merge commit is built OFF-TREE (merge-tree +
+ *   commit-tree, both parents), its tree must equal the verified integration
+ *   tree; the worktree must be clean and no path the merge writes may exist
+ *   there as an untracked or IGNORED file; the branch is then advanced with a
+ *   fast-forward-only update, re-checking cleanliness immediately before.
+ *   Nothing ever runs reset-style commands over user files.
+ * - Target not checked out: compare-and-swap fast-forward of the ref only.
  * - Never pushes, never rewrites history, single use.
  */
 export class MergeApprovalService {
@@ -103,6 +136,17 @@ export class MergeApprovalService {
     return MergeBindingSchema.parse({ repoPath, sourceRef, sourceHeadSha, targetBranch, targetHeadSha, diffHash })
   }
 
+  /** R8: the target must still be exactly the base the integration was built and verified on. */
+  private assertTargetUnmoved(workflow: Workflow, run: IntegrationRun, binding: MergeBinding): void {
+    if (binding.targetHeadSha !== run.baseCommit || (workflow.baseCommit && workflow.baseCommit !== run.baseCommit)) {
+      throw new ForgeErrorImpl(
+        'CONFLICT',
+        `The target branch "${binding.targetBranch}" moved since integration (${run.baseCommit.slice(0, 12)} -> ${binding.targetHeadSha.slice(0, 12)}). Re-run integration on the new target head; the merged tree must be a verified tree.`,
+        { reason: TARGET_MOVED_REINTEGRATE, integrationBase: run.baseCommit, targetHeadSha: binding.targetHeadSha }
+      )
+    }
+  }
+
   /** Creates a pending `git_merge` approval for the current integration state. Older open requests become stale. */
   async requestApproval(workflowId: string, requestedBy = 'forge'): Promise<MergeApproval> {
     const workflow = this.requireWorkflow(workflowId)
@@ -115,6 +159,7 @@ export class MergeApprovalService {
         actual: binding.diffHash,
       })
     }
+    this.assertTargetUnmoved(workflow, run, binding)
     const hash = hashMergeBinding(workflowId, run.id, binding)
     const changed = this.repos.verification.getRun(run.verificationRunId ?? '')?.changedFiles ?? []
     const overlapNote = run.overlaps.length
@@ -130,7 +175,7 @@ export class MergeApprovalService {
         requestedAction: `Merge ${binding.sourceRef} @ ${binding.sourceHeadSha.slice(0, 12)} into ${binding.targetBranch} @ ${binding.targetHeadSha.slice(0, 12)}`,
         reason: `Integration of workflow ${workflowId} passed verification; merging into the target branch requires explicit human approval.`,
         affectedFiles: changed.slice(0, 500),
-        proposedCommand: `git merge --no-ff ${binding.sourceHeadSha} (into ${binding.targetBranch} in ${binding.repoPath}; never pushed)`,
+        proposedCommand: `merge commit (parents ${binding.targetHeadSha.slice(0, 12)} + ${binding.sourceHeadSha.slice(0, 12)}) on ${binding.targetBranch} in ${binding.repoPath}; never pushed`,
         impact: `Merges ${changed.length} changed file(s) (diff sha256 ${binding.diffHash}) into ${binding.targetBranch}.${overlapNote}`,
         actionPayloadHash: hash,
         proposedPatchRef: run.diffArtifactId,
@@ -141,30 +186,35 @@ export class MergeApprovalService {
     })
   }
 
-  /** User decision. The binding is re-validated first: approving a stale request is impossible. */
+  /** User decision. The binding is re-validated first; the shared approval and the merge row change atomically (R10). */
   async approve(mergeApprovalId: string, actor: string, note?: string): Promise<MergeApproval> {
     assertUserActor(actor, 'approve a merge')
     const record = this.requireMergeApproval(mergeApprovalId)
     if (record.status !== 'pending') throw new ForgeErrorImpl('CONFLICT', `Merge approval is "${record.status}".`, { mergeApprovalId })
     await this.assertCurrent(record)
-    const decided = this.options.approvals.decide(record.approvalId, 'approved', USER_ACTOR, note ?? null, record.bindingHash)
-    if (!decided || decided.status !== 'approved') {
-      throw new ForgeErrorImpl('CONFLICT', 'The merge approval could not be recorded (expired or already decided).', { mergeApprovalId })
-    }
-    const approved = this.repos.integration.transitionMergeApproval(record.id, 'pending', 'approved', { decidedBy: USER_ACTOR })
-    if (!approved) throw new ForgeErrorImpl('CONFLICT', 'Merge approval changed concurrently.', { mergeApprovalId })
-    return approved
+    return runInTransaction(this.options.database, this.outbox, () => {
+      const decided = this.options.approvals.decide(record.approvalId, 'approved', USER_ACTOR, note ?? null, record.bindingHash)
+      if (!decided || decided.status !== 'approved') {
+        throw new ForgeErrorImpl('CONFLICT', 'The merge approval could not be recorded (expired or already decided).', { mergeApprovalId })
+      }
+      const approved = this.repos.integration.transitionMergeApproval(record.id, 'pending', 'approved', { decidedBy: USER_ACTOR })
+      if (!approved) throw new ForgeErrorImpl('CONFLICT', 'Merge approval changed concurrently.', { mergeApprovalId })
+      return approved
+    })
   }
 
   reject(mergeApprovalId: string, actor: string, note?: string): MergeApproval {
     assertUserActor(actor, 'reject a merge')
     const record = this.requireMergeApproval(mergeApprovalId)
-    this.options.approvals.decide(record.approvalId, 'rejected', USER_ACTOR, note ?? null, record.bindingHash)
-    const rejected = this.repos.integration.transitionMergeApproval(record.id, ['pending', 'approved'], 'rejected', { decidedBy: USER_ACTOR })
-    if (!rejected) throw new ForgeErrorImpl('CONFLICT', `Merge approval is "${record.status}".`, { mergeApprovalId })
-    // An already-approved row cannot be re-decided; expire it so it can never be consumed.
-    this.repos.integration.expireApproval(record.approvalId, 'merge rejected by user')
-    return rejected
+    return runInTransaction(this.options.database, this.outbox, () => {
+      const rejected = this.repos.integration.transitionMergeApproval(record.id, ['pending', 'approved'], 'rejected', { decidedBy: USER_ACTOR })
+      if (!rejected) throw new ForgeErrorImpl('CONFLICT', `Merge approval is "${record.status}".`, { mergeApprovalId })
+      const current = this.repos.approvals.getById(record.approvalId)
+      if (current?.status === 'pending') this.options.approvals.decide(record.approvalId, 'rejected', USER_ACTOR, note ?? null, record.bindingHash)
+      // An already-approved decision cannot be re-decided: invalidate it so it can never be consumed.
+      else this.options.approvals.invalidate(record.approvalId, 'merge rejected by user', USER_ACTOR)
+      return rejected
+    })
   }
 
   /** Executes an approved merge after re-reading every bound value. */
@@ -184,17 +234,12 @@ export class MergeApprovalService {
     }
     const binding = await this.assertCurrent(record)
 
-    // Decide the merge mode and refuse unsafe targets BEFORE consuming the approval.
+    // Plan and refuse unsafe targets BEFORE consuming the approval.
     const target = (await listWorktrees(binding.repoPath)).find((entry) => entry.branch === `refs/heads/${binding.targetBranch}`)
+    let mergeTree: string | null = null
     if (target) {
-      const dirty = await statusEntries(target.path)
-      if (dirty.length > 0) {
-        throw new ForgeErrorImpl('CONFLICT', `The target branch "${binding.targetBranch}" is checked out at ${target.path} with uncommitted changes. Commit or stash them; Forge never touches uncommitted work.`, {
-          mergeApprovalId,
-          worktreePath: target.path,
-          changes: dirty.length,
-        })
-      }
+      mergeTree = await this.offTreeMerge(binding)
+      await this.assertTargetWorktreeSafe(record.id, target.path, binding)
     } else if (!(await isAncestor(binding.repoPath, binding.targetHeadSha, binding.sourceHeadSha))) {
       throw new ForgeErrorImpl('CONFLICT', `The target branch "${binding.targetBranch}" is not checked out and cannot be fast-forwarded to the integration head. Check it out in a clean worktree so Forge can create a merge commit there.`, {
         mergeApprovalId,
@@ -211,23 +256,8 @@ export class MergeApprovalService {
 
     let mergeCommitSha: string
     let mode: MergeResult['mode']
-    if (target) {
-      const head = await resolveCommit(target.path, 'HEAD')
-      if (head !== binding.targetHeadSha) throw new ForgeErrorImpl('CONFLICT', 'The target branch moved; nothing was merged. Renew the approval.', { mergeApprovalId })
-      const message = `Forge: merge workflow ${record.workflowId}\n\nIntegration ${binding.sourceRef} @ ${binding.sourceHeadSha}\nDiff sha256 ${binding.diffHash}\nApproved by ${USER_ACTOR} (approval ${record.approvalId})`
-      const merge = await runGit(target.path, ['merge', '--no-ff', '--no-edit', '--no-verify', '-m', message, binding.sourceHeadSha], { identity: true, allowFailure: true })
-      if (merge.exitCode !== 0) {
-        await runGit(target.path, ['merge', '--abort'], { allowFailure: true })
-        throw new ForgeErrorImpl('CONFLICT', 'The merge into the target branch conflicted and was aborted; the target is unchanged. Re-integrate on the new target head.', {
-          mergeApprovalId,
-          stderr: merge.stderr.slice(0, 2_000),
-        })
-      }
-      mergeCommitSha = (await resolveCommit(target.path, 'HEAD'))!
-      const parents = (await runGit(target.path, ['rev-list', '--parents', '-n', '1', mergeCommitSha])).stdout.trim().split(/\s+/).slice(1)
-      if (parents[0] !== binding.targetHeadSha || parents[1] !== binding.sourceHeadSha) {
-        throw new ForgeErrorImpl('INTERNAL', 'Unexpected merge commit parents.', { mergeCommitSha, parents })
-      }
+    if (target && mergeTree) {
+      mergeCommitSha = await this.mergeIntoCheckedOutTarget(record, target.path, binding, mergeTree)
       mode = 'merge_in_worktree'
     } else {
       // Fast-forward only, compare-and-swap on the old value: never rewrites history.
@@ -252,7 +282,82 @@ export class MergeApprovalService {
     return { mergeApprovalId: record.id, mergeCommitSha, mode, targetBranch: binding.targetBranch, worktreePath: target?.path ?? null }
   }
 
-  /** Re-reads the bound values; any difference => stale + APPROVAL_REQUIRED. */
+  /**
+   * Computes the merge result without touching any worktree. Its tree must be
+   * exactly the verified integration tree (guaranteed by R8; asserted here).
+   */
+  private async offTreeMerge(binding: MergeBinding): Promise<string> {
+    const merged = await runGit(binding.repoPath, ['merge-tree', '--write-tree', '--no-messages', binding.targetHeadSha, binding.sourceHeadSha], { allowFailure: true })
+    const tree = merged.stdout.trim().split(/\s+/)[0] ?? ''
+    if (merged.exitCode !== 0 || !COMMIT_SHA.test(tree)) {
+      throw new ForgeErrorImpl('CONFLICT', 'The integration does not merge cleanly into the target; nothing was changed. Re-run integration.', { exitCode: merged.exitCode })
+    }
+    const verifiedTree = (await runGit(binding.repoPath, ['rev-parse', '--verify', `${binding.sourceHeadSha}^{tree}`])).stdout.trim()
+    if (tree !== verifiedTree) {
+      throw new ForgeErrorImpl('CONFLICT', 'The merged tree differs from the verified integration tree; nothing was changed. Re-run integration.', {
+        reason: TARGET_MOVED_REINTEGRATE,
+        mergedTree: tree,
+        verifiedTree,
+      })
+    }
+    return tree
+  }
+
+  /**
+   * The checked-out target must be clean, at the bound head, not mid-merge,
+   * and no path the merge writes may exist as an untracked or IGNORED file
+   * (git would silently overwrite ignored files). Pure refusal: changes nothing.
+   */
+  private async assertTargetWorktreeSafe(mergeApprovalId: string, worktreePath: string, binding: MergeBinding): Promise<void> {
+    const refuse = (message: string, details: Record<string, unknown> = {}): never => {
+      throw new ForgeErrorImpl('CONFLICT', `${message} Forge never touches uncommitted or ignored user files; nothing was changed.`, { mergeApprovalId, worktreePath, ...details })
+    }
+    const dirty = await statusEntries(worktreePath)
+    if (dirty.length > 0) refuse(`The target branch "${binding.targetBranch}" is checked out at ${worktreePath} with uncommitted changes. Commit or stash them.`, { changes: dirty.length })
+    if ((await resolveCommit(worktreePath, 'HEAD')) !== binding.targetHeadSha) refuse('The target worktree HEAD is not the approved target head.')
+    for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD']) {
+      if (await resolveCommit(worktreePath, marker)) refuse(`The target worktree has an operation in progress (${marker}).`)
+    }
+    const touched = splitZ((await runGit(worktreePath, ['diff', '--no-renames', '--name-only', '-z', binding.targetHeadSha, binding.sourceHeadSha, '--'])).stdout)
+    const untracked = splitZ((await runGit(worktreePath, ['ls-files', '-z', '--others', '--exclude-standard'])).stdout)
+    const ignored = splitZ((await runGit(worktreePath, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'])).stdout)
+    const collisions = collidingPaths(touched, [...untracked, ...ignored])
+    if (collisions.length > 0) {
+      refuse(`The merge would overwrite untracked or ignored files in ${worktreePath}: ${collisions.slice(0, 20).join(', ')}. Move them away first.`, { collisions: collisions.slice(0, 200) })
+    }
+  }
+
+  /**
+   * Creates the merge commit off-tree (both parents, Forge identity) and
+   * advances the checked-out branch with a fast-forward-only update after a
+   * final safety re-check (R7). On failure nothing is reset: git's
+   * fast-forward refuses before writing, and Forge never runs reset/abort
+   * over user files.
+   */
+  private async mergeIntoCheckedOutTarget(record: MergeApproval, worktreePath: string, binding: MergeBinding, tree: string): Promise<string> {
+    const message = `Forge: merge workflow ${record.workflowId}\n\nIntegration ${binding.sourceRef} @ ${binding.sourceHeadSha}\nDiff sha256 ${binding.diffHash}\nApproved by ${USER_ACTOR} (approval ${record.approvalId})`
+    const commit = (await runGit(binding.repoPath, ['commit-tree', tree, '-p', binding.targetHeadSha, '-p', binding.sourceHeadSha, '-m', message], { identity: true })).stdout.trim()
+    if (!COMMIT_SHA.test(commit)) throw new ForgeErrorImpl('INTERNAL', 'commit-tree returned no commit.', {})
+    // R7: re-check immediately before touching the worktree.
+    await this.assertTargetWorktreeSafe(record.id, worktreePath, binding)
+    const advanced = await runGit(worktreePath, ['merge', '--ff-only', '--no-edit', '--no-verify', commit], { identity: true, allowFailure: true })
+    const head = await resolveCommit(worktreePath, 'HEAD')
+    if (advanced.exitCode !== 0 || head !== commit) {
+      throw new ForgeErrorImpl('CONFLICT', 'The target branch could not be fast-forwarded to the prepared merge commit; the worktree was left as git left it (no reset was run). Inspect it and renew the approval.', {
+        mergeApprovalId: record.id,
+        stderr: advanced.stderr.slice(0, 2_000),
+        head,
+        commit,
+      })
+    }
+    const parents = (await runGit(worktreePath, ['rev-list', '--parents', '-n', '1', commit])).stdout.trim().split(/\s+/).slice(1)
+    if (parents[0] !== binding.targetHeadSha || parents[1] !== binding.sourceHeadSha) {
+      throw new ForgeErrorImpl('INTERNAL', 'Unexpected merge commit parents.', { commit, parents })
+    }
+    return commit
+  }
+
+  /** Re-reads the bound values; any difference => stale + APPROVAL_REQUIRED; a moved target => target_moved_reintegrate. */
   private async assertCurrent(record: MergeApproval): Promise<MergeBinding> {
     if (hashMergeBinding(record.workflowId, record.integrationRunId, record.binding) !== record.bindingHash) {
       this.markStale(record, 'stored binding does not match its hash')
@@ -260,9 +365,11 @@ export class MergeApprovalService {
     }
     let reason: string | null = null
     let current: MergeBinding | null = null
+    let workflow: Workflow | null = null
+    let run: IntegrationRun | null = null
     try {
-      const workflow = this.requireWorkflow(record.workflowId)
-      const run = this.readyRun(workflow)
+      workflow = this.requireWorkflow(record.workflowId)
+      run = this.readyRun(workflow)
       if (run.id !== record.integrationRunId) reason = 'a newer integration run exists'
       else current = await this.currentBinding(workflow, run)
     } catch (error) {
@@ -277,6 +384,14 @@ export class MergeApprovalService {
         reason = changed.map((key) => `${key} changed (${String(record.binding[key]).slice(0, 16)} -> ${String(current![key]).slice(0, 16)})`).join('; ')
       }
     }
+    if (current && workflow && run) {
+      try {
+        this.assertTargetUnmoved(workflow, run, current)
+      } catch (error) {
+        this.markStale(record, `${TARGET_MOVED_REINTEGRATE}: ${reason ?? 'target moved'}`)
+        throw error
+      }
+    }
     if (reason) {
       this.markStale(record, reason)
       throw new ForgeErrorImpl('APPROVAL_REQUIRED', `Merge approval is stale: ${reason}. Request and approve a new merge.`, { mergeApprovalId: record.id, staleReason: reason })
@@ -284,9 +399,12 @@ export class MergeApprovalService {
     return current!
   }
 
+  /** Marks the merge row stale and invalidates the shared approval through ApprovalService (emits approval:completed). */
   private markStale(record: MergeApproval, reason: string): void {
-    this.repos.integration.transitionMergeApproval(record.id, ['pending', 'approved'], 'stale', { staleReason: reason.slice(0, 2_000) })
-    this.repos.integration.expireApproval(record.approvalId, `stale: ${reason}`.slice(0, 2_000))
+    runInTransaction(this.options.database, this.outbox, () => {
+      this.repos.integration.transitionMergeApproval(record.id, ['pending', 'approved'], 'stale', { staleReason: reason.slice(0, 2_000) })
+      this.options.approvals.invalidate(record.approvalId, `stale: ${reason}`.slice(0, 2_000), MERGE_ACTOR)
+    })
   }
 
   private requireMergeApproval(id: string): MergeApproval {

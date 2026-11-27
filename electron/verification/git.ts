@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -51,11 +51,61 @@ export class GitCommandError extends ForgeErrorImpl {
   }
 }
 
+/** Global options whose NEXT argument is their value (not the subcommand). */
+const GLOBAL_OPTIONS_WITH_VALUE = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env', '--super-prefix', '--attr-source'])
+
+/**
+ * Refuses network subcommands and any attempt to re-enable transports. The
+ * subcommand is the first argument that is neither a global option nor the
+ * value of one (`-c k=v`, `-C dir`, `--git-dir dir`, `--git-dir=dir`, ...).
+ */
 export function assertLocalOnly(args: readonly string[]): void {
-  const sub = args.find((arg) => !arg.startsWith('-'))
-  if (sub && NETWORK_SUBCOMMANDS.has(sub)) {
-    throw new ForgeErrorImpl('PERMISSION_DENIED', `git ${sub} is never run by Forge verification/integration.`, { subcommand: sub })
+  const deny = (message: string, details: Record<string, unknown>): never => {
+    throw new ForgeErrorImpl('PERMISSION_DENIED', message, details)
   }
+  let sub: string | null = null
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    const configValue = arg === '-c' || arg === '--config-env' ? args[index + 1] ?? '' : arg.startsWith('-c') && arg.length > 2 ? arg.slice(2) : null
+    if (configValue !== null && /^protocol\./i.test(configValue.trim())) deny('Forge never overrides git transport protocol settings.', { config: configValue })
+    if (GLOBAL_OPTIONS_WITH_VALUE.has(arg)) {
+      index += 1
+      continue
+    }
+    if (arg.startsWith('-')) continue
+    sub = arg
+    break
+  }
+  if (sub && NETWORK_SUBCOMMANDS.has(sub.toLowerCase())) {
+    deny(`git ${sub} is never run by Forge verification/integration.`, { subcommand: sub })
+  }
+}
+
+const EMPTY_TREE = { sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321' }
+const objectFormats = new Map<string, 'sha1' | 'sha256'>()
+
+/** Object format of the repository at cwd (cached), used to pick the empty attribute tree. */
+function objectFormat(cwd: string): 'sha1' | 'sha256' {
+  const key = path.resolve(cwd).toLowerCase()
+  const cached = objectFormats.get(key)
+  if (cached) return cached
+  let format: 'sha1' | 'sha256' = 'sha1'
+  try {
+    const out = execFileSync('git', ['-C', cwd, 'rev-parse', '--show-object-format'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 }).trim()
+    if (out === 'sha256') format = 'sha256'
+  } catch {
+    // not a repository yet / old git: sha1
+  }
+  objectFormats.set(key, format)
+  return format
+}
+
+let emptyAttributesFile: string | null = null
+function emptyAttributes(): string {
+  if (emptyAttributesFile && fs.existsSync(emptyAttributesFile)) return emptyAttributesFile
+  emptyAttributesFile = path.join(emptyHooksDirectory(), 'empty-attributes')
+  fs.writeFileSync(emptyAttributesFile, '')
+  return emptyAttributesFile
 }
 
 export interface GitRunOptions {
@@ -77,6 +127,9 @@ export function runGit(cwd: string, args: readonly string[], options: GitRunOpti
     '-c', 'protocol.allow=never',
     '-c', 'commit.gpgSign=false',
     '-c', 'merge.renormalize=false',
+    // Repository-committed .gitattributes (agent-writable) must not change what Forge sees:
+    // attributes come from an empty tree and an empty global attributes file.
+    '-c', `core.attributesFile=${emptyAttributes()}`,
     ...(options.identity ? ['-c', `user.name=${FORGE_GIT_IDENTITY.name}`, '-c', `user.email=${FORGE_GIT_IDENTITY.email}`] : []),
   ]
   const fullArgs = ['-C', cwd, ...hardening, ...args]
@@ -89,6 +142,7 @@ export function runGit(cwd: string, args: readonly string[], options: GitRunOpti
     GIT_EDITOR: 'true',
     GIT_MERGE_AUTOEDIT: 'no',
     LC_ALL: 'C',
+    GIT_ATTR_SOURCE: EMPTY_TREE[objectFormat(cwd)],
   }
   if (options.identity) {
     env.GIT_AUTHOR_NAME = FORGE_GIT_IDENTITY.name

@@ -18,6 +18,37 @@ export const USER_ACTOR = 'user'
 
 const SHELLS = new Set(['cmd', 'command', 'powershell', 'pwsh', 'sh', 'bash', 'zsh', 'fish', 'ksh', 'csh', 'tcsh', 'dash'])
 const SHELL_METACHARACTERS = /[&|;<>`$(){}[\]*?"'\r\n\0]/u
+const PACKAGE_MANAGERS = new Set(['npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'bun', 'bunx'])
+/** Package-manager verbs that publish, change registry state or authenticate. */
+const PUBLISH_COMMANDS = new Set([
+  'publish',
+  'unpublish',
+  'deprecate',
+  'dist-tag',
+  'dist-tags',
+  'owner',
+  'access',
+  'token',
+  'login',
+  'logout',
+  'adduser',
+  'add-user',
+  'whoami',
+  'team',
+  'org',
+  'hook',
+  'star',
+  'unstar',
+  'version',
+])
+
+const UNAMBIGUOUS_PUBLISH_COMMANDS = new Set(['publish', 'unpublish', 'deprecate', 'dist-tag', 'dist-tags', 'login', 'logout', 'adduser', 'add-user'])
+
+/**
+ * NOTE (R5): this is an application-level policy on the approved command
+ * list, not a sandbox. Approved test code can still spawn processes and use
+ * the network; the user's approval of the profile is the control for that.
+ */
 
 export function assertUserActor(actor: string, action: string): void {
   if (actor !== USER_ACTOR) {
@@ -53,6 +84,25 @@ export function hashVerificationCommands(projectId: string, commands: readonly V
   })
 }
 
+/**
+ * For every package manager in the invocation (`npm`, or `npx npm ...`), its
+ * verb is the next non-option token; publish / registry / auth verbs and
+ * running `git` through it are refused. Returns "<pm> <verb>" or null.
+ */
+export function forbiddenPackageManagerUse(executableName: string, args: readonly string[]): string | null {
+  const tokens = [executableName, ...args].map((token) => token.toLowerCase())
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (!PACKAGE_MANAGERS.has(tokens[index])) continue
+    const rest = tokens.slice(index + 1)
+    // Unambiguous verbs are refused wherever they appear (option values such as `--filter x` cannot hide them).
+    const anywhere = rest.find((token) => UNAMBIGUOUS_PUBLISH_COMMANDS.has(token))
+    if (anywhere) return `${tokens[index]} ${anywhere}`
+    const verb = rest.find((token) => !token.startsWith('-'))
+    if (verb && (PUBLISH_COMMANDS.has(verb) || verb === 'git')) return `${tokens[index]} ${verb}`
+  }
+  return null
+}
+
 function validateCommands(commands: unknown): VerificationCommand[] {
   const parsed = VerificationCommandListSchema.safeParse(commands)
   if (!parsed.success) {
@@ -69,6 +119,16 @@ function validateCommands(commands: unknown): VerificationCommand[] {
     const name = path.basename(command.executable.replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat|com)$/u, '')
     if (SHELLS.has(name)) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'Shell executables cannot be verification commands.', { executable: command.executable })
+    }
+    // R5: Forge never pushes. git (push/fetch/remote/submodule/archive --remote...) is not a verification tool.
+    if (name === 'git') {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'git cannot be a verification command (Forge never contacts remotes).', { executable: command.executable })
+    }
+    const forbidden = forbiddenPackageManagerUse(name, command.args)
+    if (forbidden) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', `"${forbidden}" cannot be a verification command (publishing / registry / remote operations are never verification).`, {
+        executable: command.executable,
+      })
     }
   }
   return parsed.data
@@ -136,11 +196,12 @@ export class VerificationProfileService {
     if (expected !== profile.commandsHash) {
       throw new ForgeErrorImpl('CONFLICT', 'Verification profile content does not match its approved hash.', { profileId })
     }
-    const decided = this.options.approvals.decide(profile.approvalId, 'approved', USER_ACTOR, note ?? null, expected)
-    if (!decided || decided.status !== 'approved') {
-      throw new ForgeErrorImpl('CONFLICT', 'The verification profile approval could not be recorded.', { profileId, status: decided?.status })
-    }
+    // R10: the shared approval decision and the profile row change in ONE transaction.
     return this.options.database.transaction(() => {
+      const decided = this.options.approvals.decide(profile.approvalId, 'approved', USER_ACTOR, note ?? null, expected)
+      if (!decided || decided.status !== 'approved') {
+        throw new ForgeErrorImpl('CONFLICT', 'The verification profile approval could not be recorded.', { profileId, status: decided?.status })
+      }
       const approved = this.repo.decideProfile(profileId, 'pending_approval', 'approved', USER_ACTOR)
       if (!approved) throw new ForgeErrorImpl('CONFLICT', 'Verification profile changed concurrently.', { profileId })
       this.repo.supersedeOtherProfiles(profile.projectId, profileId)

@@ -294,20 +294,4 @@ export class IntegrationRepository {
       )
     return result.changes > 0 ? this.getMergeApproval(id) : null
   }
-
-  /**
-   * Invalidates the underlying approvals row of a stale merge approval so it
-   * can never be decided or consumed again (status 'expired', the closest
-   * shared approval status to "stale"). Only pending / approved rows change.
-   */
-  expireApproval(approvalId: string, note: string): boolean {
-    const at = now()
-    return (
-      this.store.db
-        .prepare(
-          "UPDATE approvals SET status = 'expired', decision_note = COALESCE(decision_note, ?), updated_at = ? WHERE id = ? AND status IN ('pending','approved')"
-        )
-        .run(note, at, approvalId).changes > 0
-    )
-  }
 }

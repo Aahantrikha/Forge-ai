@@ -17,9 +17,9 @@ import { EventOutbox, runInTransaction } from '../orchestration/task-state-machi
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
 import type { VerificationArtifactStore } from '../verification/artifact-store'
 import type { CommandRunResult, VerificationCommandRunner } from '../verification/command-runner'
-import { computeDiffFacts } from '../verification/diff-facts'
+import { computeDiffFacts, isNonRegularChange } from '../verification/diff-facts'
 import { COMMIT_SHA, resolveCommit, runGit, statusEntries } from '../verification/git'
-import type { VerificationProfileService } from '../verification/verification-profile-service'
+import { assertUserActor, type VerificationProfileService } from '../verification/verification-profile-service'
 
 export const INTEGRATION_ACTOR = 'forge-integration'
 
@@ -139,6 +139,39 @@ export class IntegrationService {
     }
   }
 
+  /**
+   * Integrate again on the CURRENT head of the target branch (lead decision
+   * R8: the merged tree must always be a tree the verification commands ran
+   * on). User-initiated. Moves awaiting_merge_approval -> integration_review,
+   * rebases the workflow's integration base onto the target head (task heads
+   * are unchanged: they are merged with --no-ff onto the new base), then runs
+   * integrate(). Open merge approvals become stale via their binding.
+   */
+  async reintegrate(workflowId: string, actor: string): Promise<IntegrationOutcome> {
+    assertUserActor(actor, 're-run integration')
+    const workflow = this.repos.workflows.getById(workflowId)
+    if (!workflow) throw new ForgeErrorImpl('NOT_FOUND', 'Workflow not found.', { workflowId })
+    if (workflow.status !== 'awaiting_merge_approval' && workflow.status !== 'integration_review') {
+      throw new ForgeErrorImpl('CONFLICT', `Workflow is "${workflow.status}"; only an integrated workflow can be re-integrated.`, { workflowId })
+    }
+    const project = this.repos.projects.getById(workflow.projectId)
+    if (!project) throw new ForgeErrorImpl('NOT_FOUND', 'Project not found.', { projectId: workflow.projectId })
+    const targetBranch = workflow.baseBranch ?? project.defaultBranch
+    if (!targetBranch) throw new ForgeErrorImpl('CONFLICT', 'The workflow has no target branch.', { workflowId })
+    const targetHead = await resolveCommit(fs.realpathSync.native(project.path), `refs/heads/${targetBranch}`)
+    if (!targetHead) throw new ForgeErrorImpl('NOT_FOUND', 'Target branch does not exist.', { targetBranch })
+    runInTransaction(this.options.database, this.outbox, () => {
+      if (workflow.status === 'awaiting_merge_approval') {
+        this.workflows.transition(workflowId, 'awaiting_merge_approval', 'integration_review', {
+          actor,
+          reason: `re-integrate on ${targetBranch} @ ${targetHead}`,
+        })
+      }
+      this.repos.workflows.update(workflowId, { baseCommit: targetHead })
+    })
+    return this.integrate(workflowId)
+  }
+
   private async run(workflowId: string): Promise<IntegrationOutcome> {
     const workflow = this.repos.workflows.getById(workflowId)
     if (!workflow) throw new ForgeErrorImpl('NOT_FOUND', 'Workflow not found.', { workflowId })
@@ -170,7 +203,11 @@ export class IntegrationService {
     }
     const order = dependencyOrder(tasks)
     const changed = new Map<string, string[]>()
-    for (const task of order) changed.set(task.id, await changedFilesBetween(repoPath, baseCommit, verified.get(task.id)!.headCommit))
+    // Each task's change is measured from the base it was verified on (the integration base may be newer after reintegrate()).
+    for (const task of order) {
+      const passed = verified.get(task.id)!
+      changed.set(task.id, await changedFilesBetween(repoPath, passed.baseCommit, passed.headCommit))
+    }
     const overlaps = detectOverlaps(order.map((task) => task.id), changed)
 
     const integration = this.repos.integration
@@ -248,7 +285,22 @@ export class IntegrationService {
       })
       integration.updateRun(run.id, { diffHash: facts.diffHash, diffArtifactId: artifact.id })
       this.repos.verification.updateRun(verification.id, { diffHash: facts.diffHash, diffArtifactId: artifact.id, changedFiles: facts.changedFiles })
-      this.repos.verification.addCheck({ runId: verification.id, kind: 'diff', name: 'integration diff', status: 'passed', artifactId: artifact.id, details: { diffHash: facts.diffHash, fileCount: facts.files.length, overlaps } })
+      const nonRegular = facts.files.filter(isNonRegularChange)
+      this.repos.verification.addCheck({
+        runId: verification.id,
+        kind: 'diff',
+        name: 'integration diff',
+        status: nonRegular.length ? 'failed' : 'passed',
+        artifactId: artifact.id,
+        details: { diffHash: facts.diffHash, fileCount: facts.files.length, overlaps, nonRegular: nonRegular.map((file) => `${file.path} (${file.newMode})`) },
+      })
+      if (nonRegular.length > 0) {
+        const reason = `integrated tree contains non-regular files (symlink/gitlink): ${nonRegular.map((file) => file.path).join(', ')}`
+        this.repos.verification.updateRun(verification.id, { status: 'failed', failureClass: 'non_regular_file', failureReason: reason, finishedAt: this.clock.now() })
+        integration.updateRun(run.id, { status: 'verification_failed', failureReason: reason, finishedAt: this.clock.now() })
+        this.blockWorkflow(workflowId, reason)
+        return outcome('verification_failed')
+      }
 
       if (!profile) {
         const reason = 'the project has no user-approved verification profile; integration cannot be verified'

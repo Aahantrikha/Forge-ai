@@ -87,6 +87,8 @@ export interface PrepareTaskInput {
   maxAttempts?: number
   /** What the executor claims it changed (defaults to the real file list). */
   reportedFiles?: string[]
+  /** Runs after `git add -A`, before the commit (e.g. stage a symlink entry via plumbing). */
+  afterStage?: (worktreePath: string) => void
   /** Leave a file uncommitted in the worktree. */
   uncommitted?: Record<string, string>
 }
@@ -124,6 +126,8 @@ export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, optio
   fs.mkdirSync(repo, { recursive: true })
   git(repo, '-c', 'init.defaultBranch=main', 'init')
   git(repo, 'config', 'core.autocrlf', 'false')
+  // Symlinks are materialised as plain files so tests can stage mode-120000 entries portably.
+  git(repo, 'config', 'core.symlinks', 'false')
   // A remote that does not exist: any push/fetch attempt would fail or create it.
   git(repo, 'remote', 'add', 'origin', bogusRemote)
   fs.writeFileSync(path.join(repo, 'check.js'), `${CHECK_SCRIPT}\n`)
@@ -211,6 +215,7 @@ export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, optio
         }
       }
       git(worktree.path, 'add', '-A')
+      input.afterStage?.(worktree.path)
       git(worktree.path, 'commit', '-m', `task ${task.id}`)
       const headCommit = git(worktree.path, 'rev-parse', 'HEAD')
       for (const [file, content] of Object.entries(input.uncommitted ?? {})) fs.writeFileSync(path.join(worktree.path, file), content)

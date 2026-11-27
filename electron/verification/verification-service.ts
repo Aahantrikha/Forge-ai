@@ -22,11 +22,11 @@ import { EventOutbox, runInTransaction, TaskStateMachine } from '../orchestratio
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
 import type { VerificationArtifactStore } from './artifact-store'
 import type { CommandRunResult, VerificationCommandRunner } from './command-runner'
-import { checkScope, computeDiffFacts, type DiffFacts } from './diff-facts'
+import { checkScope, computeDiffFacts, isNonRegularChange, type DiffFacts } from './diff-facts'
 import { COMMIT_SHA, isAncestor, resolveCommit, runGit, samePath, statusEntries } from './git'
 import type { AttemptResultSource, ReviewerPort, ReviewRequest, VerificationSubject, WorkflowTicker } from './ports'
 import { criteriaForTask, parseReviewerOutput, reviewApproves, truncateDiff } from './reviewer'
-import { runStaticChecks, type StaticCheckResult } from './static-checks'
+import { MAX_SCANNABLE_BLOB_BYTES, runStaticChecks, type BlobContent, type StaticCheckResult } from './static-checks'
 import type { VerificationProfileService } from './verification-profile-service'
 
 export const VERIFICATION_ACTOR = 'forge-verification'
@@ -59,8 +59,34 @@ export interface VerificationOutcome {
 /** Maps a verification failure onto the E1 failure classes (drives retry eligibility). */
 export function ledgerFailureClass(failure: VerificationFailureClass): DispatchFailureClass {
   if (failure === 'scope_violation') return 'profile_violation'
-  if (failure === 'invalid_path' || failure === 'secret_detected') return 'security_violation'
+  if (failure === 'invalid_path' || failure === 'secret_detected' || failure === 'non_regular_file') return 'security_violation'
   return 'execution_failed'
+}
+
+/**
+ * Reads the content of every added/modified regular blob at head straight
+ * from the object store (never from the worktree, never via diff text).
+ * Blobs over MAX_SCANNABLE_BLOB_BYTES are reported with content null.
+ */
+export async function readChangedBlobs(cwd: string, facts: Pick<DiffFacts, 'files' | 'headCommit'>): Promise<Map<string, BlobContent>> {
+  const blobs = new Map<string, BlobContent>()
+  for (const file of facts.files) {
+    if (file.status === 'D' || isNonRegularChange(file)) continue
+    const spec = `${facts.headCommit}:${file.path}`
+    const sized = await runGit(cwd, ['cat-file', '-s', spec], { allowFailure: true })
+    const size = Number.parseInt(sized.stdout.trim(), 10)
+    if (sized.exitCode !== 0 || !Number.isFinite(size)) {
+      blobs.set(file.path, { size: 0, content: null })
+      continue
+    }
+    if (size > MAX_SCANNABLE_BLOB_BYTES) {
+      blobs.set(file.path, { size, content: null })
+      continue
+    }
+    const blob = await runGit(cwd, ['cat-file', 'blob', spec], { allowFailure: true })
+    blobs.set(file.path, { size, content: blob.exitCode === 0 ? blob.stdoutBuffer.toString('latin1') : null })
+  }
+  return blobs
 }
 
 interface ReviewEvaluation {
@@ -261,15 +287,26 @@ export class VerificationService {
       runId,
       kind: 'static',
       name: 'secrets and files',
-      status: !staticResult.ok ? 'failed' : staticResult.findings.length ? 'warning' : 'passed',
+      status: staticResult.hold ? 'error' : !staticResult.ok ? 'failed' : staticResult.findings.length ? 'warning' : 'passed',
       details: { findings: staticResult.findings.slice(0, 200) },
     })
     if (scope.invalid.length > 0) {
       return this.skipRest(runId, { kind: 'fail', failureClass: 'invalid_path', reason: `invalid paths in diff: ${scope.invalid.map((entry) => `${entry.path} (${entry.problem})`).join(', ')}` })
     }
-    if (!staticResult.ok) {
-      const failures = staticResult.findings.filter((finding) => finding.severity === 'failure')
-      return this.skipRest(runId, { kind: 'fail', failureClass: 'secret_detected', reason: `secret material in diff: ${failures.map((finding) => `${finding.rule}@${finding.file}${finding.line ? `:${finding.line}` : ''}`).join(', ')}` })
+    const describe = (kinds: string[]) =>
+      staticResult.findings
+        .filter((finding) => kinds.includes(finding.kind) && finding.severity !== 'warning')
+        .map((finding) => `${finding.rule}@${finding.file}${finding.line ? `:${finding.line}` : ''}`)
+        .join(', ')
+    if (staticResult.findings.some((finding) => finding.kind === 'non_regular_file')) {
+      return this.skipRest(runId, { kind: 'fail', failureClass: 'non_regular_file', reason: `non-regular files (symlink/gitlink) in diff: ${describe(['non_regular_file'])}` })
+    }
+    if (staticResult.findings.some((finding) => finding.severity === 'failure')) {
+      return this.skipRest(runId, { kind: 'fail', failureClass: 'secret_detected', reason: `secret material in change: ${describe(['secret', 'env_file'])}` })
+    }
+    if (staticResult.hold) {
+      this.skipRest(runId, { kind: 'pass' })
+      return { kind: 'hold', status: 'blocked', failureClass: 'unscannable_content', reason: `content could not be scanned for secrets; a human must review: ${describe(['unscannable'])}` }
     }
     if (!scope.ok) {
       return this.skipRest(runId, { kind: 'fail', failureClass: 'scope_violation', reason: `changes outside file ownership: ${scope.outOfScope.join(', ')}` })
@@ -338,14 +375,7 @@ export class VerificationService {
   }
 
   private async staticChecks(cwd: string, facts: DiffFacts): Promise<StaticCheckResult> {
-    const sizes = new Map<string, number>()
-    for (const file of facts.files) {
-      if (!file.binary || file.status === 'D') continue
-      const result = await runGit(cwd, ['cat-file', '-s', `${facts.headCommit}:${file.path}`], { allowFailure: true })
-      const size = Number.parseInt(result.stdout.trim(), 10)
-      if (result.exitCode === 0 && Number.isFinite(size)) sizes.set(file.path, size)
-    }
-    return runStaticChecks(facts.unified.toString('utf8'), facts.files, sizes)
+    return runStaticChecks({ scanText: facts.scanText, files: facts.files, blobs: await readChangedBlobs(cwd, facts) })
   }
 
   private recordCommands(runId: string, results: CommandRunResult[]): void {

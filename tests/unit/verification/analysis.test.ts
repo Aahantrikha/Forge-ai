@@ -2,12 +2,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { checkScope, parseNameStatusZ, parseNumstatZ, pathOwnedBy, pathProblem } from '../../../electron/verification/diff-facts'
+import { checkScope, isNonRegularChange, parseNameStatusZ, parseNumstatZ, parseRawZ, pathOwnedBy, pathProblem, type DiffFile } from '../../../electron/verification/diff-facts'
 import { assertLocalOnly } from '../../../electron/verification/git'
-import { isEnvFile, runStaticChecks, scanAddedLines, LARGE_BINARY_BYTES } from '../../../electron/verification/static-checks'
+import { isEnvFile, runStaticChecks, scanAddedLines, LARGE_BINARY_BYTES, MAX_SCANNABLE_BLOB_BYTES } from '../../../electron/verification/static-checks'
 import {
   assertUserActor,
   detectVerificationCommands,
+  forbiddenPackageManagerUse,
   hashVerificationCommands,
 } from '../../../electron/verification/verification-profile-service'
 import { ledgerFailureClass } from '../../../electron/verification/verification-service'
@@ -25,6 +26,11 @@ describe('diff parsing', () => {
     const stats = parseNumstatZ('3\t1\tsrc/a.ts\0-\t-\timg.png\0')
     expect(stats.get('src/a.ts')).toEqual({ added: 3, deleted: 1, binary: false })
     expect(stats.get('img.png')).toEqual({ added: null, deleted: null, binary: true })
+    const sha = 'a'.repeat(40)
+    expect(parseRawZ(`:000000 120000 ${'0'.repeat(40)} ${sha} A\0src/link\0:100644 100644 ${sha} ${sha} M\0b c.txt\0`)).toEqual([
+      { status: 'A', path: 'src/link', oldMode: '000000', newMode: '120000' },
+      { status: 'M', path: 'b c.txt', oldMode: '100644', newMode: '100644' },
+    ])
   })
 })
 
@@ -97,25 +103,53 @@ describe('static checks', () => {
     expect(scanAddedLines(diff('a.ts', 'const skip = "sk-short"', 'AKIA lowercase akiaiosfodnn7qwertyu'))).toEqual([])
   })
 
+  const file = (path: string, overrides: Partial<DiffFile> = {}): DiffFile => ({ path, status: 'A', added: 1, deleted: 0, binary: false, oldMode: '000000', newMode: '100644', ...overrides })
+  const blob = (content: string) => ({ size: content.length, content })
+
   it('flags .env files (not examples) and large binaries (warning only)', () => {
     expect(isEnvFile('.env')).toBe(true)
     expect(isEnvFile('config/.env.production')).toBe(true)
     expect(isEnvFile('prod.env')).toBe(true)
     expect(isEnvFile('.env.example')).toBe(false)
     expect(isEnvFile('environment.ts')).toBe(false)
-    const result = runStaticChecks(
-      '',
-      [
-        { path: '.env.local', status: 'A', added: 1, deleted: 0, binary: false },
-        { path: 'big.bin', status: 'A', added: null, deleted: null, binary: true },
-        { path: '.env', status: 'D', added: 0, deleted: 1, binary: false },
-      ],
-      new Map([['big.bin', LARGE_BINARY_BYTES + 1]])
-    )
+    const big = 'x'.repeat(LARGE_BINARY_BYTES + 1)
+    const result = runStaticChecks({
+      scanText: '',
+      files: [file('.env.local'), file('big.bin', { binary: true, added: null, deleted: null }), file('.env', { status: 'D', newMode: '000000' })],
+      blobs: new Map([['.env.local', blob('X=1\n')], ['big.bin', blob(big)]]),
+    })
     expect(result.ok).toBe(false)
     expect(result.findings.map((finding) => `${finding.kind}:${finding.severity}`)).toEqual(['env_file:failure', 'large_binary:warning'])
-    const binaryOnly = runStaticChecks('', [{ path: 'big.bin', status: 'A', added: null, deleted: null, binary: true }], new Map([['big.bin', LARGE_BINARY_BYTES + 1]]))
-    expect(binaryOnly.ok).toBe(true)
+    const binaryOnly = runStaticChecks({ scanText: '', files: [file('big.bin', { binary: true })], blobs: new Map([['big.bin', blob(big)]]) })
+    expect(binaryOnly).toMatchObject({ ok: true, hold: false })
+  })
+
+  it('R1: inside a hunk, an added line starting with "++ " is an added line, not a file header', () => {
+    const secret = key('AKIA', 'IOSFODNN7', 'QWERTYU')
+    const diffText = ['diff --git a/k b/k', '--- a/k', '+++ b/k', '@@ -1,2 +1,3 @@', ' keep', `+++ ${secret}`, `--- removed`, '+tail', ''].join('\n')
+    expect(scanAddedLines(diffText)).toEqual([expect.objectContaining({ rule: 'aws_access_key_id', file: 'k', line: 2 })])
+    // a following file header is recognised again once the hunk is exhausted
+    const two = [...diffText.split('\n').slice(0, -1), 'diff --git a/z b/z', '--- /dev/null', '+++ b/z', '@@ -0,0 +1 @@', `+${secret}`, ''].join('\n')
+    expect(scanAddedLines(two).map((finding) => `${finding.file}:${finding.line}`)).toEqual(['k:2', 'z:1'])
+  })
+
+  it('R2/R3: scans the full blob content as bytes, independent of the diff text', () => {
+    const secret = key('ghp_', 'a'.repeat(36))
+    const result = runStaticChecks({ scanText: '', files: [file('src/blob.bin', { binary: true })], blobs: new Map([['src/blob.bin', blob(`\u0000\u0000${String.fromCharCode(0xff)}=${secret}\n`)]]) })
+    expect(result.ok).toBe(false)
+    expect(result.findings).toEqual([expect.objectContaining({ kind: 'secret', rule: 'github_token', file: 'src/blob.bin', line: 1 })])
+    expect(JSON.stringify(result.findings)).not.toContain(secret)
+  })
+
+  it('unscannable blobs are held for a human; non-regular modes fail (R11)', () => {
+    const held = runStaticChecks({ scanText: '', files: [file('huge.dat')], blobs: new Map([['huge.dat', { size: MAX_SCANNABLE_BLOB_BYTES + 1, content: null }]]) })
+    expect(held).toMatchObject({ ok: false, hold: true })
+    expect(held.findings[0]).toMatchObject({ kind: 'unscannable', severity: 'hold' })
+    const link = runStaticChecks({ scanText: '', files: [file('src/link', { newMode: '120000' }), file('vendor/sub', { newMode: '160000' })], blobs: new Map() })
+    expect(link).toMatchObject({ ok: false, hold: false })
+    expect(link.findings.map((finding) => finding.rule)).toEqual(['mode_120000', 'mode_160000'])
+    expect(isNonRegularChange({ status: 'M', newMode: '100755' })).toBe(false)
+    expect(isNonRegularChange({ status: 'D', newMode: '000000' })).toBe(false)
   })
 })
 
@@ -177,5 +211,30 @@ describe('git runner', () => {
       expect(() => assertLocalOnly([sub, 'origin'])).toThrowError(/never run/)
     }
     expect(() => assertLocalOnly(['merge', '--no-ff', 'abc'])).not.toThrow()
+  })
+
+  it('R6: skips global option values and refuses protocol overrides', () => {
+    expect(() => assertLocalOnly(['-C', '/tmp', 'push'])).toThrowError(/never run/)
+    expect(() => assertLocalOnly(['--git-dir', 'x', '--work-tree', 'y', 'fetch'])).toThrowError(/never run/)
+    expect(() => assertLocalOnly(['--git-dir=x', 'PUSH'])).toThrowError(/never run/)
+    expect(() => assertLocalOnly(['-c', 'user.name=x', 'pull'])).toThrowError(/never run/)
+    expect(() => assertLocalOnly(['-c', 'protocol.allow=always', 'status'])).toThrowError(/protocol/)
+    expect(() => assertLocalOnly(['-cprotocol.file.allow=always', 'status'])).toThrowError(/protocol/)
+    expect(() => assertLocalOnly(['-c', 'core.quotePath=false', 'status'])).not.toThrow()
+    // a value that merely looks like a subcommand is not one
+    expect(() => assertLocalOnly(['-C', 'push', 'status'])).not.toThrow()
+  })
+})
+
+describe('R5: verification profile command policy', () => {
+  it('refuses package-manager publish / registry / git verbs, including nested invocations', () => {
+    expect(forbiddenPackageManagerUse('npm', ['publish'])).toBe('npm publish')
+    expect(forbiddenPackageManagerUse('npx', ['npm', 'publish', '--access', 'public'])).toBe('npx publish')
+    expect(forbiddenPackageManagerUse('pnpm', ['--filter', 'x', 'publish'])).toBe('pnpm publish')
+    expect(forbiddenPackageManagerUse('npx', ['git', 'push'])).toBe('npx git')
+    expect(forbiddenPackageManagerUse('yarn', ['npm', 'login'])).toBe('yarn login')
+    expect(forbiddenPackageManagerUse('npm', ['run', 'build'])).toBeNull()
+    expect(forbiddenPackageManagerUse('npx', ['vitest', 'run', 'token'])).toBeNull()
+    expect(forbiddenPackageManagerUse('node', ['publish.js'])).toBeNull()
   })
 })

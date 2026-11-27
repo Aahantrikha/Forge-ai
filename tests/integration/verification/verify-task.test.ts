@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CHECK_COMMAND, git, independentDiffHash, metResponse, withFixture } from './fixture'
 
 // Built at runtime so no secret-shaped literal sits in the source file.
@@ -211,6 +211,75 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(command.status).toBe('error')
       expect(String(command.details.error)).toContain('PERMISSION_DENIED')
       expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+    })
+  }, 60_000)
+})
+
+describe('review fixes (R9, R10, R11, unscannable content)', () => {
+  it('R9: verifier command approvals never emit approval:required (no human dialog) and are labelled verifier:', async () => {
+    await withFixture(async (f) => {
+      const profile = f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      expect((await f.verification.verifyTask(prepared.subject)).passed).toBe(true)
+      const required = f.context.repositories.events.listByWorkflow(f.workflow.id).filter((event) => event.type === 'approval:required')
+      expect(required).toEqual([])
+      const derived = f.context.repositories.approvals.listByWorkflow(f.workflow.id).filter((approval) => approval.actionType === 'command_execution')
+      expect(derived).toHaveLength(1)
+      expect(derived[0]).toMatchObject({ requestedBy: `verifier:${profile.id}@v${profile.version}`, status: 'consumed' })
+      // Only verifier labels can use the quiet (dialog-free) path.
+      expect(() => f.approvals.registerQuietRequester('agent-x', 'user')).toThrow()
+    })
+  }, 60_000)
+
+  it('R10: a failed profile approval leaves the shared approval undecided (one transaction)', async () => {
+    await withFixture(async (f) => {
+      const profile = f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [CHECK_COMMAND], requestedBy: 'detector' })
+      const spy = vi.spyOn(f.context.repositories.verification, 'decideProfile').mockReturnValue(null)
+      expect(() => f.profiles.approve(profile.id, 'user')).toThrowError(/concurrently/)
+      spy.mockRestore()
+      expect(f.context.repositories.approvals.getById(profile.approvalId)!.status).toBe('pending')
+      expect(f.context.repositories.verification.getProfile(profile.id)!.status).toBe('pending_approval')
+      expect(f.profiles.approve(profile.id, 'user').status).toBe('approved')
+    })
+  }, 60_000)
+
+  it('R11: a symlink (mode 120000) in the change fails verification as non_regular_file (non-retryable)', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({
+        fileOwnership: ['src/**'],
+        files: { 'src/a.js': '1\n', 'src/link': '../../outside' },
+        afterStage: (worktreePath) => {
+          const sha = git(worktreePath, 'hash-object', '-w', 'src/link')
+          git(worktreePath, 'update-index', '--cacheinfo', `120000,${sha},src/link`)
+        },
+      })
+      expect(git(prepared.worktree.path, 'ls-files', '-s', 'src/link')).toMatch(/^120000 /)
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, failureClass: 'non_regular_file', retryScheduled: false, taskStatus: 'failed' })
+      expect(f.context.repositories.dispatch.getById(prepared.attempt.id)!.failureClass).toBe('security_violation')
+    })
+  }, 60_000)
+
+  it('a blob too large to scan is held for a human (never passes, task stays in review)', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/huge.txt': 'a'.repeat(2 * 1024 * 1024 + 10) } })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'blocked', failureClass: 'unscannable_content', taskStatus: 'review' })
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+    })
+  }, 60_000)
+
+  it('R5: git and package publish commands are refused as verification commands', async () => {
+    await withFixture(async (f) => {
+      for (const command of [
+        { ...CHECK_COMMAND, executable: 'git', args: ['status'] },
+        { ...CHECK_COMMAND, executable: 'npm', args: ['publish'] },
+        { ...CHECK_COMMAND, executable: 'npx', args: ['npm', 'publish'] },
+      ]) {
+        expect(() => f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [command], requestedBy: 'x' })).toThrowError(/cannot be a verification command/)
+      }
     })
   }, 60_000)
 })

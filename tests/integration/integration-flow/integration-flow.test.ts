@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { git, independentDiffHash, withFixture, type Fixture, type PrepareTaskInput } from '../verification/fixture'
 
 const SHARED_LINES = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`)
@@ -126,7 +126,7 @@ async function readyForMerge(f: Fixture): Promise<void> {
 }
 
 describe('MergeApprovalService (real git)', () => {
-  it('approval, then the target branch moves => stale => refused => re-approval works; never pushes', async () => {
+  it('approval, then the target branch moves => stale + target_moved_reintegrate => re-integrate => re-approval works; never pushes', async () => {
     await withFixture(async (f) => {
       await readyForMerge(f)
       const remoteBefore = remoteSnapshot(f)
@@ -140,15 +140,30 @@ describe('MergeApprovalService (real git)', () => {
       git(f.repo, 'commit', '-am', 'user work on main')
       const movedMain = git(f.repo, 'rev-parse', 'main')
 
-      await expect(f.merges.executeMerge(request.id, 'user')).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' })
+      await expect(f.merges.executeMerge(request.id, 'user')).rejects.toMatchObject({ code: 'CONFLICT', details: { reason: 'target_moved_reintegrate' } })
       const stale = f.context.repositories.integration.getMergeApproval(request.id)!
       expect(stale.status).toBe('stale')
+      expect(stale.staleReason).toContain('target_moved_reintegrate')
       expect(stale.staleReason).toContain('targetHeadSha')
       expect(f.context.repositories.approvals.getById(request.approvalId)!.status).toBe('expired')
+      // R12: the invalidation went through ApprovalService and was announced.
+      const completed = f.context.repositories.events
+        .listByWorkflow(f.workflow.id)
+        .filter((event) => event.type === 'approval:completed' && (event.payload as { approvalId?: string }).approvalId === request.approvalId)
+      expect(completed.map((event) => (event.payload as { status: string }).status).sort()).toEqual(['approved', 'expired'])
       expect(git(f.repo, 'rev-parse', 'main')).toBe(movedMain)
       await expect(f.merges.executeMerge(request.id, 'user')).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' })
+      // A new request on the old integration is refused too: the merged tree would be unverified (R8).
+      await expect(f.merges.requestApproval(f.workflow.id)).rejects.toMatchObject({ details: { reason: 'target_moved_reintegrate' } })
+      await expect(f.integration.reintegrate(f.workflow.id, 'agent-impl-1')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
 
-      // Renewed approval binds the new target head and succeeds.
+      // Integrate again on the new target head; verification runs on that tree; then a renewed approval succeeds.
+      const again = await f.integration.reintegrate(f.workflow.id, 'user')
+      expect(again.status, again.reason ?? '').toBe('ready')
+      const rerun = f.context.repositories.integration.getRun(again.runId)!
+      expect(rerun.baseCommit).toBe(movedMain)
+      expect(rerun.branch).toBe(`forge/${f.workflow.id}/integration-2`)
+      expect(f.context.repositories.verification.getRun(rerun.verificationRunId!)).toMatchObject({ status: 'passed', headCommit: rerun.headCommit })
       const renewed = await f.merges.requestApproval(f.workflow.id)
       expect(renewed.binding.targetHeadSha).toBe(movedMain)
       await f.merges.approve(renewed.id, 'user')
@@ -156,6 +171,9 @@ describe('MergeApprovalService (real git)', () => {
       expect(result.mode).toBe('merge_in_worktree')
       expect(git(f.repo, 'rev-parse', 'main')).toBe(result.mergeCommitSha)
       expect(git(f.repo, 'rev-list', '--parents', '-n', '1', result.mergeCommitSha).split(' ').slice(1)).toEqual([movedMain, renewed.binding.sourceHeadSha])
+      // The landed tree is exactly the verified integration tree.
+      expect(git(f.repo, 'rev-parse', `${result.mergeCommitSha}^{tree}`)).toBe(git(f.repo, 'rev-parse', `${rerun.headCommit}^{tree}`))
+      expect(git(f.repo, 'status', '--porcelain')).toBe('')
       expect(fs.readFileSync(path.join(f.repo, 'a.txt'), 'utf8')).toBe('A\n')
       expect(fs.readFileSync(path.join(f.repo, 'README.md'), 'utf8')).toContain('user change')
       expect(f.refreshWorkflow().status).toBe('completed')
@@ -211,6 +229,42 @@ describe('MergeApprovalService (real git)', () => {
       expect(f.context.repositories.integration.getMergeApproval(request.id)!.status).toBe('approved')
       expect(f.context.repositories.approvals.getById(request.approvalId)!.status).toBe('approved')
       expect(f.refreshWorkflow().status).toBe('awaiting_merge_approval')
+    })
+  }, 180_000)
+
+  it('R4: an UNTRACKED or IGNORED user file on a path the merge writes => refused before consuming, file untouched', async () => {
+    await withFixture(async (f) => {
+      await readyForMerge(f)
+      const request = await f.merges.requestApproval(f.workflow.id)
+      await f.merges.approve(request.id, 'user')
+      fs.writeFileSync(path.join(f.repo, 'a.txt'), 'user scratch\n') // untracked, same path as a merged file (refused as uncommitted work)
+      await expect(f.merges.executeMerge(request.id, 'user')).rejects.toMatchObject({ code: 'CONFLICT', details: { changes: 1 } })
+      expect(fs.readFileSync(path.join(f.repo, 'a.txt'), 'utf8')).toBe('user scratch\n')
+      expect(git(f.repo, 'rev-parse', 'main')).toBe(f.baseCommit)
+      expect(f.context.repositories.integration.getMergeApproval(request.id)!.status).toBe('approved')
+      // ignored directory variant
+      fs.rmSync(path.join(f.repo, 'a.txt'))
+      fs.appendFileSync(path.join(f.repo, '.git', 'info', 'exclude'), '\nb.txt\n')
+      fs.writeFileSync(path.join(f.repo, 'b.txt'), 'ignored user file\n')
+      await expect(f.merges.executeMerge(request.id, 'user')).rejects.toMatchObject({ code: 'CONFLICT', details: { collisions: ['b.txt'] } })
+      expect(fs.readFileSync(path.join(f.repo, 'b.txt'), 'utf8')).toBe('ignored user file\n')
+      // once the user moves it away the same approval merges, and the merge commit was built off-tree
+      fs.rmSync(path.join(f.repo, 'b.txt'))
+      const result = await f.merges.executeMerge(request.id, 'user')
+      expect(fs.readFileSync(path.join(f.repo, 'b.txt'), 'utf8')).toBe('B\n')
+      expect(git(f.repo, 'log', '-1', '--format=%an', result.mergeCommitSha)).toBe('Forge AI')
+    })
+  }, 180_000)
+
+  it('R10: a failed merge approval leaves the shared approval undecided (one transaction)', async () => {
+    await withFixture(async (f) => {
+      await readyForMerge(f)
+      const request = await f.merges.requestApproval(f.workflow.id)
+      const spy = vi.spyOn(f.context.repositories.integration, 'transitionMergeApproval').mockReturnValueOnce(null)
+      await expect(f.merges.approve(request.id, 'user')).rejects.toMatchObject({ code: 'CONFLICT' })
+      spy.mockRestore()
+      expect(f.context.repositories.approvals.getById(request.approvalId)!.status).toBe('pending')
+      expect((await f.merges.approve(request.id, 'user')).status).toBe('approved')
     })
   }, 180_000)
 
@@ -279,15 +333,15 @@ describe('MergeApprovalService (real git)', () => {
     await withFixture(
       async (f) => {
         await readyForMerge(f)
-        // main diverges while not checked out (commit on main via a temporary worktree-free plumbing commit)
+        const request = await f.merges.requestApproval(f.workflow.id)
+        await f.merges.approve(request.id, 'user')
+        // main diverges while not checked out (plumbing commit, no worktree involved)
         const tree = git(f.repo, 'rev-parse', `${f.baseCommit}^{tree}`)
         const diverged = git(f.repo, 'commit-tree', tree, '-p', f.baseCommit, '-m', 'diverged')
         git(f.repo, 'update-ref', 'refs/heads/main', diverged)
-        const request = await f.merges.requestApproval(f.workflow.id)
-        await f.merges.approve(request.id, 'user')
-        await expect(f.merges.executeMerge(request.id, 'user')).rejects.toMatchObject({ code: 'CONFLICT' })
+        await expect(f.merges.executeMerge(request.id, 'user')).rejects.toMatchObject({ code: 'CONFLICT', details: { reason: 'target_moved_reintegrate' } })
         expect(git(f.repo, 'rev-parse', 'main')).toBe(diverged)
-        expect(f.context.repositories.integration.getMergeApproval(request.id)!.status).toBe('approved')
+        expect(f.context.repositories.integration.getMergeApproval(request.id)!.status).toBe('stale')
       },
       { checkoutBranch: 'dev' }
     )

@@ -4,7 +4,7 @@ import { MIGRATIONS as ORCHESTRATION_MIGRATIONS } from './migrations/003-orchest
 import { MIGRATIONS as CHAT_HISTORY_MIGRATIONS } from './migrations/004-chat-history'
 import { MIGRATIONS as AGENT_PROFILES_MIGRATIONS } from './migrations/005-agent-profiles'
 import { MIGRATIONS as EXECUTION_RELIABILITY_MIGRATIONS } from './migrations/006-execution-reliability'
-import { MIGRATIONS as VERIFICATION_INTEGRATION_MIGRATIONS } from './migrations/007-verification-integration'
+import { MIGRATIONS as VERIFICATION_INTEGRATION_MIGRATIONS } from './migrations/009-verification-integration'
 
 export const TABLES = [
   'projects',

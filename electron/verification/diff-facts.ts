@@ -14,6 +14,30 @@ export interface DiffFile {
   added: number | null
   deleted: number | null
   binary: boolean
+  /** Git file modes (e.g. 100644, 100755, 120000 symlink, 160000 gitlink); '000000' when absent. */
+  oldMode: string
+  newMode: string
+}
+
+/** Regular blobs only. Symlinks (120000) and gitlinks (160000) are not allowed (no allow-list yet). */
+export const REGULAR_FILE_MODES = new Set(['100644', '100755'])
+
+export function isNonRegularChange(file: Pick<DiffFile, 'status' | 'newMode'>): boolean {
+  return file.status !== 'D' && !REGULAR_FILE_MODES.has(file.newMode)
+}
+
+/** Parses `git diff --raw -z --no-renames --no-abbrev` (`:old new osha nsha S\0path\0`). */
+export function parseRawZ(output: string): Array<{ status: string; path: string; oldMode: string; newMode: string }> {
+  const tokens = output.split('\0')
+  const entries: Array<{ status: string; path: string; oldMode: string; newMode: string }> = []
+  for (let index = 0; index + 1 < tokens.length; index += 2) {
+    const meta = tokens[index]
+    const filePath = tokens[index + 1]
+    if (!meta.startsWith(':') || !filePath) continue
+    const [oldMode, newMode, , , status] = meta.slice(1).split(' ')
+    entries.push({ status: (status ?? 'M').charAt(0), path: filePath, oldMode: oldMode ?? '000000', newMode: newMode ?? '000000' })
+  }
+  return entries
 }
 
 export interface DiffFacts {
@@ -26,6 +50,11 @@ export interface DiffFacts {
   unified: Buffer
   /** sha256 hex of `unified`. */
   diffHash: string
+  /**
+   * The same diff rendered with `--text` (binary content shown as text) for
+   * the secret scanner only; never hashed or stored.
+   */
+  scanText: string
 }
 
 const DIFF_FLAGS = ['--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none']
@@ -73,18 +102,35 @@ export async function computeDiffFacts(cwd: string, baseCommit: string, headComm
     throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Diff endpoints must be full commit SHAs.', { baseCommit, headCommit })
   }
   const range = [baseCommit, headCommit, '--']
-  const [nameStatus, numstat, unified] = await Promise.all([
-    runGit(cwd, ['diff', ...DIFF_FLAGS, '--name-status', '-z', ...range]),
+  const [raw, numstat, unified, scan] = await Promise.all([
+    runGit(cwd, ['diff', ...DIFF_FLAGS, '--raw', '--no-abbrev', '-z', ...range]),
     runGit(cwd, ['diff', ...DIFF_FLAGS, '--numstat', '-z', ...range]),
     runGit(cwd, ['diff', ...DIFF_FLAGS, '--binary', '--full-index', ...range]),
+    runGit(cwd, ['diff', ...DIFF_FLAGS, '--text', ...range]),
   ])
   const stats = parseNumstatZ(numstat.stdout)
-  const files = parseNameStatusZ(nameStatus.stdout).map((entry) => {
+  const files: DiffFile[] = parseRawZ(raw.stdout).map((entry) => {
     const stat = stats.get(entry.path)
-    return { path: entry.path, status: entry.status, added: stat?.added ?? null, deleted: stat?.deleted ?? null, binary: stat?.binary ?? false }
+    return {
+      path: entry.path,
+      status: entry.status,
+      added: stat?.added ?? null,
+      deleted: stat?.deleted ?? null,
+      binary: stat?.binary ?? false,
+      oldMode: entry.oldMode,
+      newMode: entry.newMode,
+    }
   })
   const changedFiles = [...new Set(files.map((file) => file.path))].sort()
-  return { baseCommit, headCommit, files, changedFiles, unified: unified.stdoutBuffer, diffHash: sha256Hex(unified.stdoutBuffer) }
+  return {
+    baseCommit,
+    headCommit,
+    files,
+    changedFiles,
+    unified: unified.stdoutBuffer,
+    diffHash: sha256Hex(unified.stdoutBuffer),
+    scanText: scan.stdoutBuffer.toString('latin1'),
+  }
 }
 
 // ---------------------------------------------------------------------------

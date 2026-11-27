@@ -1,5 +1,6 @@
 /**
- * Verification, integration and merge-approval audit (task F).
+ * Verification, integration and merge-approval audit (task F). Version 9:
+ * 007 belongs to B+C and 008 to E2 (lead decision).
  * Additive only: new tables, no existing table is rebuilt. Every row is linked
  * to its workflow (and task / attempt / head commit where applicable) so the
  * delivery report can be reconstructed from the database alone.
@@ -59,7 +60,7 @@ CREATE TABLE IF NOT EXISTS verification_runs (
   profile_id TEXT REFERENCES verification_profiles(id) ON DELETE SET NULL,
   profile_hash TEXT,
   status TEXT NOT NULL CHECK (status IN ('running','passed','failed','blocked','error')),
-  failure_class TEXT CHECK (failure_class IS NULL OR failure_class IN ('scope_violation','invalid_path','secret_detected','dirty_worktree','command_failed','review_not_met','review_invalid','reviewer_not_independent','profile_not_approved','subject_mismatch','internal_error')),
+  failure_class TEXT CHECK (failure_class IS NULL OR failure_class IN ('scope_violation','invalid_path','secret_detected','dirty_worktree','command_failed','review_not_met','review_invalid','reviewer_not_independent','profile_not_approved','subject_mismatch','internal_error','unscannable_content','non_regular_file')),
   failure_reason TEXT,
   created_at INTEGER NOT NULL,
   finished_at INTEGER,
@@ -134,4 +135,4 @@ CREATE TABLE IF NOT EXISTS merge_approvals (
 CREATE INDEX IF NOT EXISTS idx_merge_approvals_workflow ON merge_approvals(workflow_id, created_at);
 `
 
-export const MIGRATIONS = [{ version: 7, name: 'verification-integration', sql: VERIFICATION_INTEGRATION_MIGRATION }] as const
+export const MIGRATIONS = [{ version: 9, name: 'verification-integration', sql: VERIFICATION_INTEGRATION_MIGRATION }] as const

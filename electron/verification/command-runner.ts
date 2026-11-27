@@ -29,6 +29,11 @@ import { samePath } from './git'
  */
 
 export const VERIFIER_ROLE = 'verifier'
+
+/** requestedBy of verifier command approvals (the wiring skips the approval dialog for this prefix). */
+export function verifierLabel(profile: Pick<VerificationProfile, 'id' | 'version'>): string {
+  return `verifier:${profile.id}@v${profile.version}`
+}
 const OUTPUT_TAIL_CHARS = 4_000
 
 export interface CommandRunResult {
@@ -85,12 +90,15 @@ export class VerificationCommandRunner {
     worktreePath: string
   }): Promise<CommandRunResult[]> {
     const agent = this.createVerifierAgent(input)
+    // R9: this agent's run_tests approvals never prompt a human; they are decided below from the profile approval.
+    const unregister = this.options.approvals.registerQuietRequester(agent.id, verifierLabel(input.profile))
     const results: CommandRunResult[] = []
     try {
       for (const command of input.profile.commands) {
         results.push(await this.runOne(agent, input.profile, command))
       }
     } finally {
+      unregister()
       this.options.repositories.agents.update(agent.id, { status: 'completed' })
     }
     return results
@@ -191,6 +199,7 @@ export class VerificationCommandRunner {
     const pending = this.options.repositories.approvals.getById(pendingId!)
     if (!pending) return deny('pending approval not found')
     if (pending.status !== 'pending' || pending.actionType !== 'command_execution') deny('approval is not a pending command approval')
+    if (pending.requestedBy !== verifierLabel(profile)) deny('approval was not requested as a quiet verifier request')
     if (pending.agentId !== agent.id || pending.workflowId !== agent.workflowId || (pending.taskId ?? null) !== (agent.assignedTaskId ?? null)) {
       deny('approval was not requested by this verifier agent')
     }

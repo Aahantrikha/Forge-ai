@@ -130,6 +130,20 @@ export class ApprovalRepository {
     return this.getById(id)
   }
 
+  /**
+   * Additive (task F, R12): marks a pending or approved decision `expired`
+   * because its bound state went stale. Returns null if it was neither.
+   */
+  invalidate(id: string, note: string): Approval | null {
+    const timestamp = now()
+    const result = this.store.db
+      .prepare(
+        "UPDATE approvals SET status = 'expired', decision_note = COALESCE(decision_note, ?), updated_at = ? WHERE id = ? AND status IN ('pending','approved')"
+      )
+      .run(note, timestamp, id)
+    return result.changes > 0 ? this.getById(id) : null
+  }
+
   expirePastDue(timestamp: number): number {
     const result = this.store.db
       .prepare("UPDATE approvals SET status = 'expired', updated_at = ? WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?")

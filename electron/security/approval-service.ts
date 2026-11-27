@@ -87,10 +87,52 @@ function normalizeScope(scope: ApprovalScope | undefined): ApprovalScope {
  * different operation or scope requires a fresh human decision.
  */
 export class ApprovalService {
+  /** agentId -> requestedBy label for requests that must not prompt a human (see registerQuietRequester). */
+  private readonly quietRequesters = new Map<string, string>()
+
   constructor(
     readonly repositories: Repositories,
     private readonly events: TypedEventBus
   ) {}
+
+  /**
+   * Additive (task F, R9). Command approvals requested on behalf of `agentId`
+   * are created with `requestedBy = label` and WITHOUT an `approval:required`
+   * event, so no human dialog is shown. Only for Forge's own per-run verifier
+   * agents, whose commands were already approved by the user as part of a
+   * verification profile (the runner hash-checks and decides them). The label
+   * must start with `verifier:`. Returns an unregister function.
+   */
+  registerQuietRequester(agentId: string, label: string): () => void {
+    if (!agentId || !label.startsWith('verifier:')) {
+      throw new Error('Quiet approval requesters must be verifier agents.')
+    }
+    this.quietRequesters.set(agentId, label)
+    return () => {
+      if (this.quietRequesters.get(agentId) === label) this.quietRequesters.delete(agentId)
+    }
+  }
+
+  /**
+   * Additive (task F, R12). Invalidates a pending or approved decision whose
+   * bound state went stale (status `expired`) and emits `approval:completed`.
+   * Returns null if the approval was not pending/approved.
+   */
+  invalidate(id: string, reason: string, by: string): Approval | null {
+    const invalidated = this.repositories.approvals.invalidate(id, `${by}: ${reason}`.slice(0, 2_000))
+    if (!invalidated) return null
+    this.emit(invalidated, 'approval:completed', {
+      approvalId: invalidated.id,
+      actionType: invalidated.actionType,
+      status: invalidated.status,
+      hash: invalidated.actionPayloadHash,
+      decidedBy: invalidated.decidedBy,
+      decisionNote: invalidated.decisionNote,
+      invalidatedBy: by,
+      reason: reason.slice(0, 2_000),
+    })
+    return invalidated
+  }
 
   hashCommand(command: StructuredCommand, scope?: ApprovalScope): string {
     return sha256({
@@ -129,6 +171,7 @@ export class ApprovalService {
     })
     const hash = this.hashCommand(input.command, scope)
     const proposedCommand = formatCommand(input.command)
+    const quietLabel = input.agentId ? this.quietRequesters.get(input.agentId) : undefined
     const approval = this.repositories.approvals.create({
       workflowId: input.workflowId,
       taskId: input.taskId ?? null,
@@ -139,10 +182,12 @@ export class ApprovalService {
       proposedCommand,
       impact: `Runs "${input.command.executable}" in ${input.command.cwd} with the agent's scoped permissions.`,
       actionPayloadHash: hash,
-      requestedBy: input.requestedBy ?? input.agentId ?? 'user',
+      requestedBy: quietLabel ?? input.requestedBy ?? input.agentId ?? 'user',
       expiresAt: input.expiresAt ?? Date.now() + DEFAULT_APPROVAL_TTL_MS,
     })
 
+    // Verifier requests are decided by the verification runner, never by a dialog.
+    if (quietLabel) return approval
     this.emit(approval, 'approval:required', {
       approvalId: approval.id,
       actionType: approval.actionType,

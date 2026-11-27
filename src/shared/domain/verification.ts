@@ -55,13 +55,14 @@ export interface VerificationCommandProposal {
 
 /**
  * Why verification did not pass. The first group are the agent's fault and
- * fail the attempt; `profile_not_approved`, `subject_mismatch` and
- * `internal_error` are not: the task stays in `review` (never completed).
+ * fail the attempt; `profile_not_approved`, `subject_mismatch`,
+ * `unscannable_content` and `internal_error` are not: the task stays in `review` (never completed).
  */
 export const VerificationFailureClassSchema = z.enum([
   'scope_violation',
   'invalid_path',
   'secret_detected',
+  'non_regular_file',
   'dirty_worktree',
   'command_failed',
   'review_not_met',
@@ -70,6 +71,10 @@ export const VerificationFailureClassSchema = z.enum([
   'profile_not_approved',
   'subject_mismatch',
   'internal_error',
+  /** A changed blob is too large to scan for secrets: held for a human, never passed. */
+  'unscannable_content',
+  /** Symlink (120000) or gitlink (160000) added/modified: not allowed (no allow-list yet). */
+  'non_regular_file',
 ])
 export type VerificationFailureClass = z.infer<typeof VerificationFailureClassSchema>
 
@@ -78,6 +83,7 @@ export const ATTEMPT_FAILING_CLASSES: readonly VerificationFailureClass[] = [
   'scope_violation',
   'invalid_path',
   'secret_detected',
+  'non_regular_file',
   'dirty_worktree',
   'command_failed',
   'review_not_met',
