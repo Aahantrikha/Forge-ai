@@ -69,3 +69,20 @@ electron/
 - `npm test` — Vitest unit/integration tests.
 - `npm run test:watch` — Vitest watch mode.
 - `npm run rebuild` — rebuild native modules for Electron (requires Visual Studio C++ Build Tools).
+
+## Isolated profile (`FORGE_USER_DATA_DIR`)
+
+Set `FORGE_USER_DATA_DIR` to an **absolute** directory to run Forge against a
+throw-away profile: the main process redirects Electron's `userData` there
+before anything opens the database, the log, artifacts, worktrees or the
+OpenCode runtime. Smoke tests and manual trials should always use it so they
+never touch the real `%APPDATA%\Forge AI\forge.db`. A relative or empty value
+is refused (the app exits instead of falling back to the real profile).
+
+```powershell
+$env:FORGE_USER_DATA_DIR = "$env:TEMP\forge-smoke"; npm run dev
+```
+
+Gated real-model end-to-end pipeline run (planner, workers and reviewer on the
+real OpenCode server; free models are flaky):
+`FORGE_OPENCODE_INTEGRATION=1 FORGE_OPENCODE_MODEL=1 [FORGE_MODEL_ID=opencode/deepseek-v4.1-flash-free] npx vitest run tests/integration/pipeline/real-pipeline.test.ts`.
