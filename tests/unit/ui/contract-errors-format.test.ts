@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { toPublicForgeError } from '../../../electron/ipc/forge-errors'
+import { validateArgs } from '../../../electron/ipc/validation'
+import { encodeIpcError, rethrowIpcError } from '../../../src/shared/ipc-errors'
+import { ProfileCreateRequestSchema, ProfileUpdateRequestSchema } from '../../../src/shared/domain'
+import { serverFieldErrors } from '../../../src/app/view-models/profile-form'
 import {
   commandToRow,
   normalizeApprovalHistory,
@@ -14,11 +20,89 @@ import {
   normalizeVerificationProfile,
   rowsToCommands,
 } from '../../../src/app/view-models/contract'
-import { NotAvailableError, isNotAvailable, isUserDeclined, toUiError } from '../../../src/app/view-models/errors'
+import {
+  NotAvailableError,
+  isNotAvailable,
+  isUserDeclined,
+  normalizeIssuePath,
+  parseIssueString,
+  toUiError,
+} from '../../../src/app/view-models/errors'
 import { clip, elapsedMs, formatDuration, profileRef, shortHash, shortId } from '../../../src/app/view-models/format'
 
+/** The REAL main -> preload -> renderer path: validateArgs, toPublicForgeError, encode, rethrow. */
+function realRendererError(schema: z.ZodTypeAny, request: unknown, channel: string): unknown {
+  let thrown: unknown
+  try {
+    validateArgs(z.tuple([schema]), [request], channel)
+  } catch (error) {
+    thrown = error
+  }
+  if (!thrown) throw new Error('main accepted the request')
+  try {
+    rethrowIpcError(encodeIpcError(toPublicForgeError(thrown)))
+  } catch (rendererSide) {
+    return rendererSide
+  }
+  throw new Error('unreachable')
+}
+
+const VALID_DEFINITION = {
+  name: 'Backend',
+  role: 'backend-engineer',
+  specialization: '',
+  systemInstructions: '',
+  skills: [],
+  model: null,
+  toolPermissions: ['read_file'],
+  filesystem: { writableGlobs: [], readOnly: true },
+  budgets: { tokenBudget: 1000, timeoutMs: 60_000, maxRetries: 1 },
+  maxConcurrentInstances: 1,
+}
+
+describe('toUiError on real main-side errors (F-1)', () => {
+  it('maps profile:create issues (tuple index + definition prefix) onto form fields with readable messages', () => {
+    const ui = toUiError(
+      realRendererError(
+        ProfileCreateRequestSchema,
+        { definition: { ...VALID_DEFINITION, name: 'x'.repeat(200), role: 'Bad Role', budgets: { tokenBudget: 0, timeoutMs: 60_000, maxRetries: 1 } } },
+        'forge:profile:create'
+      )
+    )
+    expect(ui.code).toBe('INVALID_ARGUMENT')
+    const fields = serverFieldErrors(ui.fieldErrors)
+    expect(fields.name).toBe('Too long or too large.')
+    expect(fields.role).toBe('Has an invalid format.')
+    expect(fields.tokenBudget).toBe('Required, or too short / too small.')
+  })
+
+  it('maps profile:update patch issues and unrecognized keys', () => {
+    const ui = toUiError(
+      realRendererError(ProfileUpdateRequestSchema, { profileId: 'custom:x', patch: { maxConcurrentInstances: 99, bogus: 1 } }, 'forge:profile:update')
+    )
+    const fields = serverFieldErrors(ui.fieldErrors)
+    expect(fields.maxConcurrentInstances).toBe('Too long or too large.')
+    expect(Object.values(fields)).toContain('Contains fields that are not allowed.')
+  })
+
+  it('maps cross-field custom issues (read-only + write tool) to the tool field', () => {
+    const ui = toUiError(
+      realRendererError(ProfileCreateRequestSchema, { definition: { ...VALID_DEFINITION, toolPermissions: ['read_file', 'write_file'] } }, 'forge:profile:create')
+    )
+    expect(serverFieldErrors(ui.fieldErrors).toolPermissions).toMatch(/profile rules/)
+  })
+
+  it('parses issue strings: tuple index dropped, bracketed array indices, args root, unknown codes', () => {
+    expect(normalizeIssuePath('[0].definition.skills.[1]')).toBe('definition.skills.1')
+    expect(normalizeIssuePath('args')).toBe('')
+    expect(parseIssueString('[0].patch.budgets.timeoutMs: too_small')).toEqual(['patch.budgets.timeoutMs', 'Required, or too short / too small.'])
+    expect(parseIssueString('[0].x: weird_code')).toEqual(['x', 'Invalid (weird_code).'])
+    expect(parseIssueString('no separator')).toEqual(['', 'no separator'])
+  })
+})
+
 describe('toUiError', () => {
-  it('keeps ForgeError code/message and maps zod issues to field paths', () => {
+  it('still accepts object-shaped issues', () => {
     const error = Object.assign(new Error('Invalid profile.'), {
       code: 'INVALID_ARGUMENT',
       details: { issues: [{ path: ['definition', 'name'], message: 'Too long' }, { path: [], message: 'General' }] },

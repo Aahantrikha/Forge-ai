@@ -66,10 +66,48 @@ function finalize(file: DiffFile): DiffFile {
   return file
 }
 
+/**
+ * Paths from a `diff --git` line. Quoted paths are parsed by the regex. git
+ * emits paths with spaces UNQUOTED, so for `a/P b/P` (same path, no rename)
+ * the split point is found by symmetry: |rest| = 2 + |P| + 3 + |P|.
+ */
+export function parseGitHeaderPaths(line: string): [string | null, string | null] | null {
+  const rest = line.slice('diff --git '.length)
+  if (rest.startsWith('a/') && (rest.length - 5) % 2 === 0) {
+    const n = (rest.length - 5) / 2
+    const first = rest.slice(2, 2 + n)
+    if (n > 0 && rest.slice(2 + n, 5 + n) === ' b/' && rest.slice(5 + n) === first) return [first, first]
+  }
+  const match = /^("[^"]+"|\S+) ("[^"]+"|\S+)$/.exec(rest)
+  return match ? [stripPrefix(match[1]), stripPrefix(match[2])] : null
+}
+
+/** Paths from "Binary files a/X and b/Y differ" (used when the header could not be split). */
+function parseBinaryPaths(line: string): [string | null, string | null] | null {
+  const match = /^Binary files (.+) differ$/.exec(line)
+  if (!match) return null
+  const body = match[1]
+  const candidates: Array<[string | null, string | null]> = []
+  let index = body.indexOf(' and ')
+  while (index >= 0) {
+    const left = body.slice(0, index)
+    const right = body.slice(index + 5)
+    if ((left === '/dev/null' || left.startsWith('a/')) && (right === '/dev/null' || right.startsWith('b/'))) {
+      candidates.push([stripPrefix(left), stripPrefix(right)])
+    }
+    index = body.indexOf(' and ', index + 1)
+  }
+  return candidates.length === 1 ? candidates[0] : candidates.find(([a, b]) => a === b) ?? candidates[0] ?? null
+}
+
 export function parseUnifiedDiff(text: string | null | undefined): ParsedDiff {
   const files: DiffFile[] = []
   if (!text) return { files, additions: 0, deletions: 0 }
   const lines = text.replace(/\r\n/g, '\n').split('\n')
+  // A trailing newline yields one empty final element: it is not a line. Without
+  // this, a server-truncated hunk (declares more lines than remain) would gain a
+  // phantom empty context line.
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
   let file: DiffFile | null = null
   let hunk: DiffHunk | null = null
   let oldNo = 0
@@ -126,8 +164,8 @@ export function parseUnifiedDiff(text: string | null | undefined): ParsedDiff {
     }
     if (line.startsWith('diff --git ')) {
       flush()
-      const match = /^diff --git ("[^"]+"|\S+) ("[^"]+"|\S+)$/.exec(line)
-      file = createFile(match ? stripPrefix(match[1]) : null, match ? stripPrefix(match[2]) : null)
+      const paths = parseGitHeaderPaths(line)
+      file = createFile(paths ? paths[0] : null, paths ? paths[1] : null)
       inHeader = true
       continue
     }
@@ -171,6 +209,13 @@ export function parseUnifiedDiff(text: string | null | undefined): ParsedDiff {
         file.status = 'renamed'
       } else if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) {
         file.binary = true
+        if (file.oldPath === null && file.newPath === null) {
+          const paths = parseBinaryPaths(line)
+          if (paths) {
+            file.oldPath = paths[0]
+            file.newPath = paths[1]
+          }
+        }
       }
     }
   }

@@ -51,7 +51,7 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
     void action.run('approve', async () => {
       const result = await forgeClient.approvePlan(model.workflow.id, model.planFingerprint)
       setNotice(
-        result.approved
+        result.approved === true
           ? { tone: 'good', text: `Plan approved (fingerprint ${shortHash(result.planFingerprint)}). Execution has not started.` }
           : { tone: 'warn', text: 'Approval was declined in the confirmation dialog. Nothing was recorded.' }
       )
@@ -69,7 +69,7 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
   const start = () =>
     void action.run('start', async () => {
       const result = await forgeClient.startExecution(model.workflow.id)
-      if (result.started) {
+      if (result.started === true) {
         setUnassigned(null)
         setNotice({ tone: 'good', text: `Execution started: ${result.readyTaskIds.length} ready, ${result.blockedTaskIds.length} blocked. ${result.note}` })
       } else if (result.reason === 'unassigned_tasks') {
@@ -85,7 +85,7 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
     void action.run('renew', async () => {
       const result = await forgeClient.renewExecutionApproval(model.workflow.id)
       setNotice(
-        result.executionApproved
+        result.executionApproved === true
           ? { tone: 'good', text: result.reason === 'already_approved' ? 'The assignment set was already confirmed.' : 'Assignment set re-confirmed.' }
           : { tone: 'warn', text: 'Re-confirmation was declined; new tasks will not start.' }
       )
@@ -214,7 +214,13 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
         </table>
       </Section>
 
-      <PolicySection workflowId={model.workflow.id} profiles={profiles.data ?? []} canAssign={actions.canEditAssignments} onAssigned={() => plan.reload()} />
+      <PolicySection
+        workflowId={model.workflow.id}
+        profiles={profiles.data ?? []}
+        canAssign={actions.canEditAssignments}
+        titleOf={titleOf}
+        onAssigned={() => plan.reload()}
+      />
     </div>
   )
 }
@@ -515,11 +521,13 @@ function PolicySection({
   workflowId,
   profiles,
   canAssign,
+  titleOf,
   onAssigned,
 }: {
   workflowId: string
   profiles: AgentProfile[]
   canAssign: boolean
+  titleOf: Map<string, string>
   onAssigned: () => void
 }) {
   const policy = useAsyncData(() => forgeClient.getPolicy(workflowId), `policy:${workflowId}`, [`policy:${workflowId}`, 'policy:global'])
@@ -629,7 +637,7 @@ function PolicySection({
             <ul className="ag-bullets ag-small">
               {result.unassigned.map((item) => (
                 <li key={item.taskId}>
-                  {item.taskId}: {item.reasons.join('; ')}
+                  <span title={item.taskId}>{titleOf.get(item.taskId) ?? item.taskId}</span>: {item.reasons.join('; ')}
                 </li>
               ))}
             </ul>

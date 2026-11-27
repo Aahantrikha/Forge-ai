@@ -147,10 +147,12 @@ describe('renderer source guarantees for the Agent Workspace', () => {
     }
   })
 
-  it('screens never construct an approval result locally (approvals come from main)', () => {
-    for (const file of files.filter((f) => f.includes(`${join('src', 'views', 'agents')}`))) {
+  it('neither screens nor src/app/** construct an approval result locally (approvals come from main)', () => {
+    const scanned = files.filter((f) => f.includes(join('src', 'views', 'agents')) || f.includes(join('src', 'app')) || f.includes(join('src', 'components', 'agents')))
+    expect(scanned.some((f) => f.endsWith('forge-client.ts'))).toBe(true)
+    for (const file of scanned) {
       const source = readFileSync(file, 'utf8')
-      expect(source, relative(root, file)).not.toMatch(/approved:\s*true|executionApproved:\s*true|status:\s*'approved'/)
+      expect(source, relative(root, file)).not.toMatch(/approved:\s*true\b|executionApproved:\s*true\b|status:\s*'approved'|started:\s*true\b/)
     }
   })
 })

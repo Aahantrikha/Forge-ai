@@ -1,6 +1,6 @@
 import type { AgentTab } from '../app/agent-workspace'
 import type { ViewId } from '../app/navigation'
-import { AgentsSidebar } from '../views/agents/AgentsSidebar'
+import { AgentsSidebar } from './agents/AgentsSidebar'
 import type { AgentSession } from '../shared/agent'
 import type { ChatSessionSummary } from '../shared/chat'
 import type { FileTreeNode, OpenedFile, WorkspaceEntry, WorkspaceInfo, WorkspaceResult } from '../shared/workspace'

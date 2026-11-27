@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAsyncData, useRefreshTick } from '../../app/forge-events'
-import type { CheckView, LogEntryView, ReviewView } from '../../app/view-models/contract'
+import type { CheckView, ReviewView } from '../../app/view-models/contract'
+import {
+  MAX_LOG_ENTRIES,
+  applyLogsPage,
+  createRequestGate,
+  cursorFor,
+  initialLogsState,
+  type LogsMode,
+  type LogsState,
+} from '../../app/view-models/logs'
 import { toUiError, type UiError } from '../../app/view-models/errors'
 import { clip, formatDuration, formatTimestamp, shortHash } from '../../app/view-models/format'
 import { Empty, ErrorBanner, KeyValue, Loading, PagedList, Section, StatusPill } from '../../components/agents/Common'
@@ -217,35 +226,84 @@ function ReviewBlock({ review }: { review: ReviewView }) {
 
 function LogsSection({ taskId }: { taskId: string }) {
   const tick = useRefreshTick([`logs:${taskId}`, `task:${taskId}`])
-  const [entries, setEntries] = useState<LogEntryView[]>([])
-  const [cursor, setCursor] = useState<string | number | null>(null)
+  const [state, setState] = useState<LogsState>(() => initialLogsState(taskId))
   const [error, setError] = useState<UiError | null>(null)
   const [loading, setLoading] = useState(false)
+  const [gate] = useState(createRequestGate)
+  const stateRef = useRef(state)
+  const inFlight = useRef(false)
+  const pendingRefresh = useRef(false)
+  const requestRef = useRef<(mode: LogsMode) => Promise<void>>(async () => undefined)
 
-  const load = useCallback(
-    async (from: string | number | null, append: boolean) => {
+  const request = useCallback(
+    async (mode: LogsMode) => {
+      const current = stateRef.current
+      if (current.taskId !== taskId) return
+      if (inFlight.current) {
+        // Never let a live refresh supersede an in-flight request; run it afterwards.
+        if (mode === 'refresh') pendingRefresh.current = true
+        return
+      }
+      const cursor = cursorFor(current, mode)
+      const token = gate.begin(taskId)
+      inFlight.current = true
       setLoading(true)
       try {
-        const page = await forgeClient.getTaskLogs({ taskId, limit: LOG_PAGE, ...(from !== null ? { cursor: from } : {}) })
-        setEntries((prev) => (append ? [...prev, ...page.entries] : page.entries))
-        setCursor(page.nextCursor)
+        const page = await forgeClient.getTaskLogs({ taskId, limit: LOG_PAGE, ...(cursor !== null ? { cursor } : {}) })
+        if (!gate.isCurrent(token)) return
+        const next = applyLogsPage(stateRef.current, mode, cursor, page)
+        stateRef.current = next
+        setState(next)
         setError(null)
       } catch (caught) {
-        setError(toUiError(caught))
+        if (gate.isCurrent(token)) setError(toUiError(caught))
       } finally {
-        setLoading(false)
+        if (gate.isCurrent(token)) {
+          inFlight.current = false
+          setLoading(false)
+          if (pendingRefresh.current) {
+            pendingRefresh.current = false
+            void requestRef.current('refresh')
+          }
+        }
       }
     },
-    [taskId]
+    [gate, taskId]
   )
 
   useEffect(() => {
-    void load(null, false)
-  }, [load, tick])
+    requestRef.current = request
+  }, [request])
+
+  // Task change: invalidate every outstanding request, reset, load page 1.
+  useEffect(() => {
+    gate.reset(taskId)
+    inFlight.current = false
+    pendingRefresh.current = false
+    const fresh = initialLogsState(taskId)
+    stateRef.current = fresh
+    setState(fresh)
+    setError(null)
+    void request('first')
+  }, [gate, request, taskId])
+
+  // Live refresh: re-fetch only the last loaded page (earlier pages are kept).
+  useEffect(() => {
+    if (!stateRef.current.loaded) return
+    void request('refresh')
+  }, [request, tick])
+
+  const entries = state.entries
+  const cursor = state.nextCursor
 
   return (
     <Section title="Logs">
       <ErrorBanner error={error} />
+      {state.dropped > 0 ? (
+        <div className="ag-muted ag-small">
+          {state.dropped} older entries dropped (keeping the newest {MAX_LOG_ENTRIES}).
+        </div>
+      ) : null}
       {loading && entries.length === 0 ? <Loading label="Loading logs…" /> : null}
       {!loading && !error && entries.length === 0 ? <Empty>No log output yet.</Empty> : null}
       {entries.length > 0 ? (
@@ -265,7 +323,7 @@ function LogsSection({ taskId }: { taskId: string }) {
         />
       ) : null}
       {cursor !== null ? (
-        <button type="button" className="btn btn-sm" onClick={() => void load(cursor, true)} disabled={loading}>
+        <button type="button" className="btn btn-sm" onClick={() => void request('more')} disabled={loading}>
           Load more
         </button>
       ) : null}

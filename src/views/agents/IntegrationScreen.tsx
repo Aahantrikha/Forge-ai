@@ -43,7 +43,7 @@ export function IntegrationScreen({ nav }: { nav: AgentNav }) {
   const approve = () =>
     void action.run('approve', async () => {
       const result = await forgeClient.approveMerge(workflowId)
-      setNotice(result.approved ? 'Merge approved in the native dialog. Execute it as a separate step.' : 'Merge approval was declined; nothing was recorded.')
+      setNotice(result.approved === true ? 'Merge approved in the native dialog. Execute it as a separate step.' : result.reason === 'unrecognized_response' ? 'Main returned an unrecognized response; the merge is NOT treated as approved. State reloaded.' : 'Merge approval was declined; nothing was recorded.')
       reload()
     })
   const execute = () =>

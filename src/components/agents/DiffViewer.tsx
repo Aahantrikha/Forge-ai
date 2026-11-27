@@ -10,8 +10,11 @@ const MAX_RENDERED_LINES = 2000
  */
 export function DiffViewer({ diff, truncated, diffHash }: { diff: string; truncated: boolean; diffHash?: string | null }) {
   const parsed = useMemo(() => parseUnifiedDiff(diff), [diff])
+  // Selection by index+path: duplicate paths in a malformed diff cannot collide.
   const [selected, setSelected] = useState<string | null>(null)
-  const active = parsed.files.find((file) => file.path === selected) ?? parsed.files[0] ?? null
+  const fileKey = (index: number, path: string) => `${index}:${path}`
+  const activeIndex = parsed.files.findIndex((file, index) => fileKey(index, file.path) === selected)
+  const active = parsed.files[activeIndex >= 0 ? activeIndex : 0] ?? null
 
   if (!diff.trim()) return <Empty>No changes in this diff.</Empty>
 
@@ -26,12 +29,12 @@ export function DiffViewer({ diff, truncated, diffHash }: { diff: string; trunca
       </div>
       <div className="ag-diff-body">
         <ul className="ag-diff-files" aria-label="Changed files">
-          {parsed.files.map((file) => (
-            <li key={`${file.status}:${file.path}`}>
+          {parsed.files.map((file, index) => (
+            <li key={fileKey(index, file.path)}>
               <button
                 type="button"
                 className={`ag-diff-file${active === file ? ' active' : ''}`}
-                onClick={() => setSelected(file.path)}
+                onClick={() => setSelected(fileKey(index, file.path))}
                 title={file.path}
               >
                 <span className={`ag-diff-status ag-diff-${file.status}`}>{file.status[0].toUpperCase()}</span>

@@ -17,7 +17,7 @@ import {
   type ProfileFormState,
 } from '../../app/view-models/profile-form'
 import { PROFILE_LIMITS, type AgentProfile } from '../../shared/domain'
-import { Empty, ErrorBanner, KeyValue, Loading, Section, StatusPill } from '../../components/agents/Common'
+import { Empty, ErrorBanner, KeyValue, Loading, PagedList, Section, StatusPill } from '../../components/agents/Common'
 
 type Filter = 'active' | 'archived' | 'all'
 type Mode = { kind: 'view' } | { kind: 'create' } | { kind: 'edit'; profile: AgentProfile }
@@ -50,8 +50,11 @@ export function ProfilesScreen() {
         <ErrorBanner error={profiles.error} />
         {profiles.loading && !profiles.data ? <Loading /> : null}
         {profiles.data && list.length === 0 ? <Empty>No {filter === 'all' ? '' : filter} profiles.</Empty> : null}
+        <PagedList
+          items={list}
+          render={(rows) => (
         <ul className="ag-list">
-          {list.map((profile) => (
+          {rows.map((profile) => (
             <li key={profile.id}>
               <button
                 type="button"
@@ -73,6 +76,8 @@ export function ProfilesScreen() {
             </li>
           ))}
         </ul>
+          )}
+        />
       </Section>
       <div className="ag-stack">
         {mode.kind === 'create' ? (
@@ -373,7 +378,7 @@ function ProfileForm({
           </label>
           <label className="ag-field">
             <span>Timeout (seconds)</span>
-            <input className="ag-input" inputMode="numeric" value={form.timeoutSeconds} onChange={(event) => set('timeoutSeconds', event.target.value)} />
+            <input className="ag-input" inputMode="decimal" value={form.timeoutSeconds} onChange={(event) => set('timeoutSeconds', event.target.value)} />
             <FieldError errors={errors} field="timeoutSeconds" />
           </label>
           <label className="ag-field">

@@ -61,7 +61,8 @@ export function mergeActions(integration: IntegrationView | null, merge: MergeVi
       return {
         label: 'Approval is stale',
         tone: 'bad',
-        canApprove: ready || integration === null,
+        // Only with a successfully fetched, ready integration (a failed fetch is null => no re-approve).
+        canApprove: ready,
         approveIsReapprove: true,
         canExecute: false,
         canReject: true,

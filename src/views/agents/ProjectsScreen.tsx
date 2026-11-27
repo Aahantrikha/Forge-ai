@@ -5,7 +5,7 @@ import { useAction, useAsyncData, useRecentEvents } from '../../app/forge-events
 import { clip, formatTimestamp, shortId } from '../../app/view-models/format'
 import { validateGoal } from '../../app/view-models/plan'
 import { MAX_GOAL_LENGTH, type Workflow } from '../../shared/domain'
-import { Empty, ErrorBanner, Loading, ReasonForm, Section, StatusPill } from '../../components/agents/Common'
+import { Empty, ErrorBanner, Loading, PagedList, ReasonForm, Section, StatusPill } from '../../components/agents/Common'
 
 const TERMINAL = ['completed', 'failed', 'cancelled']
 
@@ -17,7 +17,10 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
     projectId ? `workflows:${projectId}` : null,
     ['workflows']
   )
-  const action = useAction()
+  // Separate action states: cancelling must never reset the create-plan busy/error state.
+  const registerAction = useAction()
+  const planAction = useAction()
+  const cancelAction = useAction()
   const [goal, setGoal] = useState('')
   const [goalTouched, setGoalTouched] = useState(false)
   const [planningGoal, setPlanningGoal] = useState<string | null>(null)
@@ -30,7 +33,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
   const progress = recent.filter((event) => event.workflowId && planningIds.has(event.workflowId) && event.type.startsWith('workflow:'))
 
   const register = () =>
-    void action.run('register', async () => {
+    void registerAction.run('register', async () => {
       const project = await forgeClient.registerProject()
       if (project) {
         nav.selectProject(project.id)
@@ -43,7 +46,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
     if (!projectId || goalIssue) return
     const submitted = goal.trim()
     setPlanningGoal(submitted)
-    void action
+    void planAction
       .run('plan', async () => {
         const result = await forgeClient.createPlan({ projectId, goal: submitted })
         setGoal('')
@@ -56,13 +59,13 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
   }
 
   const cancelPlanning = (id: string) =>
-    void action.run('cancel-planning', async () => {
+    void cancelAction.run('cancel-planning', async () => {
       await forgeClient.cancelPlanning(id)
       workflows.reload()
     })
 
   const cancelWorkflow = (id: string, reason: string) =>
-    void action.run('cancel', async () => {
+    void cancelAction.run('cancel', async () => {
       await forgeClient.cancelWorkflow(id, reason || undefined)
       setCancelTarget(null)
       workflows.reload()
@@ -73,7 +76,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
       <Section
         title="Projects"
         actions={
-          <button type="button" className="btn btn-sm" onClick={register} disabled={action.busy === 'register'}>
+          <button type="button" className="btn btn-sm" onClick={register} disabled={registerAction.busy === 'register'}>
             Register project…
           </button>
         }
@@ -102,7 +105,9 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
       </Section>
 
       <div className="ag-stack">
-        <ErrorBanner error={action.error} onDismiss={() => action.setError(null)} />
+        <ErrorBanner error={registerAction.error} onDismiss={() => registerAction.setError(null)} />
+        <ErrorBanner error={planAction.error} onDismiss={() => planAction.setError(null)} />
+        <ErrorBanner error={cancelAction.error} onDismiss={() => cancelAction.setError(null)} />
         <Section title="New plan">
           {!projectId ? (
             <Empty>Select or register a project first.</Empty>
@@ -144,7 +149,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
                 <div key={wf.id} className="ag-row">
                   <span className="ag-mono ag-small">{shortId(wf.id)}</span>
                   <StatusPill status={wf.status} />
-                  <button type="button" className="btn btn-sm" onClick={() => cancelPlanning(wf.id)} disabled={action.busy === 'cancel-planning'}>
+                  <button type="button" className="btn btn-sm" onClick={() => cancelPlanning(wf.id)} disabled={cancelAction.busy === 'cancel-planning'}>
                     Cancel planning
                   </button>
                 </div>
@@ -171,6 +176,9 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
           {projectId && workflows.loading && !workflows.data ? <Loading /> : null}
           {workflows.data && workflows.data.length === 0 ? <Empty>No workflows for this project yet.</Empty> : null}
           {workflows.data && workflows.data.length > 0 ? (
+            <PagedList
+              items={[...workflows.data].sort((a, b) => b.createdAt - a.createdAt)}
+              render={(rows) => (
             <table className="ag-table">
               <thead>
                 <tr>
@@ -181,9 +189,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
                 </tr>
               </thead>
               <tbody>
-                {[...workflows.data]
-                  .sort((a, b) => b.createdAt - a.createdAt)
-                  .map((wf: Workflow) => (
+                {rows.map((wf: Workflow) => (
                     <tr key={wf.id} className={wf.id === workflowId ? 'ag-selected' : undefined}>
                       <td title={wf.objective}>
                         {clip(wf.objective, 90)}
@@ -210,6 +216,8 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
                   ))}
               </tbody>
             </table>
+              )}
+            />
           ) : null}
           {cancelTarget ? (
             <ReasonForm
@@ -218,7 +226,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
               maxLength={500}
               danger
               validate={(reason) => (reason.trim().length > 500 ? 'At most 500 characters.' : null)}
-              busy={action.busy === 'cancel'}
+              busy={cancelAction.busy === 'cancel'}
               onSubmit={(reason) => cancelWorkflow(cancelTarget, reason)}
               onCancel={() => setCancelTarget(null)}
             />

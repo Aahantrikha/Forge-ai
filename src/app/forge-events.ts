@@ -27,10 +27,20 @@ class RefreshHub {
   private keyListeners = new Map<string, Set<() => void>>()
   private feed: ActivityEntry[] = []
   private recent: RecentEvent[] = []
+  /** Snapshots handed to React; replaced at most once per interval (no render storm). */
+  private publishedFeed: ActivityEntry[] = []
+  private publishedRecent: RecentEvent[] = []
   private feedListeners = new Set<() => void>()
   private unsubscribe: (() => void) | null = null
   private refCount = 0
   private throttle = createKeyedThrottle((key) => this.fire(key), DEFAULT_REFRESH_INTERVAL_MS)
+  private feedThrottle = createKeyedThrottle(() => this.publishFeed(), DEFAULT_REFRESH_INTERVAL_MS)
+
+  private publishFeed() {
+    this.publishedFeed = this.feed
+    this.publishedRecent = this.recent
+    for (const listener of this.feedListeners) listener()
+  }
 
   private fire(key: string) {
     this.ticks.set(key, (this.ticks.get(key) ?? 0) + 1)
@@ -52,7 +62,7 @@ class RefreshHub {
       },
       ...this.recent,
     ].slice(0, RECENT_LIMIT)
-    for (const listener of this.feedListeners) listener()
+    this.feedThrottle.trigger('feed')
   }
 
   retain() {
@@ -66,6 +76,7 @@ class RefreshHub {
       this.unsubscribe()
       this.unsubscribe = null
       this.throttle.dispose()
+      this.feedThrottle.dispose()
     }
   }
 
@@ -93,8 +104,8 @@ class RefreshHub {
     return () => this.feedListeners.delete(listener)
   }
 
-  getFeed = (): ActivityEntry[] => this.feed
-  getRecent = (): RecentEvent[] => this.recent
+  getFeed = (): ActivityEntry[] => this.publishedFeed
+  getRecent = (): RecentEvent[] => this.publishedRecent
 }
 
 export const refreshHub = new RefreshHub()

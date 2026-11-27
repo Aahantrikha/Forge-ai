@@ -70,7 +70,7 @@ function VerificationEditor({ projectId }: { projectId: string }) {
     if (!current) return
     void action.run('approve', async () => {
       const result = await forgeClient.approveVerificationProfile(projectId, current.id)
-      setNotice(result.profile?.status === 'approved' ? 'Verification profile approved.' : 'Approval was not recorded (declined or still pending).')
+      setNotice(result.approved === true ? 'Verification profile approved.' : 'Approval was not recorded (declined, still pending or unrecognized response).')
       profile.reload()
     })
   }
@@ -85,6 +85,7 @@ function VerificationEditor({ projectId }: { projectId: string }) {
           <KeyValue
             items={[
               ['Status', <StatusPill key="s" status={current.status} />],
+              ['Approved', data.approved ? 'yes' : 'no — commands are not used until approved'],
               ['Version', current.version !== null ? `v${current.version}` : '—'],
               ['Commands hash', <span key="h" className="ag-mono">{shortHash(current.commandsHash)}</span>],
               ['Decided', current.decidedBy ? `${current.decidedBy} · ${formatTimestamp(current.decidedAt)}` : '—'],
@@ -96,7 +97,7 @@ function VerificationEditor({ projectId }: { projectId: string }) {
         <Empty>No verification profile saved for this project.</Empty>
       )}
       <div className="ag-actions">
-        <button type="button" className="btn btn-primary btn-sm" onClick={approve} disabled={!current || current.status !== 'pending_approval' || !!action.busy}>
+        <button type="button" className="btn btn-primary btn-sm" onClick={approve} disabled={!current || data.approved || !!action.busy}>
           Approve commands…
         </button>
         <button type="button" className="btn btn-sm" onClick={() => startEdit('profile')} disabled={!!rows}>

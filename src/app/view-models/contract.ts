@@ -77,6 +77,12 @@ export interface VerificationProfileView {
     decidedAt: number | null
     createdAt: number | null
   } | null
+  /**
+   * FAIL CLOSED: true only when main says `approved === true` (W contract
+   * `{ profile, approved, proposed }`) or the profile status is exactly
+   * 'approved'. Never inferred from any other literal.
+   */
+  approved: boolean
   proposals: VerificationProposalView[]
 }
 
@@ -110,7 +116,8 @@ export function normalizeVerificationProfile(value: unknown): VerificationProfil
       return cmd ? { command: cmd, source: str(entry, 'source'), reason: str(entry, 'reason') } : null
     })
     .filter((item): item is VerificationProposalView => !!item)
-  return { profile, proposals }
+  const approved = !!profile && (source.approved === true || (source.approved === undefined && profile.status === 'approved'))
+  return { profile, approved, proposals }
 }
 
 /** Editable command row (strings) <-> VerificationCommandView. Args are one per line. */

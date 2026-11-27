@@ -115,14 +115,20 @@ export interface LogsRequest {
 
 export type MergeApproveResult = { approved: boolean; reason?: string }
 
-function mergeDecision(value: unknown): MergeApproveResult {
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>
-    if (typeof record.approved === 'boolean') {
-      return { approved: record.approved, ...(typeof record.reason === 'string' ? { reason: record.reason } : {}) }
-    }
-  }
-  return { approved: true }
+/**
+ * FAIL CLOSED: only an explicit `approved === true` or `status === 'approved'`
+ * from main counts as approval. Anything else (missing, null, unknown shape,
+ * pending, rejected, declined) is reported as NOT approved; callers reload the
+ * authoritative state from main afterwards.
+ */
+export function mergeDecision(value: unknown): MergeApproveResult {
+  if (!value || typeof value !== 'object') return { approved: false, reason: 'unrecognized_response' }
+  const record = value as Record<string, unknown>
+  const nested = record.merge && typeof record.merge === 'object' ? (record.merge as Record<string, unknown>) : null
+  const approved = record.approved === true || record.status === 'approved' || nested?.status === 'approved'
+  if (approved) return { approved }
+  const reason = typeof record.reason === 'string' ? record.reason : record.approved === false ? undefined : 'unrecognized_response'
+  return { approved: false, ...(reason ? { reason } : {}) }
 }
 
 export const forgeClient = {

@@ -99,7 +99,8 @@ export function profileToForm(profile: AgentProfile): ProfileFormState {
     readOnly: profile.filesystem.readOnly,
     globsText: profile.filesystem.writableGlobs.join('\n'),
     tokenBudget: String(profile.budgets.tokenBudget),
-    timeoutSeconds: String(Math.round(profile.budgets.timeoutMs / 1000)),
+    // Exact: ms / 1000 with up to 3 decimals, so editing other fields never changes the budget.
+    timeoutSeconds: String(profile.budgets.timeoutMs / 1000),
     maxRetries: String(profile.budgets.maxRetries),
     maxConcurrentInstances: String(profile.maxConcurrentInstances),
   }
@@ -117,6 +118,14 @@ function parseInteger(value: string): number | null {
   if (!/^-?\d+$/.test(trimmed)) return null
   const parsed = Number(trimmed)
   return Number.isSafeInteger(parsed) ? parsed : null
+}
+
+/** "1.5" -> 1500. Seconds with at most 3 decimals (millisecond precision); null when malformed. */
+export function parseSecondsToMs(value: string): number | null {
+  const trimmed = value.trim()
+  if (!/^\d+(\.\d{1,3})?$/.test(trimmed)) return null
+  const ms = Math.round(Number(trimmed) * 1000)
+  return Number.isSafeInteger(ms) ? ms : null
 }
 
 /** Maps a zod issue path (optionally prefixed with "definition"/"patch") onto a form field. */
@@ -164,12 +173,12 @@ export interface ProfileFormResult {
 export function validateProfileForm(form: ProfileFormState): ProfileFormResult {
   const errors: ProfileFormErrors = {}
   const tokenBudget = parseInteger(form.tokenBudget)
-  const timeoutSeconds = parseInteger(form.timeoutSeconds)
+  const timeoutMs = parseSecondsToMs(form.timeoutSeconds)
   const maxRetries = parseInteger(form.maxRetries)
   const maxConcurrent = parseInteger(form.maxConcurrentInstances)
   if (tokenBudget === null) errors.tokenBudget = `Enter a whole number from 1 to ${PROFILE_HARD_LIMITS.tokenBudget}.`
-  if (timeoutSeconds === null) {
-    errors.timeoutSeconds = `Enter whole seconds from 1 to ${PROFILE_HARD_LIMITS.timeoutMs / 1000}.`
+  if (timeoutMs === null) {
+    errors.timeoutSeconds = `Enter seconds from 1 to ${PROFILE_HARD_LIMITS.timeoutMs / 1000} (up to 3 decimals).`
   }
   if (maxRetries === null) errors.maxRetries = `Enter a whole number from 0 to ${PROFILE_HARD_LIMITS.maxRetries}.`
   if (maxConcurrent === null) {
@@ -189,7 +198,7 @@ export function validateProfileForm(form: ProfileFormState): ProfileFormResult {
     filesystem: { writableGlobs: lines(form.globsText), readOnly: form.readOnly },
     budgets: {
       tokenBudget: tokenBudget ?? 0,
-      timeoutMs: (timeoutSeconds ?? 0) * 1000,
+      timeoutMs: timeoutMs ?? 0,
       maxRetries: maxRetries ?? -1,
     },
     maxConcurrentInstances: maxConcurrent ?? 0,

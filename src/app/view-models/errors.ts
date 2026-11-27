@@ -28,16 +28,75 @@ export function isNotAvailable(error: UiError | null | undefined): boolean {
   return !!error && error.code === NOT_AVAILABLE_CODE
 }
 
+/** Readable text for the zod issue codes main sends (it sends codes, never zod messages). */
+const ZOD_CODE_MESSAGES: Record<string, string> = {
+  too_big: 'Too long or too large.',
+  too_small: 'Required, or too short / too small.',
+  invalid_type: 'Missing or has the wrong type.',
+  custom: 'Not allowed by the profile rules (e.g. duplicate, unsafe glob or read-only conflict).',
+  unrecognized_keys: 'Contains fields that are not allowed.',
+  invalid_format: 'Has an invalid format.',
+  invalid_string: 'Has an invalid format.',
+  invalid_value: 'Is not an allowed value.',
+  invalid_enum_value: 'Is not an allowed value.',
+  invalid_union: 'Is not a valid value.',
+  not_multiple_of: 'Is not a valid number.',
+  invalid_key: 'Has an invalid key.',
+  invalid_element: 'Has an invalid element.',
+}
+
+export function zodCodeMessage(code: string): string {
+  return ZOD_CODE_MESSAGES[code] ?? `Invalid (${code}).`
+}
+
+/**
+ * Normalizes a main-side issue path. Main formats paths as
+ * `[0].definition.skills.[1]`: numbers are bracketed, and the leading `[0]` is
+ * the IPC argument-tuple index (dropped). Returns e.g. `definition.skills.1`.
+ */
+export function normalizeIssuePath(raw: string): string {
+  const parts = raw
+    .split('.')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .map((part) => {
+      const match = /^\[(\d+)\]$/.exec(part)
+      return match ? match[1] : part
+    })
+  if (parts.length > 0 && /^\d+$/.test(parts[0]) && raw.trim().startsWith('[')) parts.shift()
+  if (parts.length === 1 && parts[0] === 'args') return ''
+  return parts.join('.')
+}
+
+/** Parses one main issue string "<path>: <code>" into [path, message]. */
+export function parseIssueString(issue: string): [string, string] {
+  const index = issue.lastIndexOf(': ')
+  if (index < 0) return ['', issue]
+  const path = normalizeIssuePath(issue.slice(0, index))
+  const code = issue.slice(index + 2).trim()
+  return [path, zodCodeMessage(code)]
+}
+
 function issuesToFieldErrors(issues: unknown): Record<string, string> {
   const result: Record<string, string> = {}
   if (!Array.isArray(issues)) return result
   for (const issue of issues) {
-    if (!issue || typeof issue !== 'object') continue
-    const record = issue as { path?: unknown; message?: unknown }
-    if (typeof record.message !== 'string') continue
-    const path = Array.isArray(record.path) ? record.path.map((part) => String(part)).join('.') : ''
+    let path: string
+    let message: string
+    if (typeof issue === 'string') {
+      const parsed = parseIssueString(issue)
+      path = parsed[0]
+      message = parsed[1]
+    } else if (issue && typeof issue === 'object') {
+      const record = issue as { path?: unknown; message?: unknown }
+      if (typeof record.message !== 'string') continue
+      path = Array.isArray(record.path) ? record.path.map((part) => String(part)).join('.') : ''
+      message = record.message
+    } else {
+      continue
+    }
     const key = path || '_'
-    if (!(key in result)) result[key] = record.message
+    if (!(key in result)) result[key] = message
   }
   return result
 }
