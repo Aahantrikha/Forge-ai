@@ -5,6 +5,9 @@ import type { Repositories } from '../persistence/repositories'
 
 const DEFAULT_APPROVAL_TTL_MS = 15 * 60 * 1000
 
+/** Additive (task F, N3): identity markers of the per-run agents created by the verification runner. */
+export const FORGE_VERIFIER_AGENT = Object.freeze({ role: 'verifier', providerId: 'forge', modelId: 'verification-runner' })
+
 export interface ApprovalScope {
   workflowId?: string | null
   taskId?: string | null
@@ -87,10 +90,70 @@ function normalizeScope(scope: ApprovalScope | undefined): ApprovalScope {
  * different operation or scope requires a fresh human decision.
  */
 export class ApprovalService {
+  /** agentId -> requestedBy label for requests that must not prompt a human (see registerQuietRequester). */
+  private readonly quietRequesters = new Map<string, string>()
+
   constructor(
     readonly repositories: Repositories,
     private readonly events: TypedEventBus
   ) {}
+
+  /**
+   * Additive (task F, R9). Command approvals requested on behalf of `agentId`
+   * are created with `requestedBy = label` and WITHOUT an `approval:required`
+   * event, so no human dialog is shown. Only for Forge's own per-run verifier
+   * agents, whose commands were already approved by the user as part of a
+   * verification profile (the runner hash-checks and decides them). The label
+   * must start with `verifier:`. Returns an unregister function.
+   */
+  registerQuietRequester(agentId: string, label: string): () => void {
+    if (!agentId || !label.startsWith('verifier:') || !this.isForgeVerifier(agentId)) {
+      throw new Error('Quiet approval requesters must be Forge verification-runner agents.')
+    }
+    this.quietRequesters.set(agentId, label)
+    return () => {
+      if (this.quietRequesters.get(agentId) === label) this.quietRequesters.delete(agentId)
+    }
+  }
+
+  /**
+   * Additive (task F, N3). True only for an agent record created by the
+   * verification runner: role `verifier`, tools exactly ['run_tests'], no
+   * write ownership, and the runner's model marker.
+   */
+  private isForgeVerifier(agentId: string): boolean {
+    const agent = this.repositories.agents?.getById?.(agentId)
+    if (!agent) return false
+    return (
+      agent.role === FORGE_VERIFIER_AGENT.role &&
+      agent.availableTools.length === 1 &&
+      agent.availableTools[0] === 'run_tests' &&
+      agent.filesystemPermissions.writableOwnership.length === 0 &&
+      agent.modelConfig.providerId === FORGE_VERIFIER_AGENT.providerId &&
+      agent.modelConfig.modelId === FORGE_VERIFIER_AGENT.modelId
+    )
+  }
+
+  /**
+   * Additive (task F, R12). Invalidates a pending or approved decision whose
+   * bound state went stale (status `expired`) and emits `approval:completed`.
+   * Returns null if the approval was not pending/approved.
+   */
+  invalidate(id: string, reason: string, by: string): Approval | null {
+    const invalidated = this.repositories.approvals.invalidate(id, `${by}: ${reason}`.slice(0, 2_000))
+    if (!invalidated) return null
+    this.emit(invalidated, 'approval:completed', {
+      approvalId: invalidated.id,
+      actionType: invalidated.actionType,
+      status: invalidated.status,
+      hash: invalidated.actionPayloadHash,
+      decidedBy: invalidated.decidedBy,
+      decisionNote: invalidated.decisionNote,
+      invalidatedBy: by,
+      reason: reason.slice(0, 2_000),
+    })
+    return invalidated
+  }
 
   hashCommand(command: StructuredCommand, scope?: ApprovalScope): string {
     return sha256({
@@ -129,6 +192,9 @@ export class ApprovalService {
     })
     const hash = this.hashCommand(input.command, scope)
     const proposedCommand = formatCommand(input.command)
+    const registered = input.agentId ? this.quietRequesters.get(input.agentId) : undefined
+    // Re-checked per request: a registered id whose record no longer looks like a verifier prompts normally.
+    const quietLabel = registered && input.agentId && this.isForgeVerifier(input.agentId) ? registered : undefined
     const approval = this.repositories.approvals.create({
       workflowId: input.workflowId,
       taskId: input.taskId ?? null,
@@ -139,10 +205,12 @@ export class ApprovalService {
       proposedCommand,
       impact: `Runs "${input.command.executable}" in ${input.command.cwd} with the agent's scoped permissions.`,
       actionPayloadHash: hash,
-      requestedBy: input.requestedBy ?? input.agentId ?? 'user',
+      requestedBy: quietLabel ?? input.requestedBy ?? input.agentId ?? 'user',
       expiresAt: input.expiresAt ?? Date.now() + DEFAULT_APPROVAL_TTL_MS,
     })
 
+    // Verifier requests are decided by the verification runner, never by a dialog.
+    if (quietLabel) return approval
     this.emit(approval, 'approval:required', {
       approvalId: approval.id,
       actionType: approval.actionType,
@@ -279,14 +347,43 @@ export class ApprovalService {
     return approval
   }
 
+  /** Pending listener dispatches while inside withDeferredEvents (null = dispatch immediately). */
+  private deferredDispatches: Array<() => void> | null = null
+
+  /**
+   * Additive (task F, NIT). Runs `fn` (typically wrapping a DB transaction)
+   * with approval events PERSISTED inside it but DISPATCHED to listeners only
+   * after `fn` returns, i.e. after the caller's transaction committed. If `fn`
+   * throws (rollback), nothing is dispatched. Nested calls join the outer one.
+   */
+  withDeferredEvents<T>(fn: () => T): T {
+    if (this.deferredDispatches) return fn()
+    const pending: Array<() => void> = []
+    this.deferredDispatches = pending
+    let result: T
+    try {
+      result = fn()
+    } finally {
+      this.deferredDispatches = null
+    }
+    for (const dispatch of pending) dispatch()
+    return result
+  }
+
   private emit(approval: Approval, type: 'approval:required' | 'approval:completed', payload: Record<string, unknown>): void {
-    this.events.emit({
+    const draft = {
       workflowId: approval.workflowId,
       taskId: approval.taskId,
       agentId: approval.agentId,
       type,
       correlationId: approval.id,
       payload,
-    })
+    }
+    if (this.deferredDispatches) {
+      const event = this.repositories.events.append(draft)
+      this.deferredDispatches.push(() => this.events.dispatch(event))
+      return
+    }
+    this.events.emit(draft)
   }
 }

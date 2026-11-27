@@ -6,6 +6,7 @@ import { MIGRATIONS as AGENT_PROFILES_MIGRATIONS } from './migrations/005-agent-
 import { MIGRATIONS as EXECUTION_RELIABILITY_MIGRATIONS } from './migrations/006-execution-reliability'
 import { MIGRATIONS as EXECUTION_START_APPROVAL_MIGRATIONS } from './migrations/007-execution-start-approval'
 import { MIGRATIONS as ATTEMPT_RESULTS_MIGRATIONS } from './migrations/008-attempt-results'
+import { MIGRATIONS as VERIFICATION_INTEGRATION_MIGRATIONS } from './migrations/009-verification-integration'
 
 export const TABLES = [
   'projects',
@@ -28,6 +29,13 @@ export const TABLES = [
   'task_assignments',
   'assignment_policies',
   'dispatch_attempts',
+  'verification_profiles',
+  'verification_runs',
+  'verification_checks',
+  'review_results',
+  'integration_runs',
+  'integration_conflicts',
+  'merge_approvals',
 ] as const
 
 export type TableName = (typeof TABLES)[number]
@@ -41,6 +49,7 @@ export const MIGRATIONS = [
   ...EXECUTION_RELIABILITY_MIGRATIONS,
   ...EXECUTION_START_APPROVAL_MIGRATIONS,
   ...ATTEMPT_RESULTS_MIGRATIONS,
+  ...VERIFICATION_INTEGRATION_MIGRATIONS,
 ]
 
 export {
@@ -52,4 +61,5 @@ export {
   EXECUTION_RELIABILITY_MIGRATIONS,
   EXECUTION_START_APPROVAL_MIGRATIONS,
   ATTEMPT_RESULTS_MIGRATIONS,
+  VERIFICATION_INTEGRATION_MIGRATIONS,
 }
