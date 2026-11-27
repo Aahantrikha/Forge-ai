@@ -3,6 +3,7 @@ import { ActivityRail } from './components/ActivityRail'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { TitleBar } from './components/TitleBar'
+import type { AgentSelection, AgentTab } from './app/agent-workspace'
 import type { AgentId } from './app/agents'
 import type { ViewId } from './app/navigation'
 import type { AgentSession } from './shared/agent'
@@ -21,6 +22,7 @@ import { ChatView } from './views/ChatView'
 import { HistoryView } from './views/HistoryView'
 import { SettingsView } from './views/SettingsView'
 import { WorkspaceView } from './views/WorkspaceView'
+import { AgentWorkspaceView } from './views/agents/AgentWorkspaceView'
 
 type Notice = { tone: 'error' | 'success' | 'info'; text: string }
 
@@ -49,6 +51,8 @@ export default function App() {
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [sessionKey, setSessionKey] = useState(0)
+  const [agentTab, setAgentTab] = useState<AgentTab>('projects')
+  const [agentSelection, setAgentSelection] = useState<AgentSelection>({ projectId: null, workflowId: null, taskId: null })
   const saveInFlightRef = useRef(false)
   const newChatInFlightRef = useRef(false)
 
@@ -537,6 +541,8 @@ export default function App() {
             onCreateEntry={handleCreateEntry}
             onRenameEntry={handleRenameEntry}
             onDeleteEntry={handleDeleteEntry}
+            agentTab={agentTab}
+            onAgentTab={setAgentTab}
           />
         ) : null}
         <main className="view-host">
@@ -580,6 +586,9 @@ export default function App() {
               onRefreshTree={() => loadTree()}
               onSwitchWorkspace={handleSwitchWorkspace}
             />
+          ) : null}
+          {view === 'agents' ? (
+            <AgentWorkspaceView tab={agentTab} onTab={setAgentTab} selection={agentSelection} onSelection={setAgentSelection} />
           ) : null}
           {view === 'history' ? (
             <HistoryView

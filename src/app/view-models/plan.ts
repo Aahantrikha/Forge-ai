@@ -1,0 +1,148 @@
+import {
+  ASSIGNMENT_LIMITS,
+  MAX_DECISION_REASON_LENGTH,
+  MAX_GOAL_LENGTH,
+  type AssignmentMode,
+  type AssignmentPolicy,
+  type AssignmentSource,
+  type PlanReadModel,
+  type PlanTaskOwnership,
+  type WorkflowStatus,
+} from '../../shared/domain'
+import { profileRef } from './format'
+
+/**
+ * Assignment display state. The planner's `suggestedRole` is advisory only;
+ * the ACTUAL owner is the active assignment (profile@version). These are kept
+ * as separate fields so the UI can render them distinctly (G-2).
+ */
+export type AssignmentKind = 'unassigned' | 'assigned'
+
+export interface AssignmentState {
+  kind: AssignmentKind
+  /** Advisory text, always prefixed so it can never be read as an assignment. */
+  suggestedLabel: string
+  /** "Unassigned" or "<profile>@v<n>". */
+  assignedLabel: string
+  /** null when unassigned or no suggestion; false when the assigned profile's role differs. */
+  roleMatches: boolean | null
+  modeLabel: string | null
+}
+
+export const MODE_LABELS: Record<AssignmentMode, string> = {
+  manual: 'Manual',
+  assisted: 'Accepted suggestion',
+  automatic: 'Auto (policy)',
+}
+
+export const SOURCE_LABELS: Record<AssignmentSource, string> = {
+  user: 'user',
+  ai_suggestion_accepted: 'AI suggestion accepted',
+  policy: 'policy',
+}
+
+export function assignmentState(suggestedRole: string | null | undefined, ownership: PlanTaskOwnership | null): AssignmentState {
+  const suggested = suggestedRole?.trim() ? suggestedRole.trim() : null
+  const suggestedLabel = suggested ? `Suggested role: ${suggested}` : 'No suggested role'
+  if (!ownership) {
+    return { kind: 'unassigned', suggestedLabel, assignedLabel: 'Unassigned', roleMatches: null, modeLabel: null }
+  }
+  return {
+    kind: 'assigned',
+    suggestedLabel,
+    assignedLabel: profileRef(ownership.profileName, ownership.profileVersion),
+    roleMatches: suggested ? ownership.profileRole === suggested : null,
+    modeLabel: MODE_LABELS[ownership.mode] ?? ownership.mode,
+  }
+}
+
+export interface PlanActions {
+  canApprove: boolean
+  canReject: boolean
+  canStart: boolean
+  canRenew: boolean
+  /** Assignments may be edited (before start directly; while running main asks for confirmation). */
+  canEditAssignments: boolean
+  /** Short explanation of the current gate, shown next to the buttons. */
+  gate: string
+}
+
+const STARTED: readonly WorkflowStatus[] = ['executing', 'paused', 'blocked']
+const TERMINAL: readonly WorkflowStatus[] = ['completed', 'failed', 'cancelled']
+
+/**
+ * Mirrors main's preconditions (workflow-control-service / plan-review-service)
+ * so buttons are only enabled when main can accept them. Main still enforces
+ * every rule and shows the native confirmation; this is display only.
+ */
+export function planActions(plan: Pick<PlanReadModel, 'workflow' | 'approved' | 'executionApproved' | 'unassignedTaskIds' | 'approval'>): PlanActions {
+  const status = plan.workflow.status
+  const awaiting = status === 'awaiting_approval'
+  const started = STARTED.includes(status)
+  const terminal = TERMINAL.includes(status)
+  const canApprove = awaiting && !plan.approved
+  const canReject = awaiting
+  const canStart = awaiting && plan.approved
+  const canRenew = started && !plan.executionApproved
+  let gate: string
+  if (terminal) gate = `Workflow is ${status}.`
+  else if (status === 'planning') gate = 'Planning is still running.'
+  else if (awaiting && !plan.approved) {
+    gate = plan.approval && !plan.approval.current ? 'Plan changed since the last approval — approve again.' : 'Plan needs approval.'
+  } else if (awaiting && plan.unassignedTaskIds.length > 0) gate = `${plan.unassignedTaskIds.length} task(s) still unassigned.`
+  else if (awaiting) gate = 'Plan approved — ready to start execution.'
+  else if (canRenew) gate = 'Assignments changed — re-confirm the assignment set before new tasks start.'
+  else if (started) gate = 'Execution approved for the current assignment set.'
+  else gate = `Workflow is ${status}.`
+  return { canApprove, canReject, canStart, canRenew, canEditAssignments: awaiting || started, gate }
+}
+
+export function validateGoal(goal: string): string | null {
+  const trimmed = goal.trim()
+  if (!trimmed) return 'Describe the goal.'
+  if (trimmed.length > MAX_GOAL_LENGTH) return `Goal must be at most ${MAX_GOAL_LENGTH} characters (${trimmed.length}).`
+  return null
+}
+
+export function validateReason(reason: string, max = MAX_DECISION_REASON_LENGTH): string | null {
+  const trimmed = reason.trim()
+  if (!trimmed) return 'A reason is required.'
+  if (trimmed.length > max) return `Reason must be at most ${max} characters.`
+  return null
+}
+
+export function validateRevokeReason(reason: string): string | null {
+  return validateReason(reason, ASSIGNMENT_LIMITS.reasonMax)
+}
+
+export interface PolicyFormState {
+  mode: AssignmentMode
+  allowedProfileIds: string[]
+  requireRoleMatch: boolean
+  maxAutoAssignmentsPerProfile: string
+}
+
+export function policyToForm(policy: AssignmentPolicy): PolicyFormState {
+  return {
+    mode: policy.mode,
+    allowedProfileIds: [...policy.allowedProfileIds],
+    requireRoleMatch: policy.requireRoleMatch,
+    maxAutoAssignmentsPerProfile: String(policy.maxAutoAssignmentsPerProfile),
+  }
+}
+
+export function validatePolicyForm(form: PolicyFormState): { policy: AssignmentPolicy | null; error: string | null } {
+  const cap = form.maxAutoAssignmentsPerProfile.trim()
+  const parsed = /^\d+$/.test(cap) ? Number(cap) : NaN
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > ASSIGNMENT_LIMITS.maxAutoAssignmentsPerProfileMax) {
+    return { policy: null, error: `Cap must be a whole number from 1 to ${ASSIGNMENT_LIMITS.maxAutoAssignmentsPerProfileMax}.` }
+  }
+  const unique = [...new Set(form.allowedProfileIds)]
+  if (unique.length > ASSIGNMENT_LIMITS.allowedProfilesMax) {
+    return { policy: null, error: `At most ${ASSIGNMENT_LIMITS.allowedProfilesMax} allowed profiles.` }
+  }
+  return {
+    policy: { mode: form.mode, allowedProfileIds: unique, requireRoleMatch: form.requireRoleMatch, maxAutoAssignmentsPerProfile: parsed },
+    error: null,
+  }
+}

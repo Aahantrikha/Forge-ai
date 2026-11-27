@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, ComponentType, ReactNode } from 'react'
 import { VIEW_META, type ViewId } from '../app/navigation'
 import type { WorkspaceInfo } from '../shared/workspace'
-import { ChatIcon, FolderIcon, HistoryIcon, PlusIcon, SettingsIcon } from './icons'
+import { ChatIcon, FolderIcon, HistoryIcon, PlusIcon, SettingsIcon, SparkIcon } from './icons'
 import type { IconProps } from './icons'
 
 type IconComponent = ComponentType<IconProps>
@@ -10,6 +10,7 @@ type IconComponent = ComponentType<IconProps>
 const RAIL_ITEMS: { id: ViewId; Icon: IconComponent }[] = [
   { id: 'chat', Icon: ChatIcon },
   { id: 'workspace', Icon: FolderIcon },
+  { id: 'agents', Icon: SparkIcon },
   { id: 'history', Icon: HistoryIcon },
 ]
 

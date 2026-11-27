@@ -1,0 +1,274 @@
+import { useCallback, useEffect, useState } from 'react'
+import type { AgentNav } from '../../app/agent-workspace'
+import { forgeClient } from '../../app/forge-client'
+import { useAsyncData, useRefreshTick } from '../../app/forge-events'
+import type { CheckView, LogEntryView, ReviewView } from '../../app/view-models/contract'
+import { toUiError, type UiError } from '../../app/view-models/errors'
+import { clip, formatDuration, formatTimestamp, shortHash } from '../../app/view-models/format'
+import { Empty, ErrorBanner, KeyValue, Loading, PagedList, Section, StatusPill } from '../../components/agents/Common'
+import { DiffViewer } from '../../components/agents/DiffViewer'
+
+const LOG_PAGE = 200
+
+export function TaskDetailScreen({ nav }: { nav: AgentNav }) {
+  const { taskId, workflowId } = nav.selection
+  const workflow = useAsyncData(workflowId ? () => forgeClient.getWorkflow(workflowId) : null, workflowId ? `wf:${workflowId}` : null, [
+    workflowId ? `workflow:${workflowId}` : null,
+  ])
+  const detail = useAsyncData(taskId ? () => forgeClient.getTaskDetail(taskId) : null, taskId ? `task:${taskId}` : null, [taskId ? `task:${taskId}` : null])
+  const diff = useAsyncData(taskId ? () => forgeClient.getTaskDiff(taskId) : null, taskId ? `diff:${taskId}` : null, [taskId ? `task:${taskId}` : null])
+
+  if (!taskId) return <Empty>Select a task on the Execution or Plan tab.</Empty>
+  const base = workflow.data?.tasks.find((task) => task.id === taskId) ?? null
+  const view = detail.data
+
+  return (
+    <div className="ag-screen">
+      <Section title={view?.title ?? base?.title ?? base?.objective ?? 'Task'}>
+        <KeyValue
+          items={[
+            ['Status', <StatusPill key="s" status={view?.status ?? base?.status ?? null} />],
+            ['Type', base?.taskType ?? '—'],
+            ['Attempts', `${view?.attemptCount ?? base?.attemptCount ?? 0}/${view?.maxAttempts ?? base?.maxAttempts ?? '—'}`],
+            ['Objective', view?.objective ?? base?.objective ?? '—'],
+            ['Failure', base?.failureReason ?? '—'],
+            ['Result', base?.resultSummary ?? '—'],
+          ]}
+        />
+        <ErrorBanner error={workflow.error} />
+        <ErrorBanner error={detail.error} />
+        {detail.loading && !view ? <Loading label="Loading task detail…" /> : null}
+      </Section>
+
+      {view ? (
+        <>
+          <Section title="Attempts">
+            {view.attempts.length === 0 ? (
+              <Empty>No attempts yet.</Empty>
+            ) : (
+              <ol className="ag-timeline">
+                {view.attempts.map((attempt) => (
+                  <li key={attempt.id || attempt.attempt}>
+                    <div className="ag-row">
+                      <span className="ag-strong">Attempt {attempt.attempt ?? '?'}{attempt.maxAttempts ? `/${attempt.maxAttempts}` : ''}</span>
+                      <StatusPill status={attempt.state} />
+                      {attempt.profileId ? (
+                        <span className="ag-assigned ag-small">
+                          {attempt.profileId}@v{attempt.profileVersion ?? '?'}
+                        </span>
+                      ) : null}
+                      <span className="ag-small ag-muted">
+                        {formatTimestamp(attempt.startedAt)} · {formatDuration(attempt.startedAt && attempt.finishedAt ? attempt.finishedAt - attempt.startedAt : null)}
+                      </span>
+                    </div>
+                    {attempt.failureClass || attempt.failureReason ? (
+                      <div className="ag-small ag-field-error">
+                        {attempt.failureClass ? `[${attempt.failureClass}] ` : ''}
+                        {attempt.failureReason ?? ''}
+                      </div>
+                    ) : null}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </Section>
+
+          <Section title={`Changed files (${view.changedFiles.length})`}>
+            {view.changedFiles.length === 0 ? <Empty>No changed files recorded.</Empty> : null}
+            <PagedList
+              items={view.changedFiles}
+              render={(files) => (
+                <ul className="ag-files">
+                  {files.map((file) => (
+                    <li key={file} className="ag-mono ag-small">
+                      {file}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            />
+          </Section>
+
+          <Section title="Verification">
+            {view.verification.length === 0 ? <Empty>No verification run yet.</Empty> : null}
+            {view.verification.map((run) => (
+              <div key={run.id} className="ag-run">
+                <div className="ag-row">
+                  <StatusPill status={run.status} />
+                  {run.headCommit ? <span className="ag-mono ag-small">head {shortHash(run.headCommit)}</span> : null}
+                  {run.failureClass ? <span className="ag-small ag-field-error">[{run.failureClass}] {run.failureReason ?? ''}</span> : null}
+                </div>
+                <ChecksTable checks={run.checks} />
+              </div>
+            ))}
+          </Section>
+
+          <Section title="Independent review">
+            {view.reviews.length === 0 ? <Empty>No review result yet.</Empty> : null}
+            {view.reviews.map((review) => (
+              <ReviewBlock key={review.id} review={review} />
+            ))}
+          </Section>
+
+          <Section title="Scope & secret findings">
+            {view.findings.length === 0 ? (
+              <Empty>No scope or secret findings reported.</Empty>
+            ) : (
+              <ul className="ag-bullets">
+                {view.findings.map((finding, index) => (
+                  <li key={index}>
+                    <span className="ag-pill ag-tone-bad">{finding.kind}</span> {finding.file ? <span className="ag-mono ag-small">{finding.file}</span> : null} {finding.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+        </>
+      ) : null}
+
+      <Section title="Diff">
+        <ErrorBanner error={diff.error} />
+        {diff.loading && !diff.data ? <Loading label="Loading diff…" /> : null}
+        {diff.data ? <DiffViewer diff={diff.data.diff} truncated={diff.data.truncated} diffHash={diff.data.diffHash} /> : null}
+      </Section>
+
+      <LogsSection taskId={taskId} />
+    </div>
+  )
+}
+
+export function ChecksTable({ checks }: { checks: CheckView[] }) {
+  if (checks.length === 0) return <Empty>No checks recorded.</Empty>
+  return (
+    <table className="ag-table">
+      <thead>
+        <tr>
+          <th>Check</th>
+          <th>Status</th>
+          <th>Command</th>
+          <th>Exit</th>
+          <th>Duration</th>
+          <th>Output excerpt</th>
+        </tr>
+      </thead>
+      <tbody>
+        {checks.map((check, index) => (
+          <tr key={check.id || index}>
+            <td>
+              {check.name}
+              {check.kind ? <div className="ag-small ag-muted">{check.kind}</div> : null}
+            </td>
+            <td>
+              <StatusPill status={check.status} />
+            </td>
+            <td className="ag-mono ag-small">{check.command ?? '—'}</td>
+            <td>{check.exitCode ?? '—'}</td>
+            <td>{formatDuration(check.durationMs)}</td>
+            <td>{check.outputExcerpt ? <pre className="ag-pre ag-pre-sm">{clip(check.outputExcerpt, 4000)}</pre> : '—'}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+function ReviewBlock({ review }: { review: ReviewView }) {
+  return (
+    <div className="ag-run">
+      <div className="ag-row">
+        <StatusPill status={review.status} />
+        {review.overall ? <span>overall: <StatusPill status={review.overall === 'pass' ? 'passed' : review.overall === 'fail' ? 'failed' : 'unclear'} /></span> : null}
+        {review.modelId ? <span className="ag-mono ag-small">{review.modelId}</span> : null}
+      </div>
+      {review.problem ? <div className="ag-field-error ag-small">{review.problem}</div> : null}
+      <table className="ag-table">
+        <thead>
+          <tr>
+            <th>Acceptance criterion</th>
+            <th>Verdict</th>
+            <th>Evidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          {review.criteria.map((criterion, index) => (
+            <tr key={index}>
+              <td>{criterion.criterion}</td>
+              <td>
+                <StatusPill status={criterion.verdict} />
+              </td>
+              <td className="ag-small">{criterion.evidence || '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {review.findings.length > 0 ? (
+        <ul className="ag-bullets ag-small">
+          {review.findings.map((finding, index) => (
+            <li key={index}>
+              <span className={`ag-pill ag-tone-${finding.severity === 'critical' || finding.severity === 'major' ? 'bad' : 'neutral'}`}>{finding.severity}</span>{' '}
+              {finding.file ? <span className="ag-mono">{finding.file}</span> : null} {finding.message}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
+function LogsSection({ taskId }: { taskId: string }) {
+  const tick = useRefreshTick([`logs:${taskId}`, `task:${taskId}`])
+  const [entries, setEntries] = useState<LogEntryView[]>([])
+  const [cursor, setCursor] = useState<string | number | null>(null)
+  const [error, setError] = useState<UiError | null>(null)
+  const [loading, setLoading] = useState(false)
+
+  const load = useCallback(
+    async (from: string | number | null, append: boolean) => {
+      setLoading(true)
+      try {
+        const page = await forgeClient.getTaskLogs({ taskId, limit: LOG_PAGE, ...(from !== null ? { cursor: from } : {}) })
+        setEntries((prev) => (append ? [...prev, ...page.entries] : page.entries))
+        setCursor(page.nextCursor)
+        setError(null)
+      } catch (caught) {
+        setError(toUiError(caught))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [taskId]
+  )
+
+  useEffect(() => {
+    void load(null, false)
+  }, [load, tick])
+
+  return (
+    <Section title="Logs">
+      <ErrorBanner error={error} />
+      {loading && entries.length === 0 ? <Loading label="Loading logs…" /> : null}
+      {!loading && !error && entries.length === 0 ? <Empty>No log output yet.</Empty> : null}
+      {entries.length > 0 ? (
+        <PagedList
+          items={entries}
+          render={(page) => (
+            <pre className="ag-pre ag-logs">
+              {page.map((entry, index) => (
+                <div key={`${entry.sequence ?? index}-${index}`} className={entry.stream === 'stderr' ? 'ag-log-err' : undefined}>
+                  {entry.at ? `${new Date(entry.at).toLocaleTimeString()} ` : ''}
+                  {entry.stream ? `[${entry.stream}] ` : ''}
+                  {entry.text}
+                </div>
+              ))}
+            </pre>
+          )}
+        />
+      ) : null}
+      {cursor !== null ? (
+        <button type="button" className="btn btn-sm" onClick={() => void load(cursor, true)} disabled={loading}>
+          Load more
+        </button>
+      ) : null}
+    </Section>
+  )
+}
