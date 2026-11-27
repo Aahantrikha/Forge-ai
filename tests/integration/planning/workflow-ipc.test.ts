@@ -21,6 +21,7 @@ import { sanitizeRemote } from '../../../electron/orchestration/git-repository'
 import { scrubText, toPublicForgeError } from '../../../electron/ipc/forge-errors'
 import { IpcArgs, IpcValidationError } from '../../../electron/ipc/validation'
 import { WORKFLOW_IPC_CHANNELS } from '../../../electron/ipc/workflow-ipc'
+import { PIPELINE_IPC_CHANNELS } from '../../../electron/ipc/pipeline-ipc'
 import { Harness, git, plannerOutput, type IpcInvokeError } from './harness'
 
 const GOAL = 'Ship a payments feature'
@@ -81,6 +82,22 @@ describe('IPC wiring (BC-5)', () => {
     for (const name of ['create-plan', 'cancel-planning', 'list', 'get', 'get-plan', 'approve-plan', 'reject-plan', 'start-execution', 'pause', 'resume', 'cancel', 'renew-execution-approval']) {
       expect(WORKFLOW_IPC_CHANNELS).toContain(`forge:workflow:${name}`)
     }
+  })
+
+  it('task W: W channels are disjoint from the B+C set, whitelisted and validated; without the pipeline dispatch stays disabled', async () => {
+    const workflowChannels = new Set<string>(WORKFLOW_IPC_CHANNELS)
+    for (const channel of PIPELINE_IPC_CHANNELS) {
+      expect(workflowChannels.has(channel)).toBe(false)
+      const key = Object.entries(IpcChannels).find(([, value]) => value === channel)![0]
+      expect(Object.keys(IpcArgs)).toContain(key)
+    }
+    expect(PIPELINE_IPC_CHANNELS).toHaveLength(18)
+    // This harness composes B+C WITHOUT createScheduler: the zero-capacity scheduler and an honest flag.
+    expect(h.services.control.dispatchEnabled).toBe(false)
+    const projectId = await h.registerProject()
+    h.respondWith(plannerOutput(GOAL))
+    const created = await h.invoke<CreatePlanCommandResult>(IpcChannels.workflowCreatePlan, { projectId, goal: GOAL })
+    expect((await h.invoke<PlanReadModel>(IpcChannels.workflowGetPlan, { workflowId: created.workflowId })).dispatchEnabled).toBe(false)
   })
 
   it('project:register takes no arguments; the path comes only from the main-process picker', async () => {

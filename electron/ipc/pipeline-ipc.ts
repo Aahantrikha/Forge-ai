@@ -218,15 +218,15 @@ function logEntry(event: ForgeEvent): LogEntryView {
 
 /** Removes local filesystem paths from the delivery report before it crosses to the renderer. */
 export function sanitizeReport(json: Record<string, unknown>): Record<string, unknown> {
-  const copy = JSON.parse(JSON.stringify(json)) as Record<string, unknown> & {
+  const hadWorktree = Boolean((json.merge as { worktreePath?: unknown } | null | undefined)?.worktreePath)
+  // Generic scrub first (drops every *path string, scrubs free text), then explicit placeholders.
+  const copy = sanitizeValue(json) as Record<string, unknown> & {
     project?: { path?: unknown } | null
     merge?: { worktreePath?: unknown } | null
-    mergeApprovals?: Array<{ binding?: { repoPath?: unknown } }>
   }
   if (copy.project && typeof copy.project === 'object') copy.project.path = '(local repository)'
-  if (copy.merge && typeof copy.merge === 'object') copy.merge.worktreePath = copy.merge.worktreePath ? '(local worktree)' : null
-  for (const approval of copy.mergeApprovals ?? []) if (approval.binding) delete approval.binding.repoPath
-  return sanitizeValue(copy) as Record<string, unknown>
+  if (copy.merge && typeof copy.merge === 'object') copy.merge.worktreePath = hadWorktree ? '(local worktree)' : null
+  return copy
 }
 
 export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependencies): void {

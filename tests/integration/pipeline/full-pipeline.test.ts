@@ -519,6 +519,13 @@ describe('W-4 full pipeline (always on)', () => {
     await h.invoke(IpcChannels.workflowStartExecution, { workflowId: setup.workflowId })
     await waitFor(() => h.workflowStatus(setup.workflowId) === 'awaiting_merge_approval', 120_000, 'integrated')
     await h.stack.services.coordinator.whenIdle()
+    // A declined native confirmation records no approval (the request is rejected) and merges nothing.
+    h.confirmAnswer = (request) => request.kind !== 'approve_merge'
+    expect(await h.invoke<MergeApproveResult>(IpcChannels.mergeApprove, { workflowId: setup.workflowId })).toEqual({ approved: false, approvalId: null, reason: 'user_declined' })
+    expect(h.repos.integration.listMergeApprovals(setup.workflowId).map((record) => record.status)).toEqual(['rejected'])
+    expect(await h.invoke(IpcChannels.mergeExecute, { workflowId: setup.workflowId })).toMatchObject({ status: 'refused' })
+    expect(git(h.repo, 'rev-parse', 'main')).toBe(h.baseCommit)
+    h.confirmAnswer = true
     expect((await h.invoke<MergeApproveResult>(IpcChannels.mergeApprove, { workflowId: setup.workflowId })).approved).toBe(true)
 
     // The user commits on the (checked-out) target after approving: the approval is now stale.
