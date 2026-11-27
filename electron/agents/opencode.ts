@@ -30,6 +30,8 @@ type OpenCodeEvent = DistributiveOmit<AgentEvent, 'providerId'>
 const DEFAULT_MODEL_ID = 'opencode/big-pickle'
 const STREAM_RETRY_MS = 1_000
 const STREAM_READY_TIMEOUT_MS = 10_000
+/** Bound on buffered planner deltas whose part type is not yet announced. */
+const MAX_PLANNER_PENDING_BYTES = 1024 * 1024
 
 interface EventStream {
   controller: AbortController
@@ -79,6 +81,15 @@ export class OpencodeAdapter implements ProviderAdapter {
   private readonly busy = new Map<string, string>()
   /** Tool calls already inspected per session, so each is judged once. */
   private readonly seenToolCalls = new Map<string, Set<string>>()
+  /**
+   * Planner answer-text filter (M5.2-H). A planner's answer must be exactly
+   * its 	ext parts (strict JSON); reasoning and every other part type are
+   * not answer text. Per provider session: the announced type of each part,
+   * and deltas of parts whose type is not yet known (bounded), released only
+   * if the part is later announced as 	ext. Order-independent.
+   */
+  private readonly plannerPartTypes = new Map<string, Map<string, 'text' | 'other'>>()
+  private readonly plannerPendingDeltas = new Map<string, { bytes: number; byPart: Map<string, OpenCodeEvent[]> }>()
   private readonly unsubscribe: Array<() => void> = []
   private readonly streamReadyTimeoutMs: number
   private readonly streamRetryMs: number
@@ -105,6 +116,8 @@ export class OpencodeAdapter implements ProviderAdapter {
         this.eventStreams.clear()
         this.busy.clear()
         this.seenToolCalls.clear()
+        this.plannerPartTypes.clear()
+        this.plannerPendingDeltas.clear()
         for (const binding of bindings) {
           this.emit({
             type: 'error',
@@ -184,6 +197,7 @@ export class OpencodeAdapter implements ProviderAdapter {
       if (sessionDirectory.toLowerCase() !== directory.toLowerCase()) continue
       this.busy.delete(sessionId)
       this.seenToolCalls.delete(sessionId)
+      this.clearPlannerText(sessionId)
       this.emit({ type: 'error', sessionId, error: reason })
       void this.runtime.mediator.abortSession(sessionId)
     }
@@ -223,6 +237,61 @@ export class OpencodeAdapter implements ProviderAdapter {
   private settle(sessionId: string): void {
     this.busy.delete(sessionId)
     this.seenToolCalls.delete(sessionId)
+    this.clearPlannerText(sessionId)
+  }
+
+  private clearPlannerText(sessionId: string): void {
+    this.plannerPartTypes.delete(sessionId)
+    this.plannerPendingDeltas.delete(sessionId)
+  }
+
+  private isPlannerSession(sessionId: string): boolean {
+    return this.runtime.mediator.getBinding(sessionId)?.profile === 'planner'
+  }
+
+  /** Records a planner part's announced type; releases buffered deltas only for a 	ext part. */
+  private trackPlannerPart(sessionId: string, part: Record<string, unknown>): void {
+    if (typeof part.id !== 'string' || !this.isPlannerSession(sessionId)) return
+    const kind = part.type === 'text' ? 'text' : 'other'
+    let types = this.plannerPartTypes.get(sessionId)
+    if (!types) {
+      types = new Map()
+      this.plannerPartTypes.set(sessionId, types)
+    }
+    if (types.has(part.id)) return
+    types.set(part.id, kind)
+    const pending = this.plannerPendingDeltas.get(sessionId)
+    const buffered = pending?.byPart.get(part.id)
+    if (!pending || !buffered) return
+    pending.byPart.delete(part.id)
+    for (const event of buffered) {
+      pending.bytes -= event.type === 'text_delta' ? Buffer.byteLength(event.delta, 'utf8') : 0
+      if (kind === 'text') this.emit(event)
+    }
+  }
+
+  /**
+   * Planner sessions: emits a delta only for a part announced as 	ext, drops
+   * other parts, buffers unannounced parts (bounded; overflow is dropped, which
+   * fails the strict parse closed). Returns true when the delta was handled.
+   */
+  private filterPlannerDelta(sessionId: string, partId: string, event: OpenCodeEvent): boolean {
+    if (!this.isPlannerSession(sessionId)) return false
+    const kind = this.plannerPartTypes.get(sessionId)?.get(partId)
+    if (kind === 'text') return false
+    if (kind === 'other') return true
+    let pending = this.plannerPendingDeltas.get(sessionId)
+    if (!pending) {
+      pending = { bytes: 0, byPart: new Map() }
+      this.plannerPendingDeltas.set(sessionId, pending)
+    }
+    const size = event.type === 'text_delta' ? Buffer.byteLength(event.delta, 'utf8') : 0
+    if (pending.bytes + size > MAX_PLANNER_PENDING_BYTES) return true
+    pending.bytes += size
+    const list = pending.byPart.get(partId) ?? []
+    list.push(event)
+    pending.byPart.set(partId, list)
+    return true
   }
 
   private handleRawEvent(raw: unknown, directory: string): void {
@@ -264,18 +333,21 @@ export class OpencodeAdapter implements ProviderAdapter {
 
       case 'message.part.delta': {
         if (props.sessionID && props.delta) {
-          this.emit({
+          const event: OpenCodeEvent = {
             type: 'text_delta',
             sessionId: String(props.sessionID),
             messageId: String(props.messageID || ''),
             delta: String(props.delta),
-          })
+          }
+          if (this.filterPlannerDelta(String(props.sessionID), String(props.partID ?? ''), event)) break
+          this.emit(event)
         }
         break
       }
 
       case 'message.part.updated': {
         const part = props.part as Record<string, unknown> | undefined
+        if (part) this.trackPlannerPart(String(props.sessionID || part.sessionID || ''), part)
         if (part && part.type === 'tool') {
           const toolName = String(part.tool || 'generic')
           const toolSessionId = String(props.sessionID || part.sessionID || '')
