@@ -72,8 +72,15 @@ describe('review M-2: sound glob intersection persisted on the agent record', ()
     [['src/**'], ['**'], ['src/**']],
     [['src/*.ts'], ['src/**'], ['src/*.ts']],
     [['src/**', 'docs/**'], ['docs/guide/**', 'tests/**'], ['docs/guide/**']],
+    // R-1: dir/** ∩ **/T => dir/T + dir/**/T (exact in this dialect), both orders.
+    [['src/**'], ['**/*.ts'], ['src/*.ts', 'src/**/*.ts']],
+    [['**/*.test.ts'], ['src/api/**'], ['src/api/*.test.ts', 'src/api/**/*.test.ts']],
+    [['**'], ['**/*.ts'], ['**/*.ts']],
+    [['**/*.ts'], ['**'], ['**/*.ts']],
     // Not provable => dropped (fail closed, never wider than the true intersection).
-    [['src/**'], ['**/*.ts'], []],
+    [['src/*'], ['**/*.ts'], []],
+    [['s?c/**'], ['**/*.ts'], []],
+    [['src/**'], ['**/a/*.ts'], []],
     [['src/*/x/**'], ['src/a/**'], []],
     [[], ['**'], []],
   ])('%j ∩ %j => %j', (task, profileGlobs, expected) => {
@@ -85,6 +92,30 @@ describe('review M-2: sound glob intersection persisted on the agent record', ()
     expect(globSubsumes('src/**', 'srcx/a.ts')).toBe(false)
     expect(globSubsumes('s*c/**', 's*c/a')).toBe(false)
     expect(globSubsumes('src/*', 'src/a/b')).toBe(false)
+  })
+
+  it('R-1: the new shapes are never wider and lose nothing (path sample)', () => {
+    const paths = ['src/a.ts', 'src/a/b.ts', 'src/a/b/c.ts', 'src/a.js', 'srcx/a.ts', 'a.ts', 'lib/src/a.ts', 'src/.ts', 'src/a/b.test.ts']
+    const matches = (glob: string, file: string) =>
+      isWritableUnderNarrowing(file, { allowedTools: [], readOnly: false, writableGlobSets: [[glob]] })
+    for (const [a, b] of [
+      ['src/**', '**/*.ts'],
+      ['src/a/**', '**/*.test.ts'],
+      ['src/**', '**/?.ts'],
+    ]) {
+      const result = intersectGlobLists([a], [b])
+      for (const file of paths) {
+        const truly = matches(a, file) && matches(b, file)
+        expect(result.some((glob) => matches(glob, file)), `${a} ∩ ${b} on ${file}`).toBe(truly)
+      }
+    }
+  })
+
+  it('R-1: unprovable non-empty scopes are reported as a configuration conflict; empty or readOnly scopes are not', () => {
+    expect(computeEffectivePermissions(profile(ALL, ['docs/**']), { fileOwnership: ['src/**'] }).writableScopeConflict).toContain('docs/**')
+    expect(computeEffectivePermissions(profile(ALL, []), { fileOwnership: ['src/**'] }).writableScopeConflict).toBeNull()
+    expect(computeEffectivePermissions(profile(ALL, ['docs/**']), { fileOwnership: [] }).writableScopeConflict).toBeNull()
+    expect(computeEffectivePermissions(profile(['read_file'], [], true), { fileOwnership: ['src/**'] }).writableScopeConflict).toBeNull()
   })
 
   it('the record ownership and the narrowing are the same list', () => {

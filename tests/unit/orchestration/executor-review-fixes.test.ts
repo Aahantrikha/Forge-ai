@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentToolNarrowingRegistry } from '../../../electron/opencode/forge-tools'
-import { DEFAULT_MAX_TOOL_REFUSALS } from '../../../electron/orchestration/agent-task-executor'
+import { DEFAULT_MAX_TOOL_REFUSALS, isProviderQuotaError } from '../../../electron/orchestration/agent-task-executor'
 import { ORPHANED_AT_STARTUP, reapOrphanedTaskAgents } from '../../../electron/orchestration/execution-wiring'
 import { TaskExecutionError } from '../../../electron/orchestration/ports'
 import { createE2Harness, MODEL_A, type E2Harness } from '../../integration/execution/e2-harness'
@@ -94,6 +94,64 @@ describe('m-5: profile / scope refusals are durable and bounded', () => {
     const events = refusalEvents(h, input.attemptId)
     expect(events.map((event) => Number(event.payload.count)).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6])
   }, 60_000)
+})
+
+describe('round 2: R-1 scope conflict, R-4 approval CAS, R-6 quota errors', () => {
+  it('R-1: profile globs that provably do not overlap task ownership fail as configuration BEFORE any agent is spawned', async () => {
+    const h = await harness()
+    h.addTask({ id: 'task-noverlap', fileOwnership: ['src/**'] })
+    h.assign('task-noverlap', h.createProfile({ filesystem: { writableGlobs: ['docs/**'], readOnly: false } }).id)
+    const { input } = await h.prepareAttempt('task-noverlap')
+    const error = await rejection(h.executor.start(input))
+    expect(error.failureClass).toBe('configuration')
+    expect(error.message).toContain('profile writable scope does not overlap task file ownership')
+    expect(error.message).toContain('docs/**')
+    expect(h.context.repositories.agents.listByWorkflow(h.workflowId)).toEqual([])
+    expect(h.provider.sessions.size).toBe(0)
+  }, 60_000)
+
+  it('R-4: a decision is compare-and-set on pending; a losing decision changes nothing and is not re-announced', async () => {
+    const h = await harness()
+    const pending = h.approvals.requestForCommand({ workflowId: h.workflowId, command: { executable: 'node', args: ['-v'], cwd: h.repo.root } })
+    const completed: unknown[] = []
+    h.context.events.on('approval:completed', (event) => completed.push(event.payload.status))
+    expect(h.approvals.decide(pending.id, 'approved', 'user', null, pending.actionPayloadHash)?.status).toBe('approved')
+    // A late rejection and a late cancel both lose: the row and its decider are unchanged.
+    expect(h.approvals.decide(pending.id, 'rejected', 'someone-else', 'late')?.status).toBe('approved')
+    expect(h.approvals.cancelPending(pending.id, 'late cancel')?.status).toBe('approved')
+    expect(h.context.repositories.approvals.decideIfPending(pending.id, 'rejected', 'x', null, pending.actionPayloadHash)).toMatchObject({
+      changed: false,
+      approval: expect.objectContaining({ status: 'approved', decidedBy: 'user' }),
+    })
+    expect(completed).toEqual(['approved'])
+  }, 30_000)
+
+  it('R-6: a provider quota error fails the attempt as configuration (not retried); nothing committed', async () => {
+    const h = await harness()
+    h.addTask({ id: 'task-quota', fileOwnership: ['src/**'] })
+    h.assign('task-quota', h.createProfile().id)
+    h.provider.script('task-quota', async () => {
+      throw new Error('Free usage exceeded, subscribe to Go')
+    })
+    const { input, worktreePath } = await h.prepareAttempt('task-quota')
+    const base = (await runGit(worktreePath, 'rev-parse', 'HEAD')).trim()
+    const error = await rejection(h.executor.start(input))
+    expect(error.failureClass).toBe('configuration')
+    expect(error.message).toContain('quota or billing')
+    expect((await runGit(worktreePath, 'rev-parse', 'HEAD')).trim()).toBe(base)
+  }, 60_000)
+
+  it.each([
+    ['Free usage exceeded, subscribe to Go', true],
+    ['429 Too Many Requests: monthly quota exhausted', true],
+    ['HTTP 402 Payment Required', true],
+    ['insufficient credit balance', true],
+    ['429 Too Many Requests', false],
+    ['fetch failed: ECONNRESET', false],
+    ['upstream model refused the request', false],
+  ])('R-6: isProviderQuotaError(%j) => %s', (message, expected) => {
+    expect(isProviderQuotaError(message)).toBe(expected)
+  })
 })
 
 describe('M-2: narrowing fails closed', () => {
@@ -215,12 +273,18 @@ describe('M-1: crash-orphaned agents never block a task', () => {
       command: { executable: 'node', args: ['--version'], cwd: h.repo.root },
     })
 
-    const reaped = reapOrphanedTaskAgents(h.context, h.approvals)
+    // R-2: an unlinked agent created by THIS process is never reaped …
+    expect(reapOrphanedTaskAgents(h.context, h.approvals)).toEqual([])
+    expect(h.context.repositories.agents.getById(deadAgent.id)?.status).toBe('waiting')
+    // … only one left over from before process start (simulated start time).
+    const afterRestart = { processStartedAt: Date.now() + 60_000 }
+    const reaped = reapOrphanedTaskAgents(h.context, h.approvals, afterRestart)
     expect(reaped).toEqual([deadAgent.id])
     expect(h.context.repositories.agents.getById(deadAgent.id)).toMatchObject({ status: 'failed', failureReason: ORPHANED_AT_STARTUP })
+    // The agent of the ACTIVE attempt is untouched even after a "restart".
     expect(h.context.repositories.agents.getById(liveAgent.id)?.status).toBe('running')
     expect(h.context.repositories.approvals.getById(approval.id)?.status).toBe('cancelled')
-    expect(reapOrphanedTaskAgents(h.context, h.approvals)).toEqual([])
+    expect(reapOrphanedTaskAgents(h.context, h.approvals, afterRestart)).toEqual([])
     h.context.repositories.agents.update(liveAgent.id, { status: 'terminated' })
     live.controller.abort()
   }, 60_000)

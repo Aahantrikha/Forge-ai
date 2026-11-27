@@ -111,14 +111,29 @@ export class ApprovalRepository {
   }
 
   decide(id: string, status: ApprovalStatus, decidedBy: string, note: string | null, expectedHash: string): Approval | null {
-    const approval = this.getById(id)
-    if (!approval || approval.status !== 'pending') return approval
-    if (approval.actionPayloadHash !== expectedHash) return approval
+    return this.decideIfPending(id, status, decidedBy, note, expectedHash).approval
+  }
+
+  /**
+   * Compare-and-set decision (review R-4): writes only while the row is still
+   * `pending` with the expected payload hash. `changed` is false when nothing
+   * was written (not pending any more, hash mismatch, or a lost race); the
+   * returned approval is then the current, unchanged row.
+   */
+  decideIfPending(
+    id: string,
+    status: ApprovalStatus,
+    decidedBy: string,
+    note: string | null,
+    expectedHash: string
+  ): { approval: Approval | null; changed: boolean } {
     const timestamp = now()
-    this.store.db
-      .prepare('UPDATE approvals SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?, updated_at = ? WHERE id = ?')
-      .run(status, decidedBy, note, timestamp, timestamp, id)
-    return this.getById(id)
+    const result = this.store.db
+      .prepare(
+        "UPDATE approvals SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND action_payload_hash = ?"
+      )
+      .run(status, decidedBy, note, timestamp, timestamp, id, expectedHash)
+    return { approval: this.getById(id), changed: result.changes > 0 }
   }
 
   /** Atomically marks an approved decision as used so it cannot be replayed. */

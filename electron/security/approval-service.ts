@@ -226,10 +226,17 @@ export class ApprovalService {
     if (status !== 'approved' && status !== 'rejected') return null
     if (expectedHash && current.actionPayloadHash !== expectedHash) return null
 
-    const approval = this.repositories.approvals.decide(id, status, decidedBy, note ?? null, current.actionPayloadHash)
+    const { approval, changed } = this.repositories.approvals.decideIfPending(
+      id,
+      status,
+      decidedBy,
+      note ?? null,
+      current.actionPayloadHash
+    )
     if (!approval) return null
 
-    if (current.status === 'pending' && approval.status !== 'pending') {
+    // Only the decision that actually won the compare-and-set is announced.
+    if (changed) {
       this.emit(approval, 'approval:completed', {
         approvalId: approval.id,
         actionType: approval.actionType,
@@ -251,14 +258,15 @@ export class ApprovalService {
   cancelPending(id: string, reason: string, cancelledBy = 'forge'): Approval | null {
     const current = this.repositories.approvals.getById(id)
     if (!current || current.status !== 'pending') return current
-    const approval = this.repositories.approvals.decide(
+    const { approval, changed } = this.repositories.approvals.decideIfPending(
       id,
       'cancelled',
       cancelledBy,
       reason.slice(0, 500),
       current.actionPayloadHash
     )
-    if (approval?.status === 'cancelled') {
+    // A decision that raced in first is left untouched and not re-announced.
+    if (changed && approval) {
       this.emit(approval, 'approval:completed', {
         approvalId: approval.id,
         actionType: approval.actionType,

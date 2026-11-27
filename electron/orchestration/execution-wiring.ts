@@ -40,6 +40,8 @@ export interface ExecutionWiringDeps {
   securityMonitor?: SessionSecurityMonitor
   /** Defaults to an ApprovalService over the context (it is stateless). */
   approvals?: ApprovalCanceller
+  /** Override of the process start time used by orphan reaping (tests). */
+  processStartedAt?: number
   // NOTE (review M-2): there is deliberately no `narrowing` parameter. The
   // executor always uses the process-wide registry that the OpencodeRuntime's
   // ForgeToolExecutor reads, so the two can never silently diverge.
@@ -69,22 +71,45 @@ export interface ExecutionServices {
 
 export const ORPHANED_AT_STARTUP = 'orphaned at startup'
 
+/** Wall-clock time this process started (ms). */
+export function processStartedAt(): number {
+  return Math.floor(Date.now() - process.uptime() * 1000)
+}
+
+export interface ReapOptions {
+  /**
+   * Unlinked agents (no dispatch attempt, e.g. spawned through the legacy
+   * agent:spawn IPC path) created at or after this time belong to the live
+   * process and are never reaped (review R-2). Default: process start.
+   */
+  processStartedAt?: number
+}
+
 /**
  * M-1: after startup recovery, fails every non-terminal task-bound agent that
- * can no longer act: its linked dispatch attempt is not active, or it has no
- * linked attempt and its task has no active attempt. Their still-pending
- * command approvals are withdrawn. Agents of active attempts are untouched.
+ * can no longer act:
+ *  - its linked dispatch attempt is not active (always a task agent), or
+ *  - it has no linked attempt, its task has no active attempt, AND it was
+ *    created before this process started (a crash leftover; a live legacy
+ *    agent of this process is skipped — review R-2).
+ * Their still-pending command approvals are withdrawn. Agents of active
+ * attempts are untouched. Writes the DB directly: at startup no AgentRuntime
+ * holds a cached copy (see createExecutionServices' contract).
  */
 export function reapOrphanedTaskAgents(
   context: Pick<ForgeContext, 'repositories' | 'events' | 'logger'>,
-  approvals: ApprovalCanceller
+  approvals: ApprovalCanceller,
+  options: ReapOptions = {}
 ): string[] {
   const repos = context.repositories
+  const startedAt = options.processStartedAt ?? processStartedAt()
   const reaped: string[] = []
   for (const agent of repos.agents.listAll()) {
     if (agent.assignedTaskId === null || ['completed', 'failed', 'terminated'].includes(agent.status)) continue
     const linked = repos.dispatch.getByAgentId(agent.id)
-    const orphaned = linked ? !isActiveDispatchState(linked.state) : repos.dispatch.activeForTask(agent.assignedTaskId) === null
+    const orphaned = linked
+      ? !isActiveDispatchState(linked.state)
+      : agent.createdAt < startedAt && repos.dispatch.activeForTask(agent.assignedTaskId) === null
     if (!orphaned) continue
     const updated = repos.agents.update(agent.id, { status: 'failed', failureReason: ORPHANED_AT_STARTUP, completedAt: Date.now() })
     if (!updated) continue
@@ -108,7 +133,15 @@ export function reapOrphanedTaskAgents(
 /**
  * Composes the execution core (E1) with agent task execution (E2) from a
  * ForgeContext. Not the app's composition root: main.ts decides when to call
- * it. Order matters and is fixed here:
+ * it.
+ *
+ * CONTRACT (review R-2): call it EXACTLY ONCE per process, at startup, BEFORE
+ * any agent is spawned (by the scheduler or the legacy agent:spawn IPC path).
+ * Its startup recovery and orphan reaping write agent/attempt rows directly
+ * and assume no live owner in this process holds them. (Unlinked agents
+ * created after process start are skipped as a second line of defence.)
+ *
+ * Order matters and is fixed here:
  *  1. startup recovery runs first (abandons attempts of a previous process),
  *  2. crash-orphaned task agents are failed (they would block every retry),
  *  3. only then is the scheduler constructed, so recovery always precedes
@@ -131,7 +164,11 @@ export function createExecutionServices(context: ForgeContext, deps: ExecutionWi
     ...(deps.scheduler?.backoff ? { backoff: deps.scheduler.backoff } : {}),
   })
   const recoveryReport = recovery.recover()
-  const orphanedAgents = reapOrphanedTaskAgents(context, approvals)
+  const orphanedAgents = reapOrphanedTaskAgents(
+    context,
+    approvals,
+    deps.processStartedAt !== undefined ? { processStartedAt: deps.processStartedAt } : {}
+  )
 
   const assignmentLookup = createAssignmentLookup(context.repositories.taskAssignments)
   const provisioner =

@@ -88,7 +88,13 @@ export interface ApprovalCanceller {
   cancelPending(id: string, reason: string, cancelledBy?: string): unknown
 }
 
-/** Profile / scope refusals tolerated per attempt; one more fails it as security_violation (m-5). */
+/**
+ * Review m-5 (lead decision, confirmed in round 2): the number of profile /
+ * scope tool refusals TOLERATED in one attempt. Refusals 1..5 are refused,
+ * recorded as security:tool_rejected events, and the attempt may still
+ * succeed; the 6th refusal (count > DEFAULT_MAX_TOOL_REFUSALS) fails the
+ * attempt as security_violation. A `narrowing_missing` refusal fails it at once.
+ */
 export const DEFAULT_MAX_TOOL_REFUSALS = 5
 
 export interface AgentTaskExecutorOptions {
@@ -148,6 +154,8 @@ export interface EffectivePermissions {
   writableOwnership: string[]
   /** Main-process narrowing enforced by ForgeToolExecutor and re-checked at commit. */
   narrowing: AgentToolNarrowing
+  /** Non-null when profile globs provably do not overlap task ownership (fails the attempt as configuration). */
+  writableScopeConflict: string | null
 }
 
 /**
@@ -176,13 +184,35 @@ export function computeEffectivePermissions(
   // ToolRegistry ownership check enforces the profile globs even when no
   // narrowing entry exists (fail closed). It is provably ⊆ task ∩ profile.
   const writable = readOnly ? [] : profileGlobs.length > 0 ? intersectGlobLists(taskGlobs, profileGlobs) : taskGlobs
+  // Review R-1: a profile that declares writable globs which provably do not
+  // overlap the (non-empty) task ownership is a misconfiguration, not a
+  // silent no-op. Reported before any agent is spawned.
+  const writableScopeConflict =
+    !readOnly && profileGlobs.length > 0 && taskGlobs.length > 0 && writable.length === 0
+      ? `task [${taskGlobs.slice(0, 5).join(', ')}] vs profile [${profileGlobs.slice(0, 5).join(', ')}]`
+      : null
   return {
     forgeTools: [...forgeTools],
     agentTools: forgeTools.map((tool) => FORGE_TO_AGENT_TOOL[tool]),
     readOnly,
     writableOwnership: [...writable],
     narrowing: { allowedTools: [...forgeTools], readOnly, writableGlobSets: [[...writable]] },
+    writableScopeConflict,
   }
+}
+
+/**
+ * Review R-6: a provider quota / billing refusal is a hard wall, not a
+ * transient failure — retrying only burns attempts. Matches explicit quota or
+ * billing wording (incl. HTTP 402 and 429-with-quota); a bare 429 / network
+ * error stays retryable.
+ */
+export function isProviderQuotaError(message: string): boolean {
+  const text = message.toLowerCase()
+  if (/free usage exceeded|usage limit|quota|insufficient (credit|balance|funds)|billing|payment required|out of credits|subscribe to/.test(text)) {
+    return true
+  }
+  return /\b402\b/.test(text)
 }
 
 const MAX_PROMPT_FIELD = 20_000
@@ -467,6 +497,12 @@ export class AgentTaskExecutor implements TaskExecutor {
 
     // 2. Permissions, budgets and model (no substitution).
     const permissions = computeEffectivePermissions(profile, task)
+    if (permissions.writableScopeConflict) {
+      throw new TaskExecutionError(
+        'configuration',
+        `profile writable scope does not overlap task file ownership: ${permissions.writableScopeConflict}`
+      )
+    }
     const budgets = clampProfileBudgets(profile.budgets)
     const timeoutMs = Math.min(budgets.timeoutMs, input.assignment.budgets.timeoutMs)
     const deadline = startedAt + timeoutMs
@@ -848,6 +884,13 @@ export class AgentTaskExecutor implements TaskExecutor {
     if (error instanceof TaskExecutionError) return error
     const denied = commandFailures.find((failure) => failure.code === 'PERMISSION_DENIED')
     if (denied) return new TaskExecutionError('security_violation', `Command refused by policy: ${boundedReason(denied.message)}`)
+    const message = error instanceof Error ? error.message : String(error)
+    if (isProviderQuotaError(message)) {
+      return new TaskExecutionError(
+        'configuration',
+        `Model provider quota or billing limit reached (not retried): ${boundedReason(message)}`
+      )
+    }
     if (error instanceof ForgeErrorImpl) {
       if (error.code === 'PERMISSION_DENIED') {
         if (error.details && 'budget' in error.details) {

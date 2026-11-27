@@ -39,11 +39,10 @@ const UNUSABLE_WORKTREE_STATUSES = new Set(['removing', 'removed', 'error'])
 
 export interface ForgeToolExecutorOptions {
   /**
-   * `dispatch` (optional in the type so existing callers compile; the real
-   * Repositories object always has it) lets the executor recognise an agent
-   * bound to a dispatch attempt, whose missing narrowing entry fails CLOSED.
+   * `dispatch` is REQUIRED (review R-3): it lets the executor recognise an
+   * agent bound to a dispatch attempt, whose missing narrowing entry fails CLOSED.
    */
-  repositories: Pick<Repositories, 'agents' | 'worktrees'> & { dispatch?: Pick<Repositories['dispatch'], 'getByAgentId'> }
+  repositories: Pick<Repositories, 'agents' | 'worktrees'> & { dispatch: Pick<Repositories['dispatch'], 'getByAgentId'> }
   toolRegistry?: ToolRegistry
   /** Late-bound so the composition root can wire AgentRuntime after construction. */
   getCommandRunner: () => CommandRunner | null
@@ -156,13 +155,33 @@ export function globSubsumes(outer: string, inner: string): boolean {
  */
 export function intersectGlobLists(a: readonly string[], b: readonly string[]): string[] {
   const result: string[] = []
+  const add = (glob: string) => {
+    if (!result.includes(glob)) result.push(glob)
+  }
   for (const left of a) {
     for (const right of b) {
-      const kept = globSubsumes(left, right) ? right : globSubsumes(right, left) ? left : null
-      if (kept !== null && !result.includes(kept)) result.push(kept)
+      if (globSubsumes(left, right)) add(right)
+      else if (globSubsumes(right, left)) add(left)
+      else for (const glob of [...directoryTailIntersection(left, right), ...directoryTailIntersection(right, left)]) add(glob)
     }
   }
   return result
+}
+
+/**
+ * Proves `P/**` ∩ `**\/T` (literal directory P, single-segment tail pattern T)
+ * = { `P/T`, `P/**\/T` } — EXACTLY the true intersection in this dialect:
+ * `**\/T` matches any path whose last segment matches T below at least one
+ * directory, and in this dialect `P/**\/T` needs an intermediate segment, so
+ * direct children are covered by `P/T`. Any other shape yields nothing.
+ */
+function directoryTailIntersection(directoryGlob: string, tailGlob: string): string[] {
+  if (!directoryGlob.endsWith('/**') || !tailGlob.startsWith('**/')) return []
+  const prefix = directoryGlob.slice(0, -3)
+  const tail = tailGlob.slice(3)
+  if (prefix.length === 0 || hasWildcard(prefix)) return []
+  if (tail.length === 0 || tail.includes('/') || tail.includes('**')) return []
+  return [`${prefix}/${tail}`, `${prefix}/**/${tail}`]
 }
 
 function globToRegExp(glob: string): RegExp {
@@ -495,10 +514,7 @@ export class ForgeToolExecutor {
   }
 
   private isAttemptBound(agentId: string): boolean {
-    const dispatch = this.options.repositories.dispatch
-    // Without the dispatch repository attribution is impossible: the agent
-    // record (narrowed tools and ownership) remains the enforcement.
-    return dispatch ? dispatch.getByAgentId(agentId) !== null : false
+    return this.options.repositories.dispatch.getByAgentId(agentId) !== null
   }
 
   private readFile(scope: Scope, args: Record<string, unknown>): string {
