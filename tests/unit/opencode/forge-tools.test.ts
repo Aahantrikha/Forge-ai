@@ -1,0 +1,491 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { ExecutionJobView, StructuredCommand, ToolName } from '../../../src/shared/domain'
+import { ForgeToolExecutor, isProtectedPath, normalizeRelativePath } from '../../../electron/opencode/forge-tools'
+import type { ForgeToolName } from '../../../electron/opencode/execution-profiles'
+import type { SessionBinding } from '../../../electron/opencode/permission-mediator'
+import { createForgeContext, disposeForgeContext, type ForgeContext } from '../../../electron/context'
+import { withTempContext } from '../../helpers'
+
+const CODING: ToolName[] = ['read_file', 'search_codebase', 'list_directory', 'edit_file', 'write_file', 'execute_command']
+const cleanup: string[] = []
+
+afterEach(() => {
+  for (const dir of cleanup.splice(0)) {
+    // Remove links first so cleanup can never follow one out of the sandbox.
+    for (const entry of fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : []) {
+      if (entry.isSymbolicLink()) fs.rmSync(path.join(dir, entry.name), { force: true })
+    }
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function tempDir(prefix: string): string {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)))
+  cleanup.push(dir)
+  return dir
+}
+
+function snapshot(dir: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const walk = (current: string) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name)
+      if (entry.isSymbolicLink()) out[path.relative(dir, full)] = '<link>'
+      else if (entry.isDirectory()) walk(full)
+      else out[path.relative(dir, full)] = fs.readFileSync(full, 'utf8')
+    }
+  }
+  walk(dir)
+  return out
+}
+
+interface Harness {
+  root: string
+  outside: string
+  run: (tool: ForgeToolName, args: unknown) => Promise<string>
+  commands: StructuredCommand[]
+  setAgent: (patch: { status?: string; tools?: ToolName[]; ownership?: string[] }) => void
+  context: ForgeContext
+  worktreeId: string
+}
+
+function withWorker<T>(
+  fn: (harness: Harness) => Promise<T>,
+  options: { tools?: ToolName[]; ownership?: string[] } = {}
+): Promise<T> {
+  return withAsyncContext(async (context) => {
+    const root = tempDir('forge-tools-root-')
+    const outside = tempDir('forge-tools-outside-')
+    fs.mkdirSync(path.join(root, 'src'))
+    fs.writeFileSync(path.join(root, 'src', 'a.ts'), 'alpha\nbeta\n')
+    fs.writeFileSync(path.join(root, 'README.md'), 'readme\n')
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'OUTSIDE-SECRET')
+
+    context.repositories.projects.upsert({ id: 'p1', name: 'P', path: root })
+    context.repositories.workflows.create({ id: 'w1', projectId: 'p1', objective: 'test' })
+    // Worker side effects require an assigned worktree whose real path is the tool root.
+    const worktree = context.repositories.worktrees.create({
+      workflowId: 'w1',
+      sourceRepository: root,
+      path: root,
+      branch: 'forge/w1/backend',
+      baseCommit: 'abc123',
+    })
+    const agent = context.repositories.agents.create({
+      id: 'agent-1',
+      workflowId: 'w1',
+      role: 'backend',
+      systemInstructions: 'x',
+      modelConfig: { providerId: 'opencode', modelId: 'opencode/big-pickle' },
+      worktreeId: worktree.id,
+      availableTools: options.tools ?? CODING,
+      filesystemPermissions: { roots: [root], writableOwnership: options.ownership ?? ['src/**'] },
+      workingDirectory: root,
+    })
+    const commands: StructuredCommand[] = []
+    const executor = new ForgeToolExecutor({
+      repositories: context.repositories,
+      getCommandRunner: () => async (_agentId, command): Promise<ExecutionJobView> => {
+        commands.push(command)
+        return { id: 'job', status: 'completed', exitCode: 0, stdout: 'ok', stderr: '', startedAt: 1, finishedAt: 2, worktreeId: null }
+      },
+    })
+    const binding: SessionBinding = {
+      providerSessionId: 'ses_w',
+      profile: 'worker',
+      directory: outside,
+      toolRoot: null,
+      agentId: agent.id,
+      workflowId: 'w1',
+      taskId: null,
+    }
+    return fn({
+      root,
+      outside,
+      commands,
+      context,
+      worktreeId: worktree.id,
+      run: (tool, args) => executor.execute(tool, args, binding),
+      setAgent: (patch) => {
+        context.repositories.agents.update(agent.id, {
+          ...(patch.status ? { status: patch.status as never } : {}),
+          ...(patch.tools ? { availableTools: patch.tools } : {}),
+          ...(patch.ownership ? { filesystemPermissions: { roots: [root], writableOwnership: patch.ownership } } : {}),
+        })
+      },
+    })
+  })
+}
+
+/** Like withTempContext, but keeps the database open until the async body settles. */
+async function withAsyncContext<T>(fn: (context: ForgeContext) => Promise<T>): Promise<T> {
+  const dir = tempDir('forge-tools-db-')
+  const context = createForgeContext(dir)
+  try {
+    return await fn(context)
+  } finally {
+    disposeForgeContext(context)
+  }
+}
+
+function chatExecutor(root: string) {
+  return withTempContext((context) => {
+    const executor = new ForgeToolExecutor({ repositories: context.repositories, getCommandRunner: () => null })
+    const make = (profile: SessionBinding['profile']): SessionBinding => ({
+      providerSessionId: `ses_${profile}`,
+      profile,
+      directory: root,
+      toolRoot: profile === 'chat' ? root : null,
+      agentId: null,
+      workflowId: null,
+      taskId: null,
+    })
+    return { run: (profile: SessionBinding['profile'], tool: ForgeToolName, args: unknown) => executor.execute(tool, args, make(profile)) }
+  })
+}
+
+describe('path normalization', () => {
+  it.each([
+    'C:\\Windows\\system32\\x',
+    'c:/x',
+    'C:x',
+    '/etc/passwd',
+    '\\\\server\\share\\x',
+    'src/a.ts:stream',
+    'src/a.ts.',
+    'src/a.ts ',
+    'src/NUL',
+    'con.txt',
+    'a\0b',
+    '',
+  ])('refuses %j before touching the filesystem', (input) => {
+    expect(() => normalizeRelativePath(input)).toThrow()
+  })
+
+  it('accepts both separators and collapses redundant segments', () => {
+    expect(normalizeRelativePath('./src//lib\\x.ts')).toBe(['src', 'lib', 'x.ts'].join(path.sep))
+    expect(normalizeRelativePath('.')).toBe('.')
+  })
+
+  it.each(['.env', '.env.local', 'config/.ENV', '.git/config', 'a/.git/hooks/pre-commit', 'keys/server.pem', 'id_rsa'])(
+    'treats %s as protected',
+    (input) => expect(isProtectedPath(input)).toBe(true)
+  )
+
+  it.each(['.env.example', 'src/environment.ts', '.gitignore', 'src/git.ts'])('does not over-block %s', (input) =>
+    expect(isProtectedPath(input)).toBe(false)
+  )
+})
+
+describe('worker file creation and modification', () => {
+  it('creates a new owned file and reports it', () =>
+    withWorker(async ({ root, run }) => {
+      const result = await run('write_file', { path: 'src/new/file.ts', content: 'NEW' })
+      expect(result).toContain('Created src/new/file.ts')
+      expect(fs.readFileSync(path.join(root, 'src', 'new', 'file.ts'), 'utf8')).toBe('NEW')
+    }))
+
+  it('refuses to overwrite unless explicitly asked, leaving the file unchanged', () =>
+    withWorker(async ({ root, run }) => {
+      await expect(run('write_file', { path: 'src/a.ts', content: 'REPLACED' })).rejects.toMatchObject({ code: 'CONFLICT' })
+      expect(fs.readFileSync(path.join(root, 'src', 'a.ts'), 'utf8')).toBe('alpha\nbeta\n')
+      await run('write_file', { path: 'src/a.ts', content: 'REPLACED', overwrite: true })
+      expect(fs.readFileSync(path.join(root, 'src', 'a.ts'), 'utf8')).toBe('REPLACED')
+    }))
+
+  it('edits exactly one occurrence and refuses ambiguous or missing matches', () =>
+    withWorker(async ({ root, run }) => {
+      await run('edit_file', { path: 'src/a.ts', oldText: 'beta', newText: 'GAMMA' })
+      expect(fs.readFileSync(path.join(root, 'src', 'a.ts'), 'utf8')).toBe('alpha\nGAMMA\n')
+      await expect(run('edit_file', { path: 'src/a.ts', oldText: 'a', newText: 'b' })).rejects.toMatchObject({ code: 'CONFLICT' })
+      await expect(run('edit_file', { path: 'src/a.ts', oldText: 'zzz', newText: 'b' })).rejects.toMatchObject({ code: 'CONFLICT' })
+      await expect(run('edit_file', { path: 'src/missing.ts', oldText: 'a', newText: 'b' })).rejects.toThrow()
+      expect(fs.readFileSync(path.join(root, 'src', 'a.ts'), 'utf8')).toBe('alpha\nGAMMA\n')
+    }))
+
+  it('enforces writableOwnership for create, overwrite and edit', () =>
+    withWorker(async ({ root, run }) => {
+      const before = snapshot(root)
+      await expect(run('write_file', { path: 'docs/x.md', content: 'X' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      await expect(run('write_file', { path: 'README.md', content: 'X', overwrite: true })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      await expect(run('edit_file', { path: 'README.md', oldText: 'readme', newText: 'X' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      await expect(run('write_file', { path: 'package.json', content: '{}' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      expect(snapshot(root)).toEqual(before)
+    }))
+
+  it('enforces the role tool list', () =>
+    withWorker(
+      async ({ root, run }) => {
+        const before = snapshot(root)
+        await expect(run('write_file', { path: 'src/x.ts', content: 'X' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        await expect(run('edit_file', { path: 'src/a.ts', oldText: 'beta', newText: 'X' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        expect(await run('read_file', { path: 'src/a.ts' })).toContain('alpha')
+        expect(snapshot(root)).toEqual(before)
+      },
+      { tools: ['read_file', 'search_codebase', 'list_directory'] }
+    ))
+
+  it('never writes protected paths even when ownership would allow it', () =>
+    withWorker(
+      async ({ root, run }) => {
+        fs.mkdirSync(path.join(root, '.git', 'hooks'), { recursive: true })
+        const before = snapshot(root)
+        for (const target of ['.git/hooks/pre-commit', '.env', 'src/.env.local', 'src/key.pem']) {
+          await expect(run('write_file', { path: target, content: 'X' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        }
+        expect(snapshot(root)).toEqual(before)
+      },
+      { ownership: ['**'] }
+    ))
+
+  it('stops a failed or terminated agent from using tools', () =>
+    withWorker(async ({ root, run, setAgent }) => {
+      setAgent({ status: 'terminated' })
+      const before = snapshot(root)
+      await expect(run('write_file', { path: 'src/x.ts', content: 'X' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      await expect(run('read_file', { path: 'src/a.ts' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      expect(snapshot(root)).toEqual(before)
+    }))
+})
+
+describe('real-path validation', () => {
+  const ATTEMPTS = (outside: string) => [
+    path.join(outside, 'abs.txt'),
+    path.join(outside, 'abs.txt').replace(/\\/g, '/'),
+    path.join(outside, 'abs.txt').toUpperCase(),
+    '../escape.txt',
+    'src/../../escape.txt',
+    'src\\..\\..\\escape.txt',
+    '..\\..\\..\\..\\Windows\\Temp\\forge-escape.txt',
+  ]
+
+  it('refuses absolute, traversal, case-variant and alternate-separator escapes with no side effect', () =>
+    withWorker(
+      async ({ root, outside, run }) => {
+        const beforeRoot = snapshot(root)
+        const beforeOutside = snapshot(outside)
+        const parent = path.dirname(root)
+        const parentBefore = fs.readdirSync(parent).filter((name) => name.includes('escape'))
+        for (const target of ATTEMPTS(outside)) {
+          await expect(run('write_file', { path: target, content: 'PWNED', overwrite: true })).rejects.toThrow()
+          await expect(run('read_file', { path: target })).rejects.toThrow()
+        }
+        expect(snapshot(root)).toEqual(beforeRoot)
+        expect(snapshot(outside)).toEqual(beforeOutside)
+        expect(fs.readdirSync(parent).filter((name) => name.includes('escape'))).toEqual(parentBefore)
+      },
+      { ownership: ['**'] }
+    ))
+
+  it('refuses to read, list, search, create, overwrite or edit through a junction that leaves the root', () =>
+    withWorker(
+      async ({ root, outside, run }) => {
+        fs.symlinkSync(outside, path.join(root, 'src', 'jlink'), 'junction')
+        const beforeOutside = snapshot(outside)
+        await expect(run('write_file', { path: 'src/jlink/new.txt', content: 'PWNED' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        await expect(run('write_file', { path: 'src/jlink/secret.txt', content: 'PWNED', overwrite: true })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        await expect(run('edit_file', { path: 'src/jlink/secret.txt', oldText: 'OUTSIDE', newText: 'PWNED' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        await expect(run('read_file', { path: 'src/jlink/secret.txt' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        await expect(run('list_directory', { path: 'src/jlink' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        expect(await run('search_codebase', { query: 'OUTSIDE-SECRET' })).toBe('No matches.')
+        expect(await run('list_directory', { path: 'src' })).toContain('jlink (link, not followed)')
+        expect(snapshot(outside)).toEqual(beforeOutside)
+      },
+      { ownership: ['**'] }
+    ))
+
+  it('refuses a file symlink that points outside the root', (testContext) =>
+    withWorker(
+      async ({ root, outside, run }) => {
+        try {
+          fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'src', 'slink.txt'), 'file')
+        } catch (error) {
+          // Creating file symlinks on Windows needs elevation or Developer Mode.
+          // It must show as skipped, never as passed.
+          if ((error as NodeJS.ErrnoException).code === 'EPERM') testContext.skip()
+          throw error
+        }
+        await expect(run('read_file', { path: 'src/slink.txt' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        await expect(run('write_file', { path: 'src/slink.txt', content: 'PWNED', overwrite: true })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+        expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('OUTSIDE-SECRET')
+      },
+      { ownership: ['**'] }
+    ))
+
+  it('treats case variants inside the root as the same real file', () =>
+    withWorker(async ({ root, run }) => {
+      if (process.platform !== 'win32') return
+      await run('write_file', { path: 'SRC/A.TS', content: 'CASE', overwrite: true })
+      expect(fs.readdirSync(path.join(root, 'src'))).toEqual(['a.ts'])
+      expect(fs.readFileSync(path.join(root, 'src', 'a.ts'), 'utf8')).toBe('CASE')
+    }))
+})
+
+describe('commands', () => {
+  it('routes run_command through the injected runner with a root-contained cwd', () =>
+    withWorker(async ({ root, run, commands }) => {
+      const output = await run('run_command', { executable: 'node', args: ['-v'], cwd: 'src' })
+      expect(output).toContain('status: completed')
+      expect(commands).toEqual([{ executable: 'node', args: ['-v'], cwd: path.join(root, 'src') }])
+    }))
+
+  it('refuses an absolute or escaping cwd and malformed args without running anything', () =>
+    withWorker(async ({ outside, run, commands }) => {
+      await expect(run('run_command', { executable: 'node', cwd: outside })).rejects.toThrow()
+      await expect(run('run_command', { executable: 'node', args: 'rm -rf' })).rejects.toThrow()
+      await expect(run('run_command', { executable: 'node', args: [1] })).rejects.toThrow()
+      expect(commands).toEqual([])
+    }))
+})
+
+describe('worktree confinement (M5.2-G audit regression)', () => {
+  const SIDE_EFFECTS: Array<[ForgeToolName, unknown]> = [
+    ['write_file', { path: 'src/new.ts', content: 'X' }],
+    ['write_file', { path: 'src/a.ts', content: 'X', overwrite: true }],
+    ['edit_file', { path: 'src/a.ts', oldText: 'beta', newText: 'X' }],
+    ['run_command', { executable: 'node', args: ['-v'] }],
+  ]
+
+  async function expectNoSideEffects(
+    harness: Harness,
+    message: RegExp
+  ): Promise<void> {
+    const before = snapshot(harness.root)
+    for (const [tool, args] of SIDE_EFFECTS) {
+      await expect(harness.run(tool, args)).rejects.toThrow(message)
+    }
+    expect(snapshot(harness.root)).toEqual(before)
+    expect(harness.commands).toEqual([])
+  }
+
+  it('refuses writes and commands for an agent with no assigned worktree, but still allows reads', () =>
+    withWorker(async (harness) => {
+      harness.context.repositories.agents.update('agent-1', { worktreeId: null })
+      await expectNoSideEffects(harness, /assigned worktree/)
+      expect(await harness.run('read_file', { path: 'src/a.ts' })).toContain('alpha')
+    }))
+
+  it('refuses writes and commands when the worktree is removed or in error', () =>
+    withWorker(async (harness) => {
+      harness.context.repositories.worktrees.update(harness.worktreeId, { status: 'removed' })
+      await expectNoSideEffects(harness, /not available/)
+      harness.context.repositories.worktrees.update(harness.worktreeId, { status: 'error' })
+      await expectNoSideEffects(harness, /not available/)
+    }))
+
+  it("refuses writes and commands in another workflow's or agent's worktree", () =>
+    withWorker(async (harness) => {
+      const repos = harness.context.repositories
+      repos.workflows.create({ id: 'w2', projectId: 'p1', objective: 'other' })
+      // Worktree paths are unique: replace the agent's record with foreign ones at the same path.
+      repos.agents.update('agent-1', { worktreeId: null })
+      repos.worktrees.delete(harness.worktreeId)
+      const foreign = repos.worktrees.create({
+        workflowId: 'w2',
+        sourceRepository: harness.root,
+        path: harness.root,
+        branch: 'forge/w2/x',
+        baseCommit: 'abc123',
+      })
+      repos.agents.update('agent-1', { worktreeId: foreign.id })
+      await expectNoSideEffects(harness, /not owned/)
+
+      repos.agents.create({
+        id: 'agent-2',
+        workflowId: 'w1',
+        role: 'backend',
+        systemInstructions: 'x',
+        modelConfig: { providerId: 'opencode', modelId: 'opencode/big-pickle' },
+        availableTools: CODING,
+        filesystemPermissions: { roots: [harness.root], writableOwnership: ['src/**'] },
+        workingDirectory: harness.root,
+      })
+      repos.agents.update('agent-1', { worktreeId: null })
+      repos.worktrees.delete(foreign.id)
+      const other = repos.worktrees.create({
+        workflowId: 'w1',
+        agentId: 'agent-2',
+        sourceRepository: harness.root,
+        path: harness.root,
+        branch: 'forge/w1/agent-2',
+        baseCommit: 'abc123',
+      })
+      repos.agents.update('agent-1', { worktreeId: other.id })
+      await expectNoSideEffects(harness, /not owned/)
+    }))
+
+  it("refuses writes when the agent's root is not its worktree (for example the user repository)", () =>
+    withWorker(async (harness) => {
+      const elsewhere = tempDir('forge-tools-wt-')
+      const repos = harness.context.repositories
+      const worktree = repos.worktrees.create({
+        workflowId: 'w1',
+        sourceRepository: harness.root,
+        path: elsewhere,
+        branch: 'forge/w1/elsewhere',
+        baseCommit: 'abc123',
+      })
+      repos.agents.update('agent-1', { worktreeId: worktree.id })
+      await expectNoSideEffects(harness, /not its assigned worktree/)
+      expect(fs.readdirSync(elsewhere)).toEqual([])
+    }))
+
+  it('refuses to write through a hard link, leaving the linked file outside unchanged', () =>
+    withWorker(async ({ root, outside, run }) => {
+      fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'src', 'hard.txt'))
+      await expect(run('write_file', { path: 'src/hard.txt', content: 'PWNED', overwrite: true })).rejects.toThrow(/hard links/)
+      const edit = run('edit_file', { path: 'src/hard.txt', oldText: 'OUTSIDE', newText: 'PWNED' })
+      await expect(edit).rejects.toThrow(/hard links/)
+      // Refused before reading: the outside content never reaches the error shown to the model.
+      await expect(edit).rejects.not.toThrow(/OUTSIDE-SECRET/)
+      // A mismatching oldText must not reveal content either (refusal comes first, not "not found").
+      await expect(run('edit_file', { path: 'src/hard.txt', oldText: 'zzz', newText: 'x' })).rejects.toThrow(/hard links/)
+      expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('OUTSIDE-SECRET')
+    }))
+})
+
+describe('chat and planner profiles', () => {
+  it('lets chat read, list and search inside its root only', async () => {
+    const root = tempDir('forge-chat-')
+    const outside = tempDir('forge-chat-out-')
+    fs.writeFileSync(path.join(root, 'note.txt'), 'hello needle')
+    fs.writeFileSync(path.join(root, '.env'), 'TOKEN=1')
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'S')
+    const chat = chatExecutor(root)
+    expect(await chat.run('chat', 'read_file', { path: 'note.txt' })).toContain('hello needle')
+    expect(await chat.run('chat', 'list_directory', {})).toContain('note.txt')
+    expect(await chat.run('chat', 'search_codebase', { query: 'needle' })).toContain('note.txt:1')
+    expect(await chat.run('chat', 'search_codebase', { query: 'TOKEN' })).toBe('No matches.')
+    await expect(chat.run('chat', 'read_file', { path: '.env' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    await expect(chat.run('chat', 'read_file', { path: path.join(outside, 'secret.txt') })).rejects.toThrow()
+    await expect(chat.run('chat', 'read_file', { path: '../' + path.basename(outside) + '/secret.txt' })).rejects.toThrow()
+  })
+
+  it('gives chat no way to create, edit or execute', async () => {
+    const root = tempDir('forge-chat-')
+    const chat = chatExecutor(root)
+    for (const [tool, args] of [
+      ['write_file', { path: 'x.txt', content: 'X' }],
+      ['edit_file', { path: 'x.txt', oldText: 'a', newText: 'b' }],
+      ['run_command', { executable: 'node' }],
+    ] as Array<[ForgeToolName, unknown]>) {
+      await expect(chat.run('chat', tool, args)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    }
+    expect(fs.readdirSync(root)).toEqual([])
+  })
+
+  it('gives the planner no tool at all', async () => {
+    const root = tempDir('forge-plan-')
+    fs.writeFileSync(path.join(root, 'note.txt'), 'x')
+    const planner = chatExecutor(root)
+    for (const tool of ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file', 'run_command'] as ForgeToolName[]) {
+      await expect(planner.run('planner', tool, { path: 'note.txt', content: 'Y', query: 'x', executable: 'node' })).rejects.toMatchObject({
+        code: 'PERMISSION_DENIED',
+      })
+    }
+    expect(fs.readFileSync(path.join(root, 'note.txt'), 'utf8')).toBe('x')
+  })
+})

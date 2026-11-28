@@ -7,6 +7,7 @@ import { OpencodeAdapter } from '../../../electron/agents/opencode'
 import { createForgeContext, disposeForgeContext } from '../../../electron/context'
 import { ModelGateway } from '../../../electron/models/model-gateway'
 import { ProviderRegistry } from '../../../electron/models/provider-registry'
+import { OpencodeRuntime } from '../../../electron/opencode/opencode-runtime'
 
 const enabled = process.env.FORGE_OPENCODE_INTEGRATION === '1'
 
@@ -42,7 +43,12 @@ describe.skipIf(!enabled)('OpenCode model gateway integration', () => {
       context.logger,
       { timeoutMs: 90_000, maxAttempts: 1, eventSink: (event) => events.push(event) }
     )
-    registry.register(new OpencodeAdapter((event) => gateway.ingestProviderEvent(event)))
+    const runtime = new OpencodeRuntime({
+      rootDirectory: path.join(dir, 'opencode'),
+      repositories: context.repositories,
+      recordSecurity: () => undefined,
+    })
+    registry.register(new OpencodeAdapter((event) => gateway.ingestProviderEvent(event), runtime))
 
     try {
       context.repositories.projects.upsert({ id: 'project-opencode', name: 'Integration', path: dir })
@@ -56,6 +62,7 @@ describe.skipIf(!enabled)('OpenCode model gateway integration', () => {
         workspacePath: dir,
         modelId: process.env.FORGE_MODEL_ID ?? 'opencode/big-pickle',
         workflowId: 'integration-opencode',
+        executionProfile: 'chat',
       })
 
       const prompt = gateway.submitPrompt({ sessionId: session.id, prompt: 'Reply with the single word OK.' })

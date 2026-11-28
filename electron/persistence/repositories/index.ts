@@ -13,6 +13,11 @@ import { ExecutionRecordRepository } from './execution-record-repository'
 import { CheckpointRepository } from './checkpoint-repository'
 import { WorktreeRepository } from './worktree-repository'
 import { ChatHistoryRepository } from './chat-history-repository'
+import { AgentProfileRepository } from './agent-profile-repository'
+import { TaskAssignmentRepository } from './task-assignment-repository'
+import { DispatchRepository } from './dispatch-repository'
+import { VerificationRepository } from './verification-repository'
+import { IntegrationRepository } from './integration-repository'
 
 export interface Repositories {
   projects: ProjectRepository
@@ -29,6 +34,11 @@ export interface Repositories {
   checkpoints: CheckpointRepository
   worktrees: WorktreeRepository
   chatHistory: ChatHistoryRepository
+  agentProfiles: AgentProfileRepository
+  taskAssignments: TaskAssignmentRepository
+  dispatch: DispatchRepository
+  verification: VerificationRepository
+  integration: IntegrationRepository
 }
 
 export function createRepositories(store: ForgeDatabase): Repositories {
@@ -47,6 +57,11 @@ export function createRepositories(store: ForgeDatabase): Repositories {
     checkpoints: new CheckpointRepository(store),
     worktrees: new WorktreeRepository(store),
     chatHistory: new ChatHistoryRepository(store),
+    agentProfiles: new AgentProfileRepository(store),
+    taskAssignments: new TaskAssignmentRepository(store),
+    dispatch: new DispatchRepository(store),
+    verification: new VerificationRepository(store),
+    integration: new IntegrationRepository(store),
   }
 }
 
@@ -64,3 +79,8 @@ export * from './execution-record-repository'
 export * from './checkpoint-repository'
 export * from './worktree-repository'
 export * from './chat-history-repository'
+export * from './agent-profile-repository'
+export * from './task-assignment-repository'
+export * from './dispatch-repository'
+export * from './verification-repository'
+export * from './integration-repository'

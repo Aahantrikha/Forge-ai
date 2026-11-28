@@ -15,7 +15,7 @@ import type { Repositories } from '../persistence/repositories'
 import type { CommandPolicy } from '../security/command-policy'
 import { PathGuard, PathGuardError } from '../security/path-guard'
 import type { ModelGateway } from '../models/model-gateway'
-import type { AgentFactory } from './agent-factory'
+import type { AgentFactory, SpawnTaskAgentInput } from './agent-factory'
 import type { AgentRegistry } from './agent-registry'
 import { resolveRoleProfile } from './agent-prompts/roles'
 
@@ -36,12 +36,63 @@ export interface AgentRuntimeConfig {
   worktreeManager?: WorktreeManager
   executionService?: LocalExecutionService
   commandPolicy?: CommandPolicy
+  /** How often an in-flight run heart-beats and checks its token budget (default 1s). */
+  runWatchdogMs?: number
+  /** A waiting agent idle longer than this is swept even with a pending approval (default: approval TTL, 15 min). */
+  approvalWaitTtlMs?: number
 }
 
 export interface RunCommandOptions {
   tool?: 'execute_command' | 'run_tests'
   timeoutMs?: number
   approvalId?: string
+}
+
+export interface AgentRunOptions {
+  /** Aborts the run (the provider rejects pending permissions, then aborts). */
+  signal?: AbortSignal
+  /** Defaults to the agent's executionLimits.timeoutMs; capped at one hour. */
+  timeoutMs?: number
+}
+
+export interface AgentRunResult {
+  agent: Agent
+  /** Bounded text the model produced in this run. */
+  text: string
+  truncated: boolean
+}
+
+export interface ApprovalRequiredNotice {
+  agentId: string
+  workflowId: string
+  taskId: string | null
+  approvalId: string
+}
+
+export interface CommandFailedNotice {
+  agentId: string
+  code: string
+  message: string
+}
+
+export type ApprovalRequiredListener = (notice: ApprovalRequiredNotice) => void
+export type CommandFailedListener = (notice: CommandFailedNotice) => void
+
+/** generateText's own ceiling; also PROFILE_HARD_LIMITS.timeoutMs. */
+const MAX_RUN_TIMEOUT_MS = 60 * 60 * 1000
+const MAX_RUN_OUTPUT_BYTES = 256 * 1024
+const APPROVAL_ID = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * Trusted input for an agent bound to one dispatch attempt (see
+ * AgentFactory.spawnTaskAgent). Main-process only.
+ */
+export type SpawnTaskAgentRequest = SpawnTaskAgentInput
+
+function pendingApprovalId(error: unknown): string | null {
+  if (!(error instanceof ForgeErrorImpl) || error.code !== 'APPROVAL_REQUIRED') return null
+  const approvalId = error.details?.approvalId
+  return typeof approvalId === 'string' && APPROVAL_ID.test(approvalId) ? approvalId : null
 }
 
 export class AgentRuntime {
@@ -52,6 +103,10 @@ export class AgentRuntime {
   private readonly executionService?: LocalExecutionService
   private readonly commandPolicy?: CommandPolicy
   private readonly parentByAgent = new Map<string, string | undefined>()
+  private readonly runWatchdogMs: number
+  private readonly approvalWaitTtlMs: number
+  private readonly approvalListeners = new Set<ApprovalRequiredListener>()
+  private readonly commandFailureListeners = new Set<CommandFailedListener>()
 
   constructor(
     private readonly repositories: Repositories,
@@ -68,6 +123,38 @@ export class AgentRuntime {
     this.worktreeManager = config.worktreeManager
     this.executionService = config.executionService
     this.commandPolicy = config.commandPolicy
+    this.runWatchdogMs = Math.max(10, config.runWatchdogMs ?? 1_000)
+    this.approvalWaitTtlMs = Math.max(1, config.approvalWaitTtlMs ?? 15 * 60 * 1000)
+  }
+
+  /**
+   * Spawns the running agent instance for one dispatch attempt. The global
+   * and per-workflow agent caps apply exactly as for spawn(); a task agent is
+   * always a root agent (no parent, recursion depth 0).
+   */
+  async spawnForTask(input: SpawnTaskAgentRequest): Promise<Agent> {
+    if (this.registry.countActive() >= this.maxConcurrentAgents) {
+      throw new ForgeErrorImpl('CONFLICT', 'Global agent concurrency limit reached.', {
+        limit: this.maxConcurrentAgents,
+      })
+    }
+    if (this.registry.countActive(input.workflowId) >= this.maxConcurrentPerWorkflow) {
+      throw new ForgeErrorImpl('CONFLICT', 'Workflow agent concurrency limit reached.', {
+        workflowId: input.workflowId,
+        limit: this.maxConcurrentPerWorkflow,
+      })
+    }
+    const result = await this.factory.spawnTaskAgent(input)
+    // The factory may have failed stale agents of this task: refresh cached copies.
+    for (const cached of this.registry.list()) {
+      if (cached.assignedTaskId !== input.taskId || cached.id === result.agent.id) continue
+      const fresh = this.repositories.agents.getById(cached.id)
+      if (fresh) this.registry.register(fresh)
+    }
+    this.parentByAgent.set(result.agent.id, undefined)
+    this.registry.register(result.agent)
+    this.transition(result.agent.id, 'running', 'Task agent session is ready.')
+    return this.registry.require(result.agent.id)
   }
 
   async spawn(input: SpawnAgentRequest): Promise<Agent> {
@@ -193,6 +280,36 @@ export class AgentRuntime {
       if (!this.registry.get(agent.id)) this.registry.register(agent)
       stale.push(this.fail(agent.id, 'Agent heartbeat timed out.'))
     }
+    // m-3: a `waiting` agent nobody drives (e.g. left by the legacy execute()
+    // IPC path, or a crashed executor) is failed once its heartbeat is stale
+    // AND it has no live pending approval, or once it has waited longer than
+    // the approval TTL. A live AgentTaskExecutor heart-beats while waiting.
+    const pendingByAgent = new Set(
+      this.repositories.approvals
+        .listPending()
+        .filter((approval) => approval.agentId && (approval.expiresAt === null || approval.expiresAt > now))
+        .map((approval) => approval.agentId as string)
+    )
+    const seen = new Set<string>()
+    for (const candidate of [...this.registry.list(), ...this.repositories.agents.listAll()]) {
+      if (seen.has(candidate.id)) continue
+      seen.add(candidate.id)
+      const agent = this.registry.get(candidate.id) ?? candidate
+      if (agent.status !== 'waiting') continue
+      const idle = now - (agent.heartbeatAt ?? agent.createdAt)
+      if (idle <= this.heartbeatTimeoutMs) continue
+      const orphaned = !pendingByAgent.has(agent.id) || idle > this.approvalWaitTtlMs
+      if (!orphaned) continue
+      if (!this.registry.get(agent.id)) this.registry.register(agent)
+      stale.push(
+        this.fail(
+          agent.id,
+          pendingByAgent.has(agent.id)
+            ? 'Agent waited longer than the approval TTL with no live executor.'
+            : 'Agent was waiting with no pending approval and no live executor.'
+        )
+      )
+    }
     return stale
   }
 
@@ -219,41 +336,126 @@ export class AgentRuntime {
     return updated
   }
 
-  async execute(agentId: string, prompt: string): Promise<Agent> {
+  /**
+   * Prompts the agent and completes it only when the provider reports the
+   * run's TERMINAL event (finding 12). Accepting the prompt is not
+   * completion: the agent keeps using Forge tools until the run ends. If the
+   * run ends while a command approval is pending the agent stays `waiting`.
+   */
+  async execute(agentId: string, prompt: string, options: AgentRunOptions = {}): Promise<Agent> {
+    await this.run(agentId, prompt, options)
+    const current = this.registry.require(agentId)
+    return current.status === 'running' ? this.complete(agentId) : current
+  }
+
+  /**
+   * One model run of an agent. Resolves with the run's bounded text once the
+   * provider emits the terminal event for this session (idle / done); rejects
+   * on the provider's error / abort events, on `timeoutMs` (default: the
+   * agent's limit) and when `signal` aborts. Timeout and abort cancel through
+   * the provider, which rejects pending tool permissions before aborting.
+   *
+   * Never transitions the agent to `completed`: the caller decides. A failed
+   * run fails the agent unless the caller aborted it (the caller then owns
+   * the teardown). Token usage is checked while the run is in flight; an
+   * exhausted budget stops the run and fails the agent.
+   */
+  async run(agentId: string, prompt: string, options: AgentRunOptions = {}): Promise<AgentRunResult> {
     const agent = this.registry.require(agentId)
     if (!agent.modelSessionId) {
       throw new ForgeErrorImpl('NOT_FOUND', `Agent "${agentId}" has no model session.`, { agentId })
     }
+    if (agent.status === 'completed' || agent.status === 'failed' || agent.status === 'terminated') {
+      throw new ForgeErrorImpl('CONFLICT', `Agent is ${agent.status} and cannot run.`, { agentId, status: agent.status })
+    }
+    if (options.signal?.aborted) {
+      throw new ForgeErrorImpl('CONFLICT', 'Agent run was cancelled before it started.', { agentId })
+    }
+    const sessionId = agent.modelSessionId
+    const timeoutMs = Math.min(MAX_RUN_TIMEOUT_MS, Math.max(1, Math.floor(options.timeoutMs ?? agent.executionLimits.timeoutMs)))
+
+    const controller = new AbortController()
+    let budgetExceeded: string | null = null
+    const forwardAbort = () => controller.abort(options.signal?.reason)
+    options.signal?.addEventListener('abort', forwardAbort, { once: true })
+    const watchdog = setInterval(() => {
+      try {
+        this.heartbeat(agentId)
+        const total = this.sessionTokens(sessionId)
+        const budget = this.registry.require(agentId).executionLimits.tokenBudget
+        if (total > budget && budgetExceeded === null) {
+          budgetExceeded = `Token budget exceeded: ${total}/${budget}`
+          controller.abort(new Error(budgetExceeded))
+        }
+      } catch (error) {
+        this.logger.warn('agent:watchdog-failed', {
+          agentId,
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }, this.runWatchdogMs)
+    watchdog.unref?.()
 
     try {
-      if (agent.status !== 'running') this.transition(agentId, 'running')
-      await this.gateway.submitPrompt({
-        sessionId: agent.modelSessionId,
+      if (agent.status !== 'running') this.transition(agentId, 'running', 'Agent run started.')
+      const result = await this.gateway.generateText({
+        sessionId,
+        // Platform ceiling for agent sessions; the provider refuses any other binding.
+        executionProfile: 'worker',
         prompt,
         workspacePath: agent.workingDirectory,
         modelId: agent.modelConfig.modelId,
         agentId: agent.id,
         workflowId: agent.workflowId,
         taskId: agent.assignedTaskId ?? undefined,
+        timeoutMs,
+        maxOutputBytes: MAX_RUN_OUTPUT_BYTES,
+        signal: controller.signal,
       })
       this.heartbeat(agentId)
-
-      const session = this.gateway.getSession(agent.modelSessionId)
-      if (session) {
-        const record = session.record
-        const total =
-          record.inputTokens + record.outputTokens + record.cacheReadTokens + record.cacheWriteTokens
-        this.recordTokenUsage(agentId, Math.max(0, total - this.registry.require(agentId).tokensUsed))
-      }
-
-      return this.complete(agentId)
+      // Throws PERMISSION_DENIED (and fails the agent) if the final usage exceeds the budget.
+      this.recordTokenUsage(agentId, Math.max(0, this.sessionTokens(sessionId) - this.registry.require(agentId).tokensUsed))
+      return { agent: this.registry.require(agentId), text: result.text, truncated: result.truncated }
     } catch (error) {
-      const current = this.registry.require(agentId)
-      if (current.status !== 'failed' && current.status !== 'terminated') {
-        this.fail(agentId, error instanceof Error ? error.message : String(error))
+      const current = this.registry.get(agentId)
+      const callerAborted = options.signal?.aborted === true
+      if (current && current.status !== 'failed' && current.status !== 'terminated' && !callerAborted) {
+        try {
+          this.fail(agentId, budgetExceeded ?? (error instanceof Error ? error.message : String(error)))
+        } catch {
+          // A transition conflict must not mask the original error.
+        }
+      }
+      if (budgetExceeded !== null) {
+        throw new ForgeErrorImpl('PERMISSION_DENIED', 'Agent token budget exceeded.', {
+          agentId,
+          budget: this.registry.get(agentId)?.executionLimits.tokenBudget,
+          reason: budgetExceeded,
+        })
       }
       throw error
+    } finally {
+      clearInterval(watchdog)
+      options.signal?.removeEventListener('abort', forwardAbort)
     }
+  }
+
+  /** Subscribes to command approval requests raised by an agent's run_command. */
+  onApprovalRequired(listener: ApprovalRequiredListener): () => void {
+    this.approvalListeners.add(listener)
+    return () => this.approvalListeners.delete(listener)
+  }
+
+  /** Subscribes to commands that failed (and therefore failed their agent). */
+  onCommandFailed(listener: CommandFailedListener): () => void {
+    this.commandFailureListeners.add(listener)
+    return () => this.commandFailureListeners.delete(listener)
+  }
+
+  private sessionTokens(sessionId: string): number {
+    const record = this.gateway.getSession(sessionId)?.record
+    if (!record) return 0
+    return record.inputTokens + record.outputTokens + record.cacheReadTokens + record.cacheWriteTokens
   }
 
   async assignWorktree(agentId: string, worktreeId: string): Promise<Agent> {
@@ -402,6 +604,16 @@ export class AgentRuntime {
         clearInterval(heartbeatTimer)
       }
     } catch (error) {
+      // Finding 12: a command that needs human approval is NOT an agent
+      // failure. Nothing ran; the agent waits for the decision and the tool
+      // call returns a structured "approval pending" result. CommandPolicy
+      // and the approval hash binding are unchanged: only the exact approved
+      // command (same agent, task, worktree, cwd, args) can run, once.
+      const approvalId = pendingApprovalId(error)
+      if (approvalId) {
+        this.markAwaitingApproval(agentId, approvalId)
+        throw error
+      }
       const current = this.registry.get(agentId)
       if (current && current.status !== 'failed' && current.status !== 'terminated') {
         try {
@@ -410,7 +622,42 @@ export class AgentRuntime {
           // A transition conflict must not mask the original authorization/execution error.
         }
       }
+      const notice: CommandFailedNotice = {
+        agentId,
+        code: error instanceof ForgeErrorImpl ? error.code : 'INTERNAL',
+        message: error instanceof Error ? error.message : String(error),
+      }
+      for (const listener of [...this.commandFailureListeners]) {
+        try {
+          listener(notice)
+        } catch {
+          // Observers never affect the command path.
+        }
+      }
       throw error
+    }
+  }
+
+  private markAwaitingApproval(agentId: string, approvalId: string): void {
+    const current = this.registry.get(agentId)
+    if (!current || current.status === 'failed' || current.status === 'terminated' || current.status === 'completed') return
+    try {
+      if (current.status === 'running') this.transition(agentId, 'waiting', `Awaiting approval ${approvalId}.`)
+    } catch {
+      // A transition conflict must not mask the approval result.
+    }
+    const notice: ApprovalRequiredNotice = {
+      agentId,
+      workflowId: current.workflowId,
+      taskId: current.assignedTaskId,
+      approvalId,
+    }
+    for (const listener of [...this.approvalListeners]) {
+      try {
+        listener(notice)
+      } catch {
+        // Observers never affect the command path.
+      }
     }
   }
 

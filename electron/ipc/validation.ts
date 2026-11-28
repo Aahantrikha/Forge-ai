@@ -1,13 +1,33 @@
 import { z } from 'zod'
 import {
+  AcceptSuggestionRequestSchema,
   AgentIdSchema,
   ApprovalIdSchema,
+  ApprovePlanRequestSchema,
+  AssignManualRequestSchema,
+  AssignmentListRequestSchema,
+  AssignmentSuggestRequestSchema,
+  AutoAssignRequestSchema,
+  CreatePlanCommandRequestSchema,
   ExecutionKindSchema,
+  GetAssignmentPolicyRequestSchema,
   IdSchema,
+  ProfileCreateRequestSchema,
+  ProfileDuplicateRequestSchema,
+  ProfileGetRequestSchema,
+  ProfileListRequestSchema,
+  ProfileRefSchema,
+  ProfileUpdateRequestSchema,
+  RejectPlanRequestSchema,
   RendererSpawnAgentRequestSchema,
+  RevokeAssignmentRequestSchema,
+  SetAssignmentPolicyRequestSchema,
   StructuredCommandSchema,
   TaskIdSchema,
+  WorkflowDecisionRequestSchema,
   WorkflowIdSchema,
+  WorkflowListRequestSchema,
+  WorkflowRefSchema,
 } from '../../src/shared/domain'
 
 export const FilePathSchema = z.string().min(1)
@@ -142,6 +162,44 @@ export const IpcArgs = {
   executionStart: z.tuple([StartExecutionRequestSchema]),
   executionStatus: z.tuple([IdSchema]),
   executionCancel: z.tuple([IdSchema]),
+
+  // Workflow / plan channels (M5.2-H). Every request object is strict: the
+  // renderer cannot add a path, profile, model, limits, actor or policy.
+  workflowCreatePlan: z.tuple([CreatePlanCommandRequestSchema]),
+  workflowCancelPlanning: z.tuple([WorkflowRefSchema]),
+  workflowList: z.tuple([WorkflowListRequestSchema.optional()]),
+  workflowGet: z.tuple([WorkflowRefSchema]),
+  workflowGetPlan: z.tuple([WorkflowRefSchema]),
+  workflowApprovePlan: z.tuple([ApprovePlanRequestSchema]),
+  workflowRejectPlan: z.tuple([RejectPlanRequestSchema]),
+  workflowStartExecution: z.tuple([WorkflowRefSchema]),
+  workflowPause: z.tuple([WorkflowDecisionRequestSchema]),
+  workflowResume: z.tuple([WorkflowRefSchema]),
+  workflowCancel: z.tuple([WorkflowDecisionRequestSchema]),
+  workflowRenewExecutionApproval: z.tuple([WorkflowRefSchema]),
+
+  // Agent Profile channels (M5.2-H)
+  profileList: z.tuple([ProfileListRequestSchema.optional()]),
+  profileGet: z.tuple([ProfileGetRequestSchema]),
+  profileCreate: z.tuple([ProfileCreateRequestSchema]),
+  profileUpdate: z.tuple([ProfileUpdateRequestSchema]),
+  profileDuplicate: z.tuple([ProfileDuplicateRequestSchema]),
+  profileArchive: z.tuple([ProfileRefSchema]),
+  profileVersions: z.tuple([ProfileRefSchema]),
+
+  // Task assignment channels (M5.2-H)
+  assignmentSuggest: z.tuple([AssignmentSuggestRequestSchema]),
+  assignmentAssignManual: z.tuple([AssignManualRequestSchema]),
+  assignmentAcceptSuggestion: z.tuple([AcceptSuggestionRequestSchema]),
+  assignmentAutoAssign: z.tuple([AutoAssignRequestSchema]),
+  assignmentSetPolicy: z.tuple([SetAssignmentPolicyRequestSchema]),
+  assignmentGetPolicy: z.tuple([GetAssignmentPolicyRequestSchema]),
+  assignmentRevoke: z.tuple([RevokeAssignmentRequestSchema]),
+  assignmentList: z.tuple([AssignmentListRequestSchema]),
+
+  // Project channels (M5.2-H): no arguments; the path comes from the native picker in main.
+  projectList: z.tuple([]),
+  projectRegister: z.tuple([]),
 } as const
 
 export class IpcValidationError extends Error {

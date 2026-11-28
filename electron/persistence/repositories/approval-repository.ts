@@ -111,14 +111,29 @@ export class ApprovalRepository {
   }
 
   decide(id: string, status: ApprovalStatus, decidedBy: string, note: string | null, expectedHash: string): Approval | null {
-    const approval = this.getById(id)
-    if (!approval || approval.status !== 'pending') return approval
-    if (approval.actionPayloadHash !== expectedHash) return approval
+    return this.decideIfPending(id, status, decidedBy, note, expectedHash).approval
+  }
+
+  /**
+   * Compare-and-set decision (review R-4): writes only while the row is still
+   * `pending` with the expected payload hash. `changed` is false when nothing
+   * was written (not pending any more, hash mismatch, or a lost race); the
+   * returned approval is then the current, unchanged row.
+   */
+  decideIfPending(
+    id: string,
+    status: ApprovalStatus,
+    decidedBy: string,
+    note: string | null,
+    expectedHash: string
+  ): { approval: Approval | null; changed: boolean } {
     const timestamp = now()
-    this.store.db
-      .prepare('UPDATE approvals SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?, updated_at = ? WHERE id = ?')
-      .run(status, decidedBy, note, timestamp, timestamp, id)
-    return this.getById(id)
+    const result = this.store.db
+      .prepare(
+        "UPDATE approvals SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND action_payload_hash = ?"
+      )
+      .run(status, decidedBy, note, timestamp, timestamp, id, expectedHash)
+    return { approval: this.getById(id), changed: result.changes > 0 }
   }
 
   /** Atomically marks an approved decision as used so it cannot be replayed. */
@@ -128,6 +143,34 @@ export class ApprovalRepository {
       .run(now(), id, expectedHash)
     if (result.changes === 0) return this.getById(id)
     return this.getById(id)
+  }
+
+  /**
+   * Revokes an APPROVED, not yet used decision (status -> cancelled) so it can
+   * no longer authorize anything. Bound to the expected action hash.
+   */
+  revoke(id: string, expectedHash: string, note: string | null): Approval | null {
+    const timestamp = now()
+    this.store.db
+      .prepare(
+        "UPDATE approvals SET status = 'cancelled', decision_note = COALESCE(?, decision_note), updated_at = ? WHERE id = ? AND status = 'approved' AND action_payload_hash = ?"
+      )
+      .run(note, timestamp, id, expectedHash)
+    return this.getById(id)
+  }
+
+  /**
+   * Additive (task F, R12): marks a pending or approved decision `expired`
+   * because its bound state went stale. Returns null if it was neither.
+   */
+  invalidate(id: string, note: string): Approval | null {
+    const timestamp = now()
+    const result = this.store.db
+      .prepare(
+        "UPDATE approvals SET status = 'expired', decision_note = COALESCE(decision_note, ?), updated_at = ? WHERE id = ? AND status IN ('pending','approved')"
+      )
+      .run(note, timestamp, id)
+    return result.changes > 0 ? this.getById(id) : null
   }
 
   expirePastDue(timestamp: number): number {

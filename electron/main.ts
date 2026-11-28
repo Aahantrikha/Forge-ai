@@ -14,8 +14,13 @@ import { AgentRuntime } from './agents/agent-runtime'
 import { LocalExecutionService } from './execution/local-execution-service'
 import { WorktreeManager } from './execution/worktree-manager'
 import { IpcArgs, validateArgs } from './ipc/validation'
+import { registerWorkflowIpc } from './ipc/workflow-ipc'
+import { createWorkflowServices } from './orchestration/workflow-services'
+import { isPlannerProviderEvent } from './orchestration/create-plan-command'
+import { createDialogConfirmation } from './orchestration/human-confirmation'
 import { ModelGateway } from './models/model-gateway'
 import { ProviderRegistry } from './models/provider-registry'
+import { OpencodeRuntime, securityRecordToEvent } from './opencode/opencode-runtime'
 import { TrustedSpawnRequestBuilder } from './orchestration/trusted-spawn-request-builder'
 import { ApprovalService } from './security/approval-service'
 import { promptForApproval } from './security/approval-prompt'
@@ -90,9 +95,32 @@ const modelGateway = new ModelGateway(
   forge.events,
   forge.logger
 )
-modelGateway.getRegistry().register(new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event)))
+// M5.2-G: Forge owns its OpenCode server. Credentials, the permission mediator
+// and Forge-owned tools all live here in the main process; the renderer never
+// sees them. This is application-level enforcement, not OS sandboxing.
+const opencodeRuntime = new OpencodeRuntime({
+  rootDirectory: path.join(userDataPath, 'opencode'),
+  repositories: forge.repositories,
+  recordSecurity: (record) => {
+    forge.logger.warn('security:opencode', {
+      kind: record.kind,
+      permission: record.permission,
+      profile: record.binding?.profile ?? null,
+      agentId: record.binding?.agentId ?? null,
+    })
+    forge.events.emit(securityRecordToEvent(record))
+  },
+})
+modelGateway
+  .getRegistry()
+  .register(new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event), opencodeRuntime))
 const agentService = new AgentService(() => win, modelGateway, chatHistoryService)
-modelGateway.setEventSink((event) => agentService.broadcastEvent(event))
+modelGateway.setEventSink((event) => {
+  // Planner sessions (workflow-bound, no agent) stream raw model output that
+  // must never reach the renderer: only the validated, persisted plan does.
+  if (isPlannerProviderEvent(event)) return
+  agentService.broadcastEvent(event)
+})
 const agentRegistry = new AgentRegistry()
 const agentFactory = new AgentFactory(forge.repositories, modelGateway, forge.events, forge.logger)
 const trustedSpawnRequestBuilder = new TrustedSpawnRequestBuilder(forge.repositories)
@@ -102,6 +130,20 @@ const trustedSpawnRequestBuilder = new TrustedSpawnRequestBuilder(forge.reposito
 const artifactDirectory = path.join(userDataPath, 'artifacts')
 const approvalService = new ApprovalService(forge.repositories, forge.events)
 const commandPolicy = new CommandPolicy(approvalService)
+// M5.2-H: trusted create-plan, plan review/approval (bound to E1's
+// PlanApprovalGate), profiles and assignments. Seeds built-in profiles and
+// fails planning runs orphaned by a previous process (both idempotent).
+// Plan approval, execution start and running-workflow assignment changes are
+// confirmed by the human in a native dialog owned by main (same model as the
+// approval:required flow below); the renderer can only ask.
+const workflowServices = createWorkflowServices({
+  context: forge,
+  gateway: modelGateway,
+  confirmation: createDialogConfirmation(
+    (options, parent) => (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options)),
+    () => (win && !win.isDestroyed() ? win : null)
+  ),
+})
 const worktreeManager = new WorktreeManager({
   repositories: forge.repositories,
   events: forge.events,
@@ -131,6 +173,9 @@ const agentRuntime = new AgentRuntime(
     commandPolicy,
   }
 )
+// Agent commands requested through the Forge run_command tool take the same
+// CommandPolicy -> ApprovalService -> LocalExecutionService path as every other command.
+opencodeRuntime.setCommandRunner((agentId, command, options) => agentRuntime.runCommand(agentId, command, options))
 const heartbeatSweep = setInterval(() => agentRuntime.sweepStale(), 30_000)
 forge.events.on('*', (event) => win?.webContents.send(IpcChannels.forgeEvent, event))
 
@@ -153,6 +198,16 @@ forge.events.on('approval:required', (event) => {
       debugLog(`approval prompt failed: ${error instanceof Error ? error.message : String(error)}`)
     })
 })
+
+function isSameDirectory(a: string, b: string): boolean {
+  try {
+    const left = fs.realpathSync.native(path.resolve(a))
+    const right = fs.realpathSync.native(path.resolve(b))
+    return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+  } catch {
+    return false
+  }
+}
 
 function registerIpcHandlers() {
   // Application info (used by the settings screen + status bar).
@@ -217,7 +272,13 @@ function registerIpcHandlers() {
   })
   ipcMain.handle(IpcChannels.agentCreateSession, (_event, ...args: unknown[]) => {
     const [agentId, options] = validateArgs(IpcArgs.createSession, args, IpcChannels.agentCreateSession)
-    return agentService.createSession(agentId, options)
+    // The chat session's readable root is the workspace main itself has open,
+    // never an arbitrary directory named by the renderer.
+    const current = workspaceService.getWorkspaceInfo()
+    if (!current || !isSameDirectory(current.path, options.workspacePath)) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'Chat sessions can only be created for the open workspace.')
+    }
+    return agentService.createSession(agentId, { ...options, workspacePath: current.path })
   })
   ipcMain.handle(IpcChannels.agentSubmitPrompt, (_event, ...args: unknown[]) => {
     const [agentId, options] = validateArgs(IpcArgs.submitPrompt, args, IpcChannels.agentSubmitPrompt)
@@ -320,6 +381,18 @@ function registerIpcHandlers() {
   ipcMain.handle(IpcChannels.executionCancel, (_event, ...args: unknown[]) => {
     const [executionId] = validateArgs(IpcArgs.executionCancel, args, IpcChannels.executionCancel)
     agentRuntime.cancelExecution(executionId)
+  })
+
+  // Workflow / plan / profile / assignment / project channels (M5.2-H). Each
+  // channel has an explicit handler with a strict zod tuple (IpcArgs) and
+  // structured ForgeError mapping; see electron/ipc/workflow-ipc.ts.
+  registerWorkflowIpc(ipcMain, {
+    services: workflowServices,
+    repositories: forge.repositories,
+    // Project registration reuses the workspace folder-picker flow; the
+    // renderer never sends a raw path.
+    pickProjectDirectory: async () => (await workspaceService.openFolder())?.workspace.path ?? null,
+    log: (event, fields) => forge.logger.warn(event, fields),
   })
 }
 
@@ -478,6 +551,7 @@ function createWindow() {
 // explicitly with Cmd + Q.
 app.on('window-all-closed', () => {
   clearInterval(heartbeatSweep)
+  void workflowServices.dispose()
   workspaceService.dispose()
   void agentService.dispose()
   localExecutionService.dispose()

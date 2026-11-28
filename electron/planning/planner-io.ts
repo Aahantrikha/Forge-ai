@@ -51,7 +51,14 @@ export type PlannerParseErrorReason =
 
 export interface PlannerParseError {
   reason: PlannerParseErrorReason
+  /** Human-readable diagnostics. May quote model-chosen text: main-process logs only. */
   issues: string[]
+  /**
+   * Model-free diagnostics: `<schema path>: <zod issue code>` or a fixed
+   * category. Never contains model-chosen text, so it is the only form that
+   * may be persisted, emitted as an event or sent to the renderer (M5.2-H).
+   */
+  codes?: string[]
 }
 
 export type PlannerParseResult =
@@ -83,6 +90,35 @@ function zodIssues(error: z.ZodError): string[] {
       const path = issue.path.map((part) => String(part)).join('.')
       return path ? `${path}: ${issue.message}` : issue.message
     })
+  )
+}
+
+const SAFE_PATH_SEGMENT = /^(?:\d{1,6}|[A-Za-z][A-Za-z0-9]{0,63})$/
+
+/** `<path>: <code>` only. Path segments outside a strict charset are replaced by `?`. */
+export function zodIssueCodes(error: z.ZodError): string[] {
+  return boundedIssues(
+    error.issues.map((issue) => {
+      const path = issue.path.map((part) => (SAFE_PATH_SEGMENT.test(String(part)) ? String(part) : '?')).join('.')
+      return `${path || 'output'}: ${issue.code}`
+    })
+  )
+}
+
+const DEPENDENCY_ISSUE_CODES: Array<[RegExp, string]> = [
+  [/^Duplicate task id /, 'tasks: duplicate_task_id'],
+  [/ lists dependency .* more than once\.$/, 'tasks.dependencies: duplicate_dependency'],
+  [/ depends on itself\.$/, 'tasks.dependencies: self_dependency'],
+  [/ depends on missing task /, 'tasks.dependencies: missing_dependency'],
+  [/ depends on cross-workflow task /, 'tasks.dependencies: cross_workflow_dependency'],
+  [/ belongs to workflow /, 'tasks: wrong_workflow'],
+  [/^Dependency cycle detected/, 'tasks.dependencies: dependency_cycle'],
+]
+
+/** Maps dependency-validation messages (which quote task ids) to fixed categories. */
+export function dependencyIssueCodes(issues: readonly string[]): string[] {
+  return boundedIssues(
+    issues.map((issue) => DEPENDENCY_ISSUE_CODES.find(([pattern]) => pattern.test(issue))?.[1] ?? 'tasks: invalid_dependency_graph')
   )
 }
 
@@ -368,28 +404,28 @@ export function parsePlannerOutput(input: PlannerParseInput): PlannerParseResult
   if (!createdAt.success) {
     return {
       ok: false,
-      error: { reason: 'invalid_input', issues: boundedIssues([`createdAt: ${createdAt.error.issues[0]?.message ?? 'invalid timestamp'}`]) },
+      error: { reason: 'invalid_input', issues: boundedIssues([`createdAt: ${createdAt.error.issues[0]?.message ?? 'invalid timestamp'}`]), codes: ['createdAt: invalid_input'] },
     }
   }
 
   if (input.truncated) {
     return {
       ok: false,
-      error: { reason: 'truncated_output', issues: [`Model output was truncated at ${config.maxOutputBytes} bytes.`] },
+      error: { reason: 'truncated_output', issues: [`Model output was truncated at ${config.maxOutputBytes} bytes.`], codes: ['output: truncated_output'] },
     }
   }
 
   if (Buffer.byteLength(input.rawOutput, 'utf8') > config.maxOutputBytes) {
     return {
       ok: false,
-      error: { reason: 'output_too_large', issues: [`Model output exceeds ${config.maxOutputBytes} bytes.`] },
+      error: { reason: 'output_too_large', issues: [`Model output exceeds ${config.maxOutputBytes} bytes.`], codes: ['output: output_too_large'] },
     }
   }
 
   if (hasDuplicateJsonKeys(input.rawOutput)) {
     return {
       ok: false,
-      error: { reason: 'duplicate_json_key', issues: ['Model output contains duplicate JSON object keys.'] },
+      error: { reason: 'duplicate_json_key', issues: ['Model output contains duplicate JSON object keys.'], codes: ['output: duplicate_json_key'] },
     }
   }
 
@@ -397,15 +433,15 @@ export function parsePlannerOutput(input: PlannerParseInput): PlannerParseResult
   try {
     parsed = JSON.parse(input.rawOutput) as unknown
   } catch {
-    return { ok: false, error: { reason: 'malformed_json', issues: ['Model output is not valid JSON.'] } }
+    return { ok: false, error: { reason: 'malformed_json', issues: ['Model output is not valid JSON.'], codes: ['output: malformed_json'] } }
   }
 
   const output = plannerOutputSchema(config).safeParse(parsed)
   if (!output.success) {
-    return { ok: false, error: { reason: 'invalid_output', issues: zodIssues(output.error) } }
+    return { ok: false, error: { reason: 'invalid_output', issues: zodIssues(output.error), codes: zodIssueCodes(output.error) } }
   }
   if (output.data.goal !== goal) {
-    return { ok: false, error: { reason: 'goal_mismatch', issues: ['Model output changed the supplied user goal.'] } }
+    return { ok: false, error: { reason: 'goal_mismatch', issues: ['Model output changed the supplied user goal.'], codes: ['goal: goal_mismatch'] } }
   }
 
   const candidate: PlanArtifact = {
@@ -420,7 +456,7 @@ export function parsePlannerOutput(input: PlannerParseInput): PlannerParseResult
 
   const validation = validatePlanArtifact(candidate)
   if (!validation.valid) {
-    return { ok: false, error: { reason: 'invalid_plan', issues: boundedIssues(validation.issues) } }
+    return { ok: false, error: { reason: 'invalid_plan', issues: boundedIssues(validation.issues), codes: dependencyIssueCodes(validation.issues) } }
   }
 
   return {

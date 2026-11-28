@@ -51,12 +51,15 @@ export class PlanningEngineError extends ForgeErrorImpl {
   readonly stage: PlanningEngineFailureReason
   readonly reason: PlanningEngineFailureReason
   readonly issues: string[]
+  /** Model-free diagnostics (schema path + code, or fixed categories). Safe to persist/emit. */
+  readonly codes: string[]
 
   constructor(
     code: ForgeErrorCode,
     stage: PlanningEngineFailureReason,
     issues: Iterable<string>,
-    details: Record<string, unknown> = {}
+    details: Record<string, unknown> = {},
+    codes: Iterable<string> = [`${stage}: ${code.toLowerCase()}`]
   ) {
     const bounded = boundedPlanningIssues(issues)
     super(code, `Planning failed during ${stage}.`, {
@@ -68,6 +71,7 @@ export class PlanningEngineError extends ForgeErrorImpl {
     this.stage = stage
     this.reason = stage
     this.issues = bounded
+    this.codes = boundedPlanningIssues(codes)
   }
 }
 
@@ -101,9 +105,13 @@ function dependencyError(error: unknown, stage: PlanningEngineFailureReason): Pl
 }
 
 function parserError(error: PlannerParseError): PlanningEngineError {
-  return new PlanningEngineError('PROVIDER_ERROR', 'invalid_model_output', error.issues, {
-    parserReason: error.reason,
-  })
+  return new PlanningEngineError(
+    'PROVIDER_ERROR',
+    'invalid_model_output',
+    error.issues,
+    { parserReason: error.reason },
+    error.codes ?? [`output: ${error.reason}`]
+  )
 }
 
 /**
@@ -165,6 +173,9 @@ export class PlanningEngine {
     try {
       generated = await this.dependencies.gateway.generateText({
         sessionId: request.sessionId,
+        // Deny-all ceiling: a chat or worker session handed to the planner is
+        // refused before any prompt is sent, so planning can never run with tools.
+        executionProfile: 'planner',
         prompt,
         workflowId: request.workflowId,
         maxOutputBytes: this.config.maxOutputBytes,

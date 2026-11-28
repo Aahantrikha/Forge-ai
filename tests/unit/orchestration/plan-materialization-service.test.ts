@@ -196,23 +196,27 @@ describe('PlanMaterializationService', () => {
   it('derives deterministic artifact and event IDs from accepted plan content', () => {
     let first: { artifactId: string; eventIds: string[] } | undefined
     let second: { artifactId: string; eventIds: string[] } | undefined
+    // The status change is the guarded planning -> awaiting_approval transition
+    // (WorkflowRepository.transitionStatus), which writes its own audit event
+    // exactly once; the materializer's own events stay deterministic.
+    const materializerEventIds = (context: Parameters<Parameters<typeof withTempContext>[0]>[0], workflowId: string) => {
+      const events = context.repositories.events.listByWorkflow(workflowId)
+      const transitions = events.filter((event) => event.type === 'workflow:updated')
+      expect(transitions).toHaveLength(1)
+      expect(transitions[0].payload).toMatchObject({ status: 'awaiting_approval', from: 'planning' })
+      return events.filter((event) => event.type !== 'workflow:updated').map((event) => event.eventId)
+    }
 
     withTempContext((context) => {
       const workflow = createWorkflow(context, 'wf-fixed-materialization')
       const result = context.planMaterializer.materialize(input(makePlan(workflow.id)))
-      first = {
-        artifactId: result.planArtifactId,
-        eventIds: context.repositories.events.listByWorkflow(workflow.id).map((event) => event.eventId),
-      }
+      first = { artifactId: result.planArtifactId, eventIds: materializerEventIds(context, workflow.id) }
     })
 
     withTempContext((context) => {
       const workflow = createWorkflow(context, 'wf-fixed-materialization')
       const result = context.planMaterializer.materialize(input(makePlan(workflow.id)))
-      second = {
-        artifactId: result.planArtifactId,
-        eventIds: context.repositories.events.listByWorkflow(workflow.id).map((event) => event.eventId),
-      }
+      second = { artifactId: result.planArtifactId, eventIds: materializerEventIds(context, workflow.id) }
     })
 
     expect(first!.artifactId).toBe(second!.artifactId)
@@ -421,7 +425,8 @@ describe('PlanMaterializationService', () => {
       const baseWorkflows = context.repositories.workflows
       const failingWorkflows = Object.create(Object.getPrototypeOf(baseWorkflows)) as typeof baseWorkflows
       Object.assign(failingWorkflows, baseWorkflows)
-      failingWorkflows.update = () => {
+      // The status write is the guarded transition (planning -> awaiting_approval).
+      failingWorkflows.transitionStatus = () => {
         throw new Error('secret C:\\private\\workflow')
       }
       const service = new PlanMaterializationService({
