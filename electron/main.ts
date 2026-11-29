@@ -519,9 +519,9 @@ function shutdown(): Promise<void> {
     activityRouter.dispose()
 
     const pipeline = pipelineServices.dispose()
-    localExecutionService.dispose()
     const steps = Promise.allSettled([
       pipeline,
+      localExecutionService.dispose(),
       workspaceService.dispose(),
       agentService.dispose(),
       opencodeRuntime.dispose(),
@@ -542,7 +542,7 @@ function shutdown(): Promise<void> {
       return
     }
     // A rejected pipeline or resource shutdown cannot prove it drained.
-    if (settled.slice(0, 4).some((result) => result.status === 'rejected')) {
+    if (settled.slice(0, 5).some((result) => result.status === 'rejected')) {
       opencodeRuntime.forceStop('Forge shutdown failed.')
       debugLog('A resource failed to shut down cleanly.')
       return
