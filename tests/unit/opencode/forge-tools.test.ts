@@ -181,6 +181,26 @@ describe('path normalization', () => {
 })
 
 describe('worker communication', () => {
+  it('pages all messages in the authenticated worker inbox', () =>
+    withWorker(async ({ run, context, root }) => {
+      context.repositories.agents.create({
+        id: 'page-sender', workflowId: 'w1', role: 'reviewer', systemInstructions: '',
+        modelConfig: { providerId: 'opencode', modelId: 'test' }, workingDirectory: root,
+      })
+      for (let i = 0; i < 51; i++) {
+        context.repositories.messages.create({
+          workflowId: 'w1', senderId: 'page-sender', receiverId: 'agent-1',
+          type: 'handoff', content: `Handoff ${i}`,
+        })
+      }
+      const first = JSON.parse(await run('read_messages', { cursor: 0 }))
+      expect(first.messages).toHaveLength(50)
+      expect(first.hasMore).toBe(true)
+      const second = JSON.parse(await run('read_messages', { cursor: first.cursor }))
+      expect(second.messages.map((message: { content: string }) => message.content)).toEqual(['Handoff 50'])
+      expect(second.hasMore).toBe(false)
+    }, { tools: ['read_messages'] }))
+
   it('delivers an unaddressed message to workers on other tasks in the same workflow', () =>
     withWorker(async ({ run, context, root }) => {
       const senderTask = context.repositories.tasks.create({ workflowId: 'w1', objective: 'Sender task', taskType: 'coding' })
@@ -197,9 +217,12 @@ describe('worker communication', () => {
         providerSessionId: 'ses_receiver', profile: 'worker', directory: root, toolRoot: null,
         agentId: 'agent-2', workflowId: 'w1', taskId: receiverTask.id,
       })
-      expect(JSON.parse(received)).toEqual([expect.objectContaining({
-        senderId: 'agent-1', receiverId: null, taskId: null, content: 'Coordinate the integration.',
+      expect(JSON.parse(received).messages).toEqual([expect.objectContaining({
+        senderId: 'agent-1', receiverId: null, taskId: senderTask.id, content: 'Coordinate the integration.',
       })])
+      expect(context.repositories.messages.listByTask('w1', senderTask.id)).toEqual([
+        expect.objectContaining({ content: 'Coordinate the integration.' }),
+      ])
     }, { tools: ['send_message', 'read_messages'] }))
 
   it('records messages from the authenticated worker and refuses caller-supplied identity or cross-workflow receivers', () =>
@@ -246,7 +269,7 @@ describe('worker communication', () => {
         workflowId: 'w1',
         taskId: null,
       })
-      expect(JSON.parse(received)).toEqual([expect.objectContaining({ senderId: 'agent-1', receiverId: 'agent-2', content: 'Review the parser results.' })])
+      expect(JSON.parse(received).messages).toEqual([expect.objectContaining({ senderId: 'agent-1', receiverId: 'agent-2', content: 'Review the parser results.' })])
       const privateToOther = await receiverExecutor.execute('read_messages', {}, {
         providerSessionId: 'ses_other',
         profile: 'worker',
@@ -256,7 +279,13 @@ describe('worker communication', () => {
         workflowId: 'w1',
         taskId: null,
       })
-      expect(JSON.parse(privateToOther)).toEqual([])
+      expect(JSON.parse(privateToOther).messages).toEqual([])
+      context.repositories.messages.closeInbox('agent-2')
+      await expect(run('send_message', { receiverId: 'agent-2', type: 'handoff', content: 'After final poll.' }))
+        .rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      context.repositories.agents.update('agent-3', { status: 'completed' })
+      await expect(run('send_message', { receiverId: 'agent-3', type: 'handoff', content: 'Too late.' }))
+        .rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
       expect(context.repositories.messages.listByWorkflow('w1')).toHaveLength(1)
     })
   )

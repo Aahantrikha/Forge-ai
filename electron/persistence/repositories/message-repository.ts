@@ -18,6 +18,14 @@ interface MessageRow {
   created_at: number
 }
 
+interface CursorMessageRow extends MessageRow { cursor: number }
+
+export interface AgentMessagePage {
+  messages: AgentMessage[]
+  cursor: number
+  hasMore: boolean
+}
+
 function map(row: MessageRow): AgentMessage {
   return AgentMessageSchema.parse({
     id: row.id,
@@ -33,7 +41,18 @@ function map(row: MessageRow): AgentMessage {
 }
 
 export class MessageRepository {
+  private readonly closedInboxes = new Set<string>()
+
   constructor(private readonly store: ForgeDatabase) {}
+
+  /** Called synchronously after the final inbox poll, before commit can yield. */
+  closeInbox(agentId: string): void {
+    this.closedInboxes.add(agentId)
+  }
+
+  isInboxClosed(agentId: string): boolean {
+    return this.closedInboxes.has(agentId)
+  }
 
   create(input: CreateMessageInput): AgentMessage {
     const id = input.id ?? newId()
@@ -87,8 +106,8 @@ export class MessageRepository {
     ).map(map)
   }
 
-  /** Direct messages to this worker plus workflow/task broadcasts, newest 50 in chronological display order. */
-  listVisibleToAgent(agentId: string, workflowId: string, taskId: string | null, limit = 50): AgentMessage[] {
+  /** Direct messages to this worker plus workflow broadcasts, newest 50 in chronological display order. */
+  listVisibleToAgent(agentId: string, workflowId: string, _taskId: string | null, limit = 50): AgentMessage[] {
     const boundedLimit = Math.max(1, Math.min(50, Math.floor(limit)))
     return (
       this.store.db
@@ -96,12 +115,37 @@ export class MessageRepository {
           SELECT * FROM agent_messages
           WHERE workflow_id = ? AND (
             receiver_id = ? OR
-            (receiver_id IS NULL AND (task_id IS NULL OR task_id = ?))
+            receiver_id IS NULL
           )
           ORDER BY created_at DESC, rowid DESC
           LIMIT ?
         `)
-        .all(workflowId, agentId, taskId, boundedLimit) as MessageRow[]
+        .all(workflowId, agentId, boundedLimit) as MessageRow[]
     ).map(map).reverse()
+  }
+
+  /** Stable insertion cursor for messages visible before a worker turn begins. */
+  latestVisibleCursor(agentId: string, workflowId: string): number {
+    const row = this.store.db.prepare(`
+      SELECT COALESCE(MAX(rowid), 0) AS cursor FROM agent_messages
+      WHERE workflow_id = ? AND (receiver_id = ? OR receiver_id IS NULL)
+    `).get(workflowId, agentId) as { cursor: number }
+    return row.cursor
+  }
+
+  /** Chronological inbox page; cursor belongs to this agent and workflow only. */
+  listVisiblePage(agentId: string, workflowId: string, cursor = 0, limit = 50): AgentMessagePage {
+    const boundedLimit = Math.max(1, Math.min(50, Math.floor(limit)))
+    const rows = this.store.db.prepare(`
+      SELECT rowid AS cursor, * FROM agent_messages
+      WHERE workflow_id = ? AND rowid > ? AND (receiver_id = ? OR receiver_id IS NULL)
+      ORDER BY rowid ASC LIMIT ?
+    `).all(workflowId, cursor, agentId, boundedLimit + 1) as CursorMessageRow[]
+    const page = rows.slice(0, boundedLimit)
+    return {
+      messages: page.map(map),
+      cursor: page.length > 0 ? page[page.length - 1].cursor : cursor,
+      hasMore: rows.length > boundedLimit,
+    }
   }
 }

@@ -61,6 +61,44 @@ describe('AgentTaskExecutor: run lifecycle and Forge-owned commit', () => {
     expect(result.summary).toContain('Handled the handoff.')
   }, 60_000)
 
+  it('pages every handoff when more than 50 messages arrive in one turn', async () => {
+    const h = await harness()
+    const profile = h.createProfile({ toolPermissions: ['read_file', 'read_messages'] })
+    h.addTask({ id: 'task-overflow', fileOwnership: ['src/**'] })
+    h.assign('task-overflow', profile.id)
+    const sender = h.context.repositories.agents.create({
+      id: 'overflow-sender', workflowId: h.workflowId, role: 'backend', systemInstructions: '',
+      modelConfig: { providerId: 'scripted', modelId: MODEL_A },
+      assignedTaskId: 'task-overflow', workingDirectory: h.repo.root,
+    })
+    h.provider.script('task-overflow', async (ctx) => {
+      if (ctx.round === 0) {
+        for (let i = 0; i < 51; i++) {
+          h.context.repositories.messages.create({
+            workflowId: h.workflowId, senderId: sender.id, receiverId: ctx.agentId,
+            taskId: 'task-overflow', type: 'handoff', content: `Message ${i}`,
+          })
+        }
+        return 'First turn finished.'
+      }
+      expect(ctx.prompt).toContain('forge_read_messages with cursor')
+      if (ctx.round === 1) {
+        const first = h.context.repositories.messages.listVisiblePage(ctx.agentId, h.workflowId, 0)
+        expect(first.messages).toHaveLength(50)
+        expect(first.hasMore).toBe(true)
+        const second = h.context.repositories.messages.listVisiblePage(ctx.agentId, h.workflowId, first.cursor)
+        expect(second.messages).toHaveLength(1)
+        expect(second.messages[0].content).toBe('Message 50')
+        expect(second.hasMore).toBe(false)
+      }
+      return 'Handled the handoffs.'
+    })
+    const { input } = await h.prepareAttempt('task-overflow')
+    const result = await h.executor.start(input)
+    expect(result.summary).toContain('Handled the handoffs.')
+    expect(h.provider.prompts).toHaveLength(3)
+  }, 60_000)
+
   it('keeps the agent usable for many tool calls until the terminal event, then commits on the task branch', async () => {
     const h = await harness()
     const profile = h.createProfile({ systemInstructions: 'SNAPSHOT-INSTRUCTIONS-1' })

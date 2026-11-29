@@ -407,14 +407,21 @@ export class ForgeToolExecutor {
       if (!receiver || receiver.workflowId !== sender.workflowId || receiver.id === sender.id) {
         throw denied('Receiver must be another agent in the same workflow.')
       }
+      if (receiver.status === 'completed' || receiver.status === 'failed' || receiver.status === 'terminated') {
+        throw denied('Receiver is terminal and cannot read a direct message.')
+      }
+      if (this.options.repositories.messages.isInboxClosed(receiver.id)) {
+        throw denied('Receiver has finished its inbox and cannot read a direct message.')
+      }
     }
     const message = this.options.repositories.messages.create({
       workflowId: sender.workflowId,
       senderId: sender.id,
       receiverId: receiverId ?? null,
       type,
-      // An unaddressed message must reach peers on other tasks in this workflow.
-      taskId: receiverId ? taskId : null,
+      // Preserve the originating task for the human timeline; broadcasts are
+      // made workflow-visible by the inbox query, regardless of this task ID.
+      taskId,
       content,
       correlationId: correlationId ?? null,
     })
@@ -441,8 +448,8 @@ export class ForgeToolExecutor {
       const task = this.options.repositories.tasks.getById(taskId)
       if (!task || task.workflowId !== agent.workflowId) throw denied('Worker task is outside its workflow.')
     }
-    const messages = this.options.repositories.messages.listVisibleToAgent(agent.id, agent.workflowId, taskId)
-    return JSON.stringify(messages)
+    const page = this.options.repositories.messages.listVisiblePage(agent.id, agent.workflowId, parsed.data.cursor ?? 0)
+    return JSON.stringify(page)
   }
 
   private resolveScope(binding: SessionBinding): Scope {

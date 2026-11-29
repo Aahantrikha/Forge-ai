@@ -47,8 +47,8 @@ export const SendAgentMessageToolArgsSchema = z.object({
 }).strict()
 export type SendAgentMessageToolArgs = z.infer<typeof SendAgentMessageToolArgsSchema>
 
-/** Receivers cannot select another agent, workflow, task or pagination scope. */
-export const ReadAgentMessagesToolArgsSchema = z.object({}).strict()
+/** A cursor pages only through the authenticated worker's own inbox. */
+export const ReadAgentMessagesToolArgsSchema = z.object({ cursor: z.number().int().nonnegative().optional() }).strict()
 
 export const ListAgentMessagesRequestSchema = z.object({
   workflowId: WorkflowIdSchema,

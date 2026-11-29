@@ -73,8 +73,12 @@ const TOOL_DEFINITIONS: Record<ForgeToolName, { description: string; inputSchema
     },
   },
   read_messages: {
-    description: 'Read up to 50 recent messages addressed to you, plus workflow and task broadcasts. Forge supplies your identity and scope.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Read your scoped inbox in chronological pages. Pass the returned cursor until hasMore is false. Forge supplies your identity and workflow scope.',
+    inputSchema: {
+      type: 'object',
+      properties: { cursor: { type: 'integer', minimum: 0 } },
+      additionalProperties: false,
+    },
   },
 }
 
