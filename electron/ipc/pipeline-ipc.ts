@@ -46,6 +46,7 @@ import { assertConfirmationFits, displayText, MAX_DETAIL_CHARS, type HumanConfir
 import type { PipelineServices } from '../orchestration/workflow-services'
 import type { Repositories } from '../persistence/repositories'
 import { computeDiffFacts } from '../verification/diff-facts'
+import { DIFF_WITHHELD, inspectCommittedDiff, safeDiffPath } from '../verification/diff-publication'
 import { resolveCommit } from '../verification/git'
 import { detectVerificationCommands, hashVerificationCommands } from '../verification/verification-profile-service'
 import { scrubText, toPublicForgeError, type ErrorLogger } from './forge-errors'
@@ -282,12 +283,13 @@ export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependenc
 
   async function diffOf(cwd: string, base: string, head: string): Promise<DiffReadModel> {
     const facts = await computeDiffFacts(cwd, base, head)
-    const truncated = facts.unified.length > MAX_DIFF_BYTES
+    const publishedDiff = await inspectCommittedDiff(cwd, facts)
+    const truncated = publishedDiff !== null && facts.unified.length > MAX_DIFF_BYTES
     return {
       diffHash: facts.diffHash,
-      unifiedDiff: (truncated ? facts.unified.subarray(0, MAX_DIFF_BYTES) : facts.unified).toString('utf8'),
+      unifiedDiff: publishedDiff === null ? DIFF_WITHHELD : truncated ? facts.unified.subarray(0, MAX_DIFF_BYTES).toString('utf8') : publishedDiff,
       truncated,
-      files: facts.files.map((file) => ({ path: file.path, status: file.status, additions: file.added, deletions: file.deleted })),
+      files: facts.files.map((file) => ({ path: safeDiffPath(file.path), status: file.status, additions: file.added, deletions: file.deleted })),
     }
   }
 
@@ -447,7 +449,7 @@ export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependenc
       suggestedRole: view.suggestedRole,
       assignment,
       attempts,
-      changedFiles: verifiedRun ? [...verifiedRun.changedFiles] : [...recorded],
+      changedFiles: (verifiedRun?.changedFiles ?? recorded).map(safeDiffPath),
       verification: evidence(runs),
     }
   })
@@ -651,16 +653,6 @@ export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependenc
         return { status: 'refused', reason: scrubText(error.message, MAX_DETAIL_TEXT) }
       }
       throw error
-    }
-    try {
-      deps.events.emit({
-        workflowId: workflow.id,
-        type: 'merge:completed',
-        correlationId: result.mergeApprovalId,
-        payload: { mergeApprovalId: result.mergeApprovalId, mergeSha: result.mergeCommitSha, mode: result.mode, targetBranch: result.targetBranch },
-      })
-    } catch (error) {
-      deps.log?.('ipc:merge-event-failed', { workflowId: workflow.id, message: scrubText(error instanceof Error ? error.message : String(error), 300) })
     }
     try {
       services.reports.generate(workflow.id)

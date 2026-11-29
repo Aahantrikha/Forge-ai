@@ -40,7 +40,7 @@ describe('W-3 channel wiring', () => {
     const { W_CHANNELS } = await loadClient({})
     const preload = read('electron/preload.ts')
     const main = read('electron/main.ts')
-    expect(main).toContain('registerPipelineIpc(ipcMain')
+    expect(main).toContain('registerPipelineIpc(rendererIpc')
     for (const [channel, [namespace, method]] of Object.entries(W_CHANNELS)) {
       const key = keyOf(channel)
       expect(key, channel).toBeDefined()
@@ -335,6 +335,9 @@ describe('W-6 FORGE_USER_DATA_DIR isolation', () => {
     for (const later of ["app.getPath('userData')", 'createForgeContext(userDataPath)', 'new OpencodeRuntime(']) {
       expect(main.indexOf(later), later).toBeGreaterThan(setPath)
     }
+    const lock = main.indexOf('app.requestSingleInstanceLock()')
+    expect(lock).toBeGreaterThan(main.indexOf("app.setPath('userData'"))
+    expect(lock).toBeLessThan(main.indexOf("app.getPath('userData')"))
   })
 })
 

@@ -96,6 +96,8 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       const findings = f.context.repositories.verification.listChecks(outcome.runId).find((check) => check.kind === 'static')!.details.findings as Array<{ rule: string; file: string; preview: string }>
       expect(findings.map((finding) => `${finding.rule}@${finding.file}`).sort()).toEqual(['aws_access_key_id@src/config.js', 'env_file@.env', 'private_key@keys/id_rsa'])
       expect(JSON.stringify(findings)).not.toContain(FAKE_AWS_KEY)
+      expect(f.context.repositories.verification.getRun(outcome.runId)?.diffArtifactId).toBeNull()
+      expect(f.context.repositories.artifacts.listByTask(prepared.task.id).some((artifact) => artifact.kind === 'diff')).toBe(false)
       expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
     })
   }, 60_000)
@@ -268,6 +270,7 @@ describe('review fixes (R9, R10, R11, unscannable content)', () => {
       const outcome = await f.verification.verifyTask(prepared.subject)
       expect(outcome).toMatchObject({ passed: false, status: 'blocked', failureClass: 'unscannable_content', taskStatus: 'review' })
       expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+      expect(f.context.repositories.verification.getRun(outcome.runId)?.diffArtifactId).toBeNull()
     })
   }, 60_000)
 

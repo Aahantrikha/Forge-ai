@@ -13,7 +13,19 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildServerConfig } from '../../../electron/opencode/execution-profiles'
-import { OpencodeServerSupervisor } from '../../../electron/opencode/server-supervisor'
+import { inheritedServerEnvironment, OpencodeServerSupervisor } from '../../../electron/opencode/server-supervisor'
+
+it('limits inherited environment to platform values and supported provider credentials', () => {
+  expect(inheritedServerEnvironment({
+    PATH: 'platform-bin',
+    ANTHROPIC_API_KEY: 'provider-fixture',
+    GITHUB_TOKEN: 'unrelated-fixture',
+    AWS_SECRET_ACCESS_KEY: 'unrelated-fixture',
+    NODE_OPTIONS: '--require unrelated.js',
+    OPENCODE_CONFIG: 'unrelated.json',
+    XDG_CONFIG_HOME: 'unrelated-dir',
+  })).toEqual({ PATH: 'platform-bin', ANTHROPIC_API_KEY: 'provider-fixture' })
+})
 
 interface Decoy {
   port: number

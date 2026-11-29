@@ -221,6 +221,13 @@ describe('WorktreeManager integration', () => {
     expect(diff.diff).toContain('-initial')
     expect(diff.diff).toContain('+changed')
     expect(diff.files.map((change) => change.path)).toContain('README.md')
+
+    const credential = ['AKIA', 'Q7XZ', 'R2LM', 'N4PB', 'W8KD'].join('')
+    fs.writeFileSync(path.join(worktree.path, 'README.md'), credential + '\n', 'utf-8')
+    const protectedDiff = await manager.getDiff(worktree.id)
+    expect(protectedDiff.diff).toMatch(/withheld/i)
+    expect(protectedDiff.diff).not.toContain(credential)
+    expect(protectedDiff.files).toEqual([{ path: 'README.md', status: 'M' }])
   })
 
   it('lists only registered paths that are still real git worktrees', async () => {

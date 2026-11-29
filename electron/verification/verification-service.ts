@@ -22,11 +22,12 @@ import { EventOutbox, runInTransaction, TaskStateMachine } from '../orchestratio
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
 import type { VerificationArtifactStore } from './artifact-store'
 import type { CommandRunResult, VerificationCommandRunner } from './command-runner'
-import { checkScope, computeDiffFacts, isNonRegularChange, type DiffFacts } from './diff-facts'
-import { COMMIT_SHA, isAncestor, resolveCommit, runGit, samePath, statusEntries } from './git'
+import { checkScope, computeDiffFacts, type DiffFacts } from './diff-facts'
+import { COMMIT_SHA, isAncestor, resolveCommit, samePath, statusEntries } from './git'
 import type { AttemptResultSource, ReviewerPort, ReviewRequest, VerificationSubject, WorkflowTicker } from './ports'
 import { criteriaForTask, parseReviewerOutput, reviewApproves, truncateDiff } from './reviewer'
-import { MAX_SCANNABLE_BLOB_BYTES, runStaticChecks, type BlobContent, type StaticCheckResult } from './static-checks'
+import { runStaticChecks, type StaticCheckResult } from './static-checks'
+import { DIFF_WITHHELD, inspectCommittedDiff, readChangedBlobs, safeDiffPath } from './diff-publication'
 import type { VerificationProfileService } from './verification-profile-service'
 
 export const VERIFICATION_ACTOR = 'forge-verification'
@@ -61,32 +62,6 @@ export function ledgerFailureClass(failure: VerificationFailureClass): DispatchF
   if (failure === 'scope_violation') return 'profile_violation'
   if (failure === 'invalid_path' || failure === 'secret_detected' || failure === 'non_regular_file') return 'security_violation'
   return 'execution_failed'
-}
-
-/**
- * Reads the content of every added/modified regular blob at head straight
- * from the object store (never from the worktree, never via diff text).
- * Blobs over MAX_SCANNABLE_BLOB_BYTES are reported with content null.
- */
-export async function readChangedBlobs(cwd: string, facts: Pick<DiffFacts, 'files' | 'headCommit'>): Promise<Map<string, BlobContent>> {
-  const blobs = new Map<string, BlobContent>()
-  for (const file of facts.files) {
-    if (file.status === 'D' || isNonRegularChange(file)) continue
-    const spec = `${facts.headCommit}:${file.path}`
-    const sized = await runGit(cwd, ['cat-file', '-s', spec], { allowFailure: true })
-    const size = Number.parseInt(sized.stdout.trim(), 10)
-    if (sized.exitCode !== 0 || !Number.isFinite(size)) {
-      blobs.set(file.path, { size: 0, content: null })
-      continue
-    }
-    if (size > MAX_SCANNABLE_BLOB_BYTES) {
-      blobs.set(file.path, { size, content: null })
-      continue
-    }
-    const blob = await runGit(cwd, ['cat-file', 'blob', spec], { allowFailure: true })
-    blobs.set(file.path, { size, content: blob.exitCode === 0 ? blob.stdoutBuffer.toString('latin1') : null })
-  }
-  return blobs
 }
 
 interface ReviewEvaluation {
@@ -239,22 +214,29 @@ export class VerificationService {
     }
     const dirty = await statusEntries(cwd)
     if (dirty.length > 0) {
-      repo.addCheck({ runId, kind: 'subject', name: 'subject', status: 'failed', details: { uncommitted: dirty.slice(0, 50) } })
+      repo.addCheck({ runId, kind: 'subject', name: 'subject', status: 'failed', details: { uncommitted: dirty.slice(0, 50).map(safeDiffPath) } })
       return this.skipRest(runId, { kind: 'fail', failureClass: 'dirty_worktree', reason: `worktree has ${dirty.length} uncommitted change(s)` })
     }
     repo.addCheck({ runId, kind: 'subject', name: 'subject', status: 'passed', details: { baseCommit: subject.baseCommit, headCommit: subject.headCommit } })
 
     // (a) diff facts from git (never from the executor).
     const facts = await computeDiffFacts(cwd, subject.baseCommit, subject.headCommit)
-    const diffArtifact = this.options.artifacts.write({
+    const changedFiles = facts.changedFiles.map(safeDiffPath)
+    repo.updateRun(runId, { diffHash: facts.diffHash, changedFiles })
+    onDiff(facts.diffHash)
+    // (b) scope.
+    const scope = checkScope(facts.changedFiles, task.fileOwnership)
+    // (c) static / security.
+    const staticResult = await this.staticChecks(cwd, facts)
+    const publishedDiff = await inspectCommittedDiff(cwd, facts, staticResult)
+    const diffArtifact = publishedDiff === null ? null : this.options.artifacts.write({
       workflowId: subject.workflowId,
       taskId: task.id,
       kind: 'diff',
       name: `task-${task.id}-${subject.headCommit.slice(0, 12)}.diff`,
       content: facts.unified,
     })
-    repo.updateRun(runId, { diffHash: facts.diffHash, diffArtifactId: diffArtifact.id, changedFiles: facts.changedFiles })
-    onDiff(facts.diffHash)
+    if (diffArtifact) repo.updateRun(runId, { diffArtifactId: diffArtifact.id })
     const reported = this.options.attemptResults.get(subject.attemptId)?.changedFiles ?? []
     const unreported = facts.changedFiles.filter((file) => !reported.includes(file))
     const phantom = reported.filter((file) => !facts.changedFiles.includes(file))
@@ -263,37 +245,34 @@ export class VerificationService {
       kind: 'diff',
       name: 'diff',
       status: unreported.length || phantom.length ? 'warning' : 'passed',
-      artifactId: diffArtifact.id,
+      artifactId: diffArtifact?.id ?? null,
       details: {
         diffHash: facts.diffHash,
-        files: facts.files.slice(0, MAX_DETAIL_FILES),
+        files: facts.files.slice(0, MAX_DETAIL_FILES).map((file) => ({ ...file, path: safeDiffPath(file.path) })),
+        patchWithheld: publishedDiff === null,
         fileCount: facts.files.length,
-        executorUnreported: unreported.slice(0, MAX_DETAIL_FILES),
-        executorPhantom: phantom.slice(0, MAX_DETAIL_FILES),
+        executorUnreported: unreported.slice(0, MAX_DETAIL_FILES).map(safeDiffPath),
+        executorPhantom: phantom.slice(0, MAX_DETAIL_FILES).map(safeDiffPath),
       },
     })
 
-    // (b) scope.
-    const scope = checkScope(facts.changedFiles, task.fileOwnership)
     repo.addCheck({
       runId,
       kind: 'scope',
       name: 'file ownership',
       status: scope.ok ? 'passed' : 'failed',
-      details: { fileOwnership: task.fileOwnership, outOfScope: scope.outOfScope, invalid: scope.invalid },
+      details: { fileOwnership: task.fileOwnership, outOfScope: scope.outOfScope.map(safeDiffPath), invalid: scope.invalid.map((entry) => ({ ...entry, path: safeDiffPath(entry.path) })) },
     })
 
-    // (c) static / security.
-    const staticResult = await this.staticChecks(cwd, facts)
     repo.addCheck({
       runId,
       kind: 'static',
       name: 'secrets and files',
       status: staticResult.hold ? 'error' : !staticResult.ok ? 'failed' : staticResult.findings.length ? 'warning' : 'passed',
-      details: { findings: staticResult.findings.slice(0, 200) },
+      details: { findings: staticResult.findings.slice(0, 200).map((finding) => ({ ...finding, file: safeDiffPath(finding.file) })) },
     })
     if (scope.invalid.length > 0) {
-      return this.skipRest(runId, { kind: 'fail', failureClass: 'invalid_path', reason: `invalid paths in diff: ${scope.invalid.map((entry) => `${entry.path} (${entry.problem})`).join(', ')}` })
+      return this.skipRest(runId, { kind: 'fail', failureClass: 'invalid_path', reason: `invalid paths in diff: ${scope.invalid.map((entry) => `${safeDiffPath(entry.path)} (${entry.problem})`).join(', ')}` })
     }
     const describe = (kinds: string[]) =>
       staticResult.findings
@@ -307,7 +286,7 @@ export class VerificationService {
       return this.skipRest(runId, { kind: 'fail', failureClass: 'secret_detected', reason: `secret material in change: ${describe(['secret', 'env_file'])}` })
     }
     if (!scope.ok) {
-      return this.skipRest(runId, { kind: 'fail', failureClass: 'scope_violation', reason: `changes outside file ownership: ${scope.outOfScope.join(', ')}` })
+      return this.skipRest(runId, { kind: 'fail', failureClass: 'scope_violation', reason: `changes outside file ownership: ${scope.outOfScope.map(safeDiffPath).join(', ')}` })
     }
     // A scope violation fails outright; only a change that is otherwise acceptable is held for a human.
     if (staticResult.hold) {
@@ -334,7 +313,7 @@ export class VerificationService {
     }
 
     // (e) independent, read-only review of the ACTUAL diff + command results.
-    const review = await this.review(subject, task, runId, facts, results, staticResult)
+    const review = await this.review(subject, task, runId, facts, publishedDiff, results, staticResult)
 
     if (!commandsOk) {
       const failed = results.filter((result) => result.status !== 'passed').map((result) => `${result.command.name} (${result.status}, exit ${result.exitCode ?? 'n/a'})`)
@@ -411,11 +390,12 @@ export class VerificationService {
     task: Task,
     runId: string,
     facts: DiffFacts,
+    publishedDiff: string | null,
     results: CommandRunResult[],
     staticResult: StaticCheckResult
   ): Promise<ReviewEvaluation> {
     const criteria = criteriaForTask(task)
-    const diff = truncateDiff(facts.unified.toString('utf8'))
+    const diff = publishedDiff === null ? { text: DIFF_WITHHELD, truncated: true } : truncateDiff(publishedDiff)
     const excluded = this.excludedAgents(subject)
     const request: ReviewRequest = {
       workflowId: subject.workflowId,

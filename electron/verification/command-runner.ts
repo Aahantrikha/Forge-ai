@@ -6,6 +6,7 @@ import type { LocalExecutionService } from '../execution/local-execution-service
 import type { Repositories } from '../persistence/repositories'
 import type { ApprovalService } from '../security/approval-service'
 import { FORGE_VERIFIER_AGENT, formatCommand } from '../security/approval-service'
+import { redactCredentialText } from '../security/credential-redaction'
 import { samePath } from './git'
 
 /**
@@ -181,7 +182,7 @@ export class VerificationCommandRunner {
       const artifact = this.options.repositories.artifacts.getById(artifactId)
       if (!artifact) return ''
       const content = fs.readFileSync(artifact.filePath, 'utf8')
-      return tail(content)
+      return tail(redactCredentialText(content))
     } catch {
       return ''
     }

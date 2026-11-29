@@ -285,6 +285,7 @@ export function createPipelineServices(options: PipelineServicesOptions): Pipeli
   })
 
   let started = false
+  let disposing = false
   return {
     ...workflow,
     execution: core,
@@ -296,8 +297,10 @@ export function createPipelineServices(options: PipelineServicesOptions): Pipeli
     coordinator,
     attemptResults,
     async start() {
-      if (started) return
+      if (started || disposing) return
       started = true
+      await merges.recoverInterrupted((error) => onError(error, 'merge-recovery'))
+      if (disposing) return
       scheduler.startMonitor(options.monitorIntervalMs)
       coordinator.start()
       // A paused workflow with attempts abandoned by startup recovery must not
@@ -327,9 +330,11 @@ export function createPipelineServices(options: PipelineServicesOptions): Pipeli
     // down (running attempts stay active for the next start's recovery), then
     // release executor resources.
     dispose: async () => {
-      await coordinator.dispose()
-      await workflow.dispose()
-      await core.dispose()
+      disposing = true
+      await Promise.all([coordinator.dispose(), workflow.createPlan.abortAll(), core.dispose()])
+      // Each component's stop is bounded. A database owner must still wait
+      // for any work that continued past that bound before closing SQLite.
+      await Promise.all([coordinator.whenIdle(), scheduler.whenIdle()])
     },
   }
 }

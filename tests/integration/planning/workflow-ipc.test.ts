@@ -74,7 +74,7 @@ describe('IPC wiring (BC-5)', () => {
       expect(preload).toContain(`IpcChannels.${key}`)
       expect(h.handlers.has(channel)).toBe(true)
     }
-    expect(main).toContain('registerWorkflowIpc(ipcMain')
+    expect(main).toContain('registerWorkflowIpc(rendererIpc')
     // No generic passthrough was added to the preload.
     expect(preload).not.toMatch(/invoke:\s*\(channel/)
     expect(preload).not.toContain('exposeInMainWorld(\'ipcRenderer\'')

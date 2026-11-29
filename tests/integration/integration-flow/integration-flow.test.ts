@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { MergeApprovalService } from '../../../electron/integration/merge-approval-service'
 import { git, independentDiffHash, withFixture, type Fixture, type PrepareTaskInput } from '../verification/fixture'
 
 const SHARED_LINES = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`)
@@ -126,6 +127,37 @@ async function readyForMerge(f: Fixture): Promise<void> {
 }
 
 describe('MergeApprovalService (real git)', () => {
+  it.each([false, true])('reconciles a consumed approval across restart (ref advanced: %s)', async (refAdvanced) => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      await verifiedTasks(f, [{ fileOwnership: ['a.txt'], files: { 'a.txt': 'A\n' } }])
+      expect((await f.integration.integrate(f.workflow.id)).status).toBe('ready')
+      const record = await f.merges.requestApproval(f.workflow.id)
+      await f.merges.approve(record.id, 'user')
+      const { database, repositories } = f.context
+      git(f.repo, 'checkout', '-b', 'scratch')
+      database.db.transaction(() => {
+        f.approvals.consume(record.approvalId, record.bindingHash, 'git_merge')
+        repositories.integration.transitionMergeApproval(record.id, 'approved', 'consumed')
+        repositories.integration.recordMergeIntent(record.id, { commitSha: record.binding.sourceHeadSha, mode: 'fast_forward', worktreePath: null })
+      })()
+      if (refAdvanced) git(f.repo, 'update-ref', 'refs/heads/main', record.binding.sourceHeadSha, record.binding.targetHeadSha)
+      expect(repositories.integration.getMergeApproval(record.id)?.mergeCommitSha).toBeNull()
+
+      const restarted = new MergeApprovalService({ database, repositories, approvals: f.approvals })
+      await restarted.recoverInterrupted()
+      await restarted.recoverInterrupted()
+      expect(git(f.repo, 'rev-parse', 'main')).toBe(refAdvanced ? record.binding.sourceHeadSha : record.binding.targetHeadSha)
+      expect(repositories.integration.getMergeApproval(record.id)).toMatchObject({
+        status: refAdvanced ? 'consumed' : 'stale',
+        mergeCommitSha: refAdvanced ? record.binding.sourceHeadSha : null,
+      })
+      expect(f.refreshWorkflow().status).toBe(refAdvanced ? 'completed' : 'awaiting_merge_approval')
+      expect(repositories.events.listByWorkflow(f.workflow.id).filter((event) => event.type === 'merge:completed')).toHaveLength(refAdvanced ? 1 : 0)
+      if (!refAdvanced) expect((await restarted.requestApproval(f.workflow.id)).status).toBe('pending')
+    })
+  }, 120_000)
+
   it('approval, then the target branch moves => stale + target_moved_reintegrate => re-integrate => re-approval works; never pushes', async () => {
     await withFixture(async (f) => {
       await readyForMerge(f)

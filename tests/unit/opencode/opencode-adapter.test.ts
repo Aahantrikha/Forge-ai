@@ -64,6 +64,27 @@ afterEach(async () => {
   fs.rmSync(base, { recursive: true, force: true })
 })
 
+it('keeps missing and incomplete provider prices unknown', async () => {
+  runtime.server.listProviders = async () => ({
+    all: [{ id: 'opencode', models: {
+      absent: {},
+      incomplete: { cost: { input: 0 } },
+      invalid: { cost: { input: -1, output: 0 } },
+      free: { cost: { input: 0, output: 0 } },
+      paid: { cost: { input: 1, output: 2 } },
+      cache: { cost: { input: 0, output: 0, cache: { read: 1 } } },
+    } }],
+  })
+  const models = Object.fromEntries((await adapter.listModels()).map((model) => [model.id, model]))
+  for (const id of ['absent', 'incomplete', 'invalid']) {
+    expect(models['opencode/' + id]).toMatchObject({ pricing: 'unknown', isFree: false })
+    expect(models['opencode/' + id].cost).toBeUndefined()
+  }
+  expect(models['opencode/free']).toMatchObject({ pricing: 'free', isFree: true, cost: { input: 0, output: 0 } })
+  expect(models['opencode/paid']).toMatchObject({ pricing: 'paid', isFree: false })
+  expect(models['opencode/cache']).toMatchObject({ pricing: 'paid', isFree: false })
+})
+
 describe('OpencodeAdapter: execution profile binding', () => {
   it('refuses a prompt that names no execution profile and sends nothing', async () => {
     const session = await adapter.createSession({ workspacePath: workspace, executionProfile: 'chat' })

@@ -64,7 +64,8 @@ export interface AgentModel {
   name: string
   providerId: string
   isFree: boolean
-  cost: AgentModelCost
+  pricing?: 'free' | 'paid' | 'unknown'
+  cost?: AgentModelCost
   description?: string
   contextLimit?: number
 }

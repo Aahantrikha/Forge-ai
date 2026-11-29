@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { redactCredentialText } from '../security/credential-redaction'
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
@@ -10,21 +11,8 @@ export interface LogEntry {
   [field: string]: unknown
 }
 
-const PLAIN_SECRET_PATTERNS: RegExp[] = [
-  /(sk-[A-Za-z0-9_-]{8,})/g,
-  /(AIza[A-Za-z0-9_-]{8,})/g,
-  /(gh[pousr]_[A-Za-z0-9]{8,})/g,
-  /(bearer\s+[A-Za-z0-9._-]{8,})/gi,
-]
-
-const NAMED_SECRET_PATTERN = /(["']?(?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*["']?)([^"'\s,}]{4,})/gi
-
 export function redact(value: unknown): unknown {
-  if (typeof value === 'string') {
-    let result = value
-    for (const pattern of PLAIN_SECRET_PATTERNS) result = result.replace(pattern, '***REDACTED***')
-    return result.replace(NAMED_SECRET_PATTERN, (_match, prefix: string) => `${prefix}***REDACTED***`)
-  }
+  if (typeof value === 'string') return redactCredentialText(value)
   if (Array.isArray(value)) return value.map(redact)
   if (value && typeof value === 'object') {
     const output: Record<string, unknown> = {}

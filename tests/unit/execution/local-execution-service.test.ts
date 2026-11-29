@@ -96,6 +96,49 @@ describe('LocalExecutionService', () => {
     })
   })
 
+  it('redacts split stdout and stderr before renderer events, SQLite history and the log artifact', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const credential = ['AKIA', 'Q7XZ', 'R2LM', 'N4PB', 'W8KD'].join('')
+      const otherCredential = 'synthetic-password-value'
+      const body = 'synthetic-private-key-body'
+      const keyHeader = ['-----BEGIN ', 'PRIVATE KEY-----'].join('')
+      const keyFooter = ['-----END ', 'PRIVATE KEY-----'].join('')
+      const script = `
+process.stdout.write('starting\\n' + ${JSON.stringify(credential.slice(0, 9))});
+process.stderr.write('pass');
+setTimeout(() => {
+  process.stdout.write(${JSON.stringify(credential.slice(9) + '\n' + keyHeader + '\n' + body)});
+  process.stderr.write('word =');
+  setTimeout(() => {
+    process.stdout.write(${JSON.stringify('\n' + keyFooter + '\nfinished')});
+    process.stderr.write(${JSON.stringify(' ' + otherCredential)});
+  }, 40);
+}, 40);
+`
+      fs.writeFileSync(path.join(fixture.worktreePath, 'emit.js'), script)
+      const target = command(fixture.worktreePath, ['emit.js'])
+      const live: unknown[] = []
+      const off = fixture.events.on('execution:output', (event) => live.push(event.payload))
+      const view = await fixture.service.execute(request(fixture, target, { approvalId: fixture.approve(target) }))
+      off()
+      const record = fixture.repositories.executions.getById(view.id)!
+      const artifact = fixture.repositories.artifacts.getById(record.outputRef!)!
+      const history = fixture.eventsOf('execution:output').map((event) => event.payload)
+      expect(history).toEqual(live)
+      const surfaces = [JSON.stringify(view), JSON.stringify(live), JSON.stringify(history), fs.readFileSync(artifact.filePath, 'utf8')]
+      for (const surface of surfaces) {
+        expect(surface).toContain('***REDACTED***')
+        expect(surface).not.toContain(credential)
+        expect(surface).not.toContain(credential.slice(0, 9))
+        expect(surface).not.toContain(credential.slice(9))
+        expect(surface).not.toContain(otherCredential)
+        expect(surface).not.toContain(body)
+      }
+      expect(view.stdout).toContain('starting')
+      expect(view.stdout).toContain('finished')
+    })
+  })
+
   it('marks a non-zero exit as failed and rejects with a ForgeError', async () => {
     await withExecutionFixture(async (fixture) => {
       const target = command(fixture.worktreePath, ['-e', 'process.stderr.write("boom"); process.exitCode = 3'])

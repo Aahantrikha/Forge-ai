@@ -7,6 +7,7 @@ import { MIGRATIONS as EXECUTION_RELIABILITY_MIGRATIONS } from './migrations/006
 import { MIGRATIONS as EXECUTION_START_APPROVAL_MIGRATIONS } from './migrations/007-execution-start-approval'
 import { MIGRATIONS as ATTEMPT_RESULTS_MIGRATIONS } from './migrations/008-attempt-results'
 import { MIGRATIONS as VERIFICATION_INTEGRATION_MIGRATIONS } from './migrations/009-verification-integration'
+import { MIGRATIONS as MERGE_EXECUTION_MIGRATIONS } from './migrations/010-merge-execution'
 
 export const TABLES = [
   'projects',
@@ -36,6 +37,7 @@ export const TABLES = [
   'integration_runs',
   'integration_conflicts',
   'merge_approvals',
+  'merge_execution_intents',
 ] as const
 
 export type TableName = (typeof TABLES)[number]
@@ -50,6 +52,7 @@ export const MIGRATIONS = [
   ...EXECUTION_START_APPROVAL_MIGRATIONS,
   ...ATTEMPT_RESULTS_MIGRATIONS,
   ...VERIFICATION_INTEGRATION_MIGRATIONS,
+  ...MERGE_EXECUTION_MIGRATIONS,
 ]
 
 export {
@@ -62,4 +65,5 @@ export {
   EXECUTION_START_APPROVAL_MIGRATIONS,
   ATTEMPT_RESULTS_MIGRATIONS,
   VERIFICATION_INTEGRATION_MIGRATIONS,
+  MERGE_EXECUTION_MIGRATIONS,
 }

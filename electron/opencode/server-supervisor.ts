@@ -10,6 +10,21 @@ import { OpencodeClient, type OpencodeEndpoint } from './opencode-client'
 const SERVER_USERNAME = 'opencode'
 const DEFAULT_START_TIMEOUT_MS = 30_000
 
+// Only platform variables and the credentials for the supported provider families
+// enter the owned server. The OpenCode config and auth are always generated below.
+const INHERITED_SERVER_ENV = new Set([
+  'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
+  'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
+  'TMP', 'TEMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ',
+  'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'GEMINI_API_KEY',
+])
+
+export function inheritedServerEnvironment(source: Record<string, string | undefined>): Record<string, string | undefined> {
+  return Object.fromEntries(Object.entries(source).filter(([key]) =>
+    INHERITED_SERVER_ENV.has(process.platform === 'win32' ? key.toUpperCase() : key)
+  ))
+}
+
 export interface ServerSupervisorOptions {
   /** Forge-owned directory holding OpenCode config, state and the server's working directory. */
   rootDirectory: string
@@ -92,11 +107,7 @@ export class OpencodeServerSupervisor {
     fs.mkdirSync(cwd, { recursive: true })
 
     const password = randomBytes(32).toString('base64url')
-    const env: Record<string, string | undefined> = {}
-    for (const [key, value] of Object.entries(process.env)) {
-      // Inherited OPENCODE_* variables could redirect config or disable auth.
-      if (!/^OPENCODE/i.test(key) && !/^XDG_/i.test(key)) env[key] = value
-    }
+    const env = inheritedServerEnvironment(process.env)
     Object.assign(env, {
       XDG_CONFIG_HOME: path.join(root, 'xdg', 'config'),
       XDG_DATA_HOME: path.join(root, 'xdg', 'data'),

@@ -18,6 +18,7 @@ import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
 import type { VerificationArtifactStore } from '../verification/artifact-store'
 import type { CommandRunResult, VerificationCommandRunner } from '../verification/command-runner'
 import { computeDiffFacts, isNonRegularChange } from '../verification/diff-facts'
+import { inspectCommittedDiff, safeDiffPath } from '../verification/diff-publication'
 import { COMMIT_SHA, resolveCommit, runGit, statusEntries } from '../verification/git'
 import { assertUserActor, type VerificationProfileService } from '../verification/verification-profile-service'
 
@@ -279,22 +280,23 @@ export class IntegrationService {
 
       // (e) integration diff base..integrationHead.
       const facts = await computeDiffFacts(worktree.path, baseCommit, head)
-      const artifact = this.options.artifacts.write({
+      const publishedDiff = await inspectCommittedDiff(worktree.path, facts)
+      const artifact = publishedDiff === null ? null : this.options.artifacts.write({
         workflowId,
         kind: 'diff',
         name: `integration-${workflowId}-${head.slice(0, 12)}.diff`,
         content: facts.unified,
       })
-      integration.updateRun(run.id, { diffHash: facts.diffHash, diffArtifactId: artifact.id })
-      this.repos.verification.updateRun(verification.id, { diffHash: facts.diffHash, diffArtifactId: artifact.id, changedFiles: facts.changedFiles })
+      integration.updateRun(run.id, { diffHash: facts.diffHash, diffArtifactId: artifact?.id ?? null })
+      this.repos.verification.updateRun(verification.id, { diffHash: facts.diffHash, diffArtifactId: artifact?.id ?? null, changedFiles: facts.changedFiles.map(safeDiffPath) })
       const nonRegular = facts.files.filter(isNonRegularChange)
       this.repos.verification.addCheck({
         runId: verification.id,
         kind: 'diff',
         name: 'integration diff',
         status: nonRegular.length ? 'failed' : 'passed',
-        artifactId: artifact.id,
-        details: { diffHash: facts.diffHash, fileCount: facts.files.length, overlaps, nonRegular: nonRegular.map((file) => `${file.path} (${file.newMode})`) },
+        artifactId: artifact?.id ?? null,
+        details: { diffHash: facts.diffHash, patchWithheld: publishedDiff === null, fileCount: facts.files.length, overlaps, nonRegular: nonRegular.map((file) => `${file.path} (${file.newMode})`) },
       })
       if (nonRegular.length > 0) {
         const reason = `integrated tree contains non-regular files (symlink/gitlink): ${nonRegular.map((file) => file.path).join(', ')}`

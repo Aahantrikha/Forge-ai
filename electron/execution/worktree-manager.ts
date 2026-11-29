@@ -21,6 +21,10 @@ import type { TypedEventBus } from '../coordination/event-bus'
 import type { StructuredLogger } from '../observability/logger'
 import type { Repositories } from '../persistence/repositories'
 import type { ApprovalService } from '../security/approval-service'
+import { DIFF_WITHHELD, inspectDiffText, safeDiffPath } from '../verification/diff-publication'
+import { isNonRegularChange, parseRawZ, pathProblem, REGULAR_FILE_MODES } from '../verification/diff-facts'
+import { runGit } from '../verification/git'
+import { isEnvFile } from '../verification/static-checks'
 
 const execFileAsync = promisify(execFile) as (
   file: string,
@@ -307,21 +311,6 @@ function hadChanges(record: Worktree): boolean {
   return record.gitState !== 'clean' || record.status === 'modified' || record.status === 'dirty'
 }
 
-function parseNameStatus(output: string): WorktreeFileChange[] {
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const [rawStatus, ...paths] = line.split('\t')
-      return {
-        path: paths[paths.length - 1] ?? '',
-        status: (rawStatus ?? '').trim().charAt(0) || 'M',
-      }
-    })
-    .filter((change) => change.path.length > 0)
-}
-
 function unquoteGitPath(value: string): string {
   if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
     try {
@@ -539,13 +528,21 @@ export class WorktreeManager {
     return this.run('diff', { worktreeId }, async () => {
       const record = this.requireRecord(worktreeId)
       const realPath = await this.verifyWorktree(record)
-      const diff = (await this.git(['diff', '--no-ext-diff', 'HEAD'], realPath)).stdout
-      const nameStatus = (await this.git(['diff', '--no-ext-diff', '--name-status', 'HEAD'], realPath)).stdout
+      const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color']
+      const [diff, raw] = await Promise.all([
+        runGit(realPath, [...args, 'HEAD', '--']),
+        runGit(realPath, [...args, '--raw', '--no-abbrev', '-z', 'HEAD', '--']),
+      ])
+      const files = parseRawZ(raw.stdout)
+      const unsafePath = files.some((file) => isEnvFile(file.path) || pathProblem(file.path)
+        || safeDiffPath(file.path) !== file.path || isNonRegularChange(file)
+        || (file.oldMode !== '000000' && !REGULAR_FILE_MODES.has(file.oldMode)))
+      const inspected = unsafePath ? null : inspectDiffText(diff.stdoutBuffer)
       return {
         worktreeId: record.id,
         branch: record.branch,
-        diff,
-        files: parseNameStatus(nameStatus),
+        diff: inspected ?? DIFF_WITHHELD,
+        files: files.map((file) => ({ path: safeDiffPath(file.path), status: file.status })),
       }
     })
   }

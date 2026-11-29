@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { IpcChannels } from '../../../src/shared/ipc'
+import { assertRendererAgentAccess } from '../../../electron/ipc/legacy-agent-access'
 import type {
   AgentProfile,
   ApprovalHistoryEntry,
@@ -148,11 +149,72 @@ async function writeScript(files: Record<string, string>) {
   }
 }
 
+/** Fixture writes isolate verification tests from the loopback MCP transport. */
+function writeWorkerFixture(h: PipelineHarness, file: string, content: string) {
+  return async ({ agentId }: { agentId: string }) => {
+    const agent = h.repos.agents.getById(agentId)!
+    const target = path.join(agent.workingDirectory, file)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content)
+  }
+}
+
 function eventTypes(h: PipelineHarness, workflowId: string): string[] {
   return h.events.filter((event) => event.workflowId === workflowId).map((event) => event.type)
 }
 
 describe('W-4 full pipeline (always on)', () => {
+  it('withholds removed credentials from both IPC diffs and all diff artifacts', async () => {
+    const secret = ['AKIA', 'Q7XZ', 'R2LM', 'N4PB', 'W8KD'].join('')
+    const h = await harness({ files: { 'src/config.ts': `export const credential = "${secret}"\n` } })
+    const setup = await setupWorkflow(h, [{ id: 'clean', title: 'Clean configuration', fileOwnership: ['src/**'] }])
+    const task = setup.taskId('clean')
+    h.script(task, writeWorkerFixture(h, 'src/config.ts', 'export const configured = false\n'))
+    await h.invoke(IpcChannels.workflowStartExecution, { workflowId: setup.workflowId })
+    await waitFor(() => h.workflowStatus(setup.workflowId) === 'awaiting_merge_approval', 120_000, 'awaiting merge approval')
+    await h.stack.services.coordinator.whenIdle()
+
+    const taskDiff = await h.invoke<DiffReadModel>(IpcChannels.taskGetDiff, { taskId: task })
+    const integrationDiff = await h.invoke<DiffReadModel>(IpcChannels.integrationGetDiff, { workflowId: setup.workflowId })
+    for (const diff of [taskDiff, integrationDiff]) {
+      expect(diff.unifiedDiff).toMatch(/withheld/i)
+      expect(diff.unifiedDiff).not.toContain(secret)
+      expect(diff.files).toEqual([expect.objectContaining({ path: 'src/config.ts' })])
+      expect(diff.diffHash).toMatch(/^[a-f0-9]{64}$/)
+    }
+    expect(h.repos.artifacts.listByWorkflow(setup.workflowId).filter(({ kind }) => kind === 'diff')).toEqual([])
+    const attempt = h.repos.dispatch.latestForTask(task)!
+    const agentId = h.repos.dispatch.getAttemptResult(attempt.id)!.agentId!
+    expect(() => assertRendererAgentAccess(h.repos.agents, agentId)).toThrow(expect.objectContaining({ code: 'PERMISSION_DENIED' }))
+  }, 180_000)
+
+  it('keeps pipeline disposal pending while an active reviewer can still write to SQLite', async () => {
+    const entered = deferred()
+    const released = deferred()
+    const h = await harness({ reviewer: { async review() {
+      entered.resolve()
+      await released.promise
+      throw new Error('reviewer released during shutdown')
+    } } })
+    const setup = await setupWorkflow(h, [{ id: 'review', title: 'Review change', fileOwnership: ['src/**'] }])
+    h.script(setup.taskId('review'), writeWorkerFixture(h, 'src/change.ts', 'export const change = true\n'))
+    await h.invoke(IpcChannels.workflowStartExecution, { workflowId: setup.workflowId })
+    await Promise.race([entered.promise, waitFor(() => h.repos.tasks.getById(setup.taskId('review'))?.status === 'review', 30_000, 'task enters review').then(() => entered.promise)])
+    const coordinator = h.stack.services.coordinator
+    expect(await coordinator.dispose(10)).toBe(false)
+    let stopped = false
+    const disposing = h.stack.services.dispose().then(() => { stopped = true })
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(stopped).toBe(false)
+      expect(h.repos.workflows.getById(setup.workflowId)).toBeTruthy()
+    } finally {
+      released.resolve()
+      await disposing
+    }
+    expect(h.repos.verification.listRunsByTask(setup.taskId('review'))[0].status).toBe('error')
+  }, 90_000)
+
   it('plan -> assign -> approve -> concurrent dispatch -> verify -> integrate -> merge approval -> merge -> completed + report', async () => {
     const h = await harness()
     const setup = await setupWorkflow(h, THREE_TASKS)

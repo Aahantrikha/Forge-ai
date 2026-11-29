@@ -20,6 +20,7 @@ import type { Repositories } from '../persistence/repositories'
 import type { ApprovalService } from '../security/approval-service'
 import { formatCommand } from '../security/approval-service'
 import type { CommandPolicy } from '../security/command-policy'
+import { ProcessOutputRedactor, redactCredentialText } from '../security/credential-redaction'
 
 export interface LocalExecutionServiceOptions {
   repositories: Repositories
@@ -47,6 +48,8 @@ interface ExecutionJob {
   stderrBytes: number
   stdoutDecoder: StringDecoder
   stderrDecoder: StringDecoder
+  stdoutRedactor: ProcessOutputRedactor
+  stderrRedactor: ProcessOutputRedactor
   sequence: number
   truncated: boolean
   startedAt: number | null
@@ -320,6 +323,8 @@ export class LocalExecutionService {
       stderrBytes: 0,
       stdoutDecoder: new StringDecoder('utf8'),
       stderrDecoder: new StringDecoder('utf8'),
+      stdoutRedactor: new ProcessOutputRedactor(),
+      stderrRedactor: new ProcessOutputRedactor(),
       sequence: 0,
       truncated: false,
       startedAt: null,
@@ -377,11 +382,10 @@ export class LocalExecutionService {
       child.stdout?.on('data', (chunk: Buffer) => this.appendOutput(job, 'stdout', chunk))
       child.stderr?.on('data', (chunk: Buffer) => this.appendOutput(job, 'stderr', chunk))
       child.on('error', (error: Error) => {
-        job.error = error.message
         this.finishJob(job, 'failed', null, error.message)
       })
       child.on('close', (code: number | null) => {
-        this.flushOutput(job)
+        if (job.settled) return
         job.exitCode = code
         this.finishJob(job, this.statusForClose(job), code)
       })
@@ -392,8 +396,7 @@ export class LocalExecutionService {
       }, job.timeoutMs)
       job.timer.unref?.()
     } catch (error) {
-      job.error = error instanceof Error ? error.message : String(error)
-      this.finishJob(job, 'failed', null, job.error)
+      this.finishJob(job, 'failed', null, error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -427,10 +430,16 @@ export class LocalExecutionService {
     job.killTimer.unref?.()
   }
 
-  private appendOutput(job: ExecutionJob, stream: 'stdout' | 'stderr', chunk: Buffer | string): void {
-    const decoded = typeof chunk === 'string' ? chunk : (stream === 'stdout' ? job.stdoutDecoder : job.stderrDecoder).write(chunk)
-    if (!decoded) return
-    const bytes = Buffer.from(decoded, 'utf8')
+  private appendOutput(job: ExecutionJob, stream: 'stdout' | 'stderr', chunk: Buffer): void {
+    if (job.settled) return
+    const decoder = stream === 'stdout' ? job.stdoutDecoder : job.stderrDecoder
+    const redactor = stream === 'stdout' ? job.stdoutRedactor : job.stderrRedactor
+    this.recordOutput(job, stream, redactor.push(decoder.write(chunk)))
+  }
+
+  private recordOutput(job: ExecutionJob, stream: 'stdout' | 'stderr', safeText: string): void {
+    if (!safeText) return
+    const bytes = Buffer.from(safeText, 'utf8')
     const remaining = this.maxOutputBytes - job.stdoutBytes - job.stderrBytes
     if (remaining <= 0) {
       job.truncated = true
@@ -456,10 +465,8 @@ export class LocalExecutionService {
   }
 
   private flushOutput(job: ExecutionJob): void {
-    const stdoutTail = job.stdoutDecoder.end()
-    const stderrTail = job.stderrDecoder.end()
-    if (stdoutTail) this.appendOutput(job, 'stdout', stdoutTail)
-    if (stderrTail) this.appendOutput(job, 'stderr', stderrTail)
+    this.recordOutput(job, 'stdout', job.stdoutRedactor.push(job.stdoutDecoder.end()) + job.stdoutRedactor.end())
+    this.recordOutput(job, 'stderr', job.stderrRedactor.push(job.stderrDecoder.end()) + job.stderrRedactor.end())
   }
 
   private finishJob(job: ExecutionJob, status: ExecutionStatus, exitCode: number | null, error?: string): void {
@@ -468,7 +475,8 @@ export class LocalExecutionService {
     job.status = status
     job.exitCode = exitCode
     job.finishedAt = Date.now()
-    if (error) job.error = error
+    if (error) job.error = redactCredentialText(error)
+    this.flushOutput(job)
     if (job.timer) clearTimeout(job.timer)
     if (job.killTimer) clearTimeout(job.killTimer)
     job.timer = null
