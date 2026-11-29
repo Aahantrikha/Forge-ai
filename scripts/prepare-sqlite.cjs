@@ -10,15 +10,17 @@ const fallbackBinary = path.join(fallbackDir, 'better_sqlite3.node')
 const electronDir = path.join(sqliteRoot, 'build', 'Electron')
 const electronBinary = path.join(electronDir, 'better_sqlite3.node')
 const rebuildCli = path.join(root, 'node_modules', '@electron', 'rebuild', 'lib', 'cli.js')
+const npmCli = process.env.npm_execpath || path.resolve(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
 
 if (!fs.existsSync(releaseBinary)) {
   console.error(`Missing Node native binary: ${releaseBinary}`)
   process.exit(1)
 }
 
-const restore = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['rebuild', 'better-sqlite3'], {
+const restore = spawnSync(process.execPath, [npmCli, 'rebuild', 'better-sqlite3'], {
   cwd: root,
   stdio: 'inherit',
+  env: { ...process.env, npm_config_cache: path.join(root, '.npm-cache') },
 })
 
 if (restore.status !== 0) {

@@ -46,7 +46,7 @@
   "main": "dist-electron/main.js",
   "allowScripts": {
     "better-sqlite3@12.11.1": true,
-    "electron@30.5.1": true,
+    "electron@45.5.0": true,
     "esbuild@0.21.5": true,
     "opencode-ai@1.19.6": true
   }
