@@ -3,7 +3,7 @@
 **Status: NOT PRODUCTION READY.** This is an active release candidate, not a completed production release.
 
 - Branch: `forge/business-owner-delivery-2026-11-29`
-- Current code revision: `9a1c52e` plus uncommitted read/search TOCTOU fix and regression tests; release notes updated through this verification pass
+- Current code revision: `993bdd4` (read/search security fix); full-suite evidence recorded in `21578ba`
 - Release objective: complete and independently verify an installable, stable Windows desktop release while preserving `main`.
 - Data safety: test databases use temporary directories; never test against `%APPDATA%\Forge AI\forge.db`.
 - Release/publish policy: no merge to `main`, remote push, public release, paid model use, or irreversible operation without the Business Owner's required approval.
