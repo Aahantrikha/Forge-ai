@@ -61,7 +61,7 @@ interface ExecutionJob {
   cancelRequested: boolean
   child: ChildProcess | null
   timer: ReturnType<typeof setTimeout> | null
-  killTimer: ReturnType<typeof setTimeout> | null
+  termination: Promise<void> | null
   resolve: (view: ExecutionJobView) => void
   reject: (error: ForgeErrorImpl) => void
   promise: Promise<ExecutionJobView>
@@ -70,6 +70,46 @@ interface ExecutionJob {
 const MAX_TIMEOUT_MS = 60 * 60 * 1000
 const BASE_ENV_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE'] as const
 const COMMAND_ENV_ALLOWLIST = new Set(['NODE_ENV', 'CI', 'TZ', 'LANG', 'LC_ALL', 'TERM'])
+const TASKKILL_TIMEOUT_MS = 5000
+const CHILD_EXIT_TIMEOUT_MS = 2000
+
+function waitForChildClose(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, timeoutMs)
+    timer.unref?.()
+    child.once('close', done)
+    function done(): void {
+      clearTimeout(timer)
+      child.removeListener('close', done)
+      resolve()
+    }
+  })
+}
+
+function killWindowsProcessTree(pid: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (success: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(success)
+    }
+    const child = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+      shell: false,
+      windowsHide: true,
+      stdio: 'ignore',
+    })
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish(false)
+    }, TASKKILL_TIMEOUT_MS)
+    timer.unref?.()
+    child.once('error', () => finish(false))
+    child.once('close', (code) => finish(code === 0))
+  })
+}
 
 function positiveInteger(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback
@@ -279,21 +319,24 @@ export class LocalExecutionService {
     this.terminateChild(job, 'cancelled', 'SIGKILL')
   }
 
-  dispose(): void {
-    if (this.disposed) return
+  async dispose(): Promise<void> {
+    if (this.disposed) {
+      await Promise.all([...this.jobs.values()].map((job) => job.termination).filter((value): value is Promise<void> => Boolean(value)))
+      return
+    }
     this.disposed = true
     this.queue.length = 0
+    const pending: Promise<void>[] = []
     for (const job of [...this.jobs.values()]) {
       if (job.settled) continue
-      if (job.child && !job.child.killed) {
-        try {
-          job.child.kill('SIGKILL')
-        } catch {
-          // The process may already have exited.
-        }
+      if (!job.started || !job.child) {
+        this.finishJob(job, 'cancelled', null, 'Execution service was disposed.')
+        continue
       }
-      this.finishJob(job, 'cancelled', job.child?.exitCode ?? null, 'Execution service was disposed.')
+      job.cancelRequested = true
+      pending.push(this.terminateChild(job, 'cancelled', 'SIGKILL', 'Execution service was disposed.'))
     }
+    await Promise.all(pending)
   }
 
   private createJob(
@@ -335,7 +378,7 @@ export class LocalExecutionService {
       cancelRequested: false,
       child: null,
       timer: null,
-      killTimer: null,
+      termination: null,
       resolve,
       reject,
       promise,
@@ -383,12 +426,14 @@ export class LocalExecutionService {
       child.stdout?.on('data', (chunk: Buffer) => this.appendOutput(job, 'stdout', chunk))
       child.stderr?.on('data', (chunk: Buffer) => this.appendOutput(job, 'stderr', chunk))
       child.on('error', (error: Error) => {
-        this.finishJob(job, 'failed', null, error.message)
+        void this.finishAfterTermination(job, () => this.finishJob(job, 'failed', null, error.message))
       })
       child.on('close', (code: number | null) => {
-        if (job.settled) return
-        job.exitCode = code
-        this.finishJob(job, this.statusForClose(job), code)
+        void this.finishAfterTermination(job, () => {
+          if (job.settled) return
+          job.exitCode = code
+          this.finishJob(job, this.statusForClose(job), code)
+        })
       })
 
       job.timer = setTimeout(() => {
@@ -408,27 +453,45 @@ export class LocalExecutionService {
     return job.exitCode === 0 ? 'completed' : 'failed'
   }
 
-  private terminateChild(job: ExecutionJob, reason: 'timed_out' | 'cancelled', signal: NodeJS.Signals): void {
-    if (job.killTimer) return
-    try {
-      job.child?.kill(signal)
-    } catch {
-      // The process may already have exited.
-    }
-    job.killTimer = setTimeout(() => {
-      const child = job.child
-      if (child && child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // The process may already have exited.
+  private terminateChild(
+    job: ExecutionJob,
+    reason: 'timed_out' | 'cancelled',
+    signal: NodeJS.Signals,
+    message = 'Execution was cancelled.'
+  ): Promise<void> {
+    if (job.termination) return job.termination
+    const child = job.child
+    job.termination = (async () => {
+      if (child && child.pid && process.platform === 'win32') {
+        const treeKilled = await killWindowsProcessTree(child.pid)
+        if (treeKilled) await waitForChildClose(child, CHILD_EXIT_TIMEOUT_MS)
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill(signal) } catch { /* The process may already have exited. */ }
+          await waitForChildClose(child, CHILD_EXIT_TIMEOUT_MS)
+          if (child.exitCode === null && child.signalCode === null) {
+            try { child.kill('SIGKILL') } catch { /* The process may already have exited. */ }
+            await waitForChildClose(child, CHILD_EXIT_TIMEOUT_MS)
+          }
+        }
+      } else if (child) {
+        try { child.kill(signal) } catch { /* The process may already have exited. */ }
+        await waitForChildClose(child, CHILD_EXIT_TIMEOUT_MS)
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill('SIGKILL') } catch { /* The process may already have exited. */ }
+          await waitForChildClose(child, CHILD_EXIT_TIMEOUT_MS)
         }
       }
       if (!job.settled) {
-        this.finishJob(job, reason, job.child?.exitCode ?? null, reason === 'timed_out' ? undefined : 'Execution was cancelled.')
+        this.finishJob(job, reason, child?.exitCode ?? null, reason === 'timed_out' ? undefined : message)
       }
-    }, 500)
-    job.killTimer.unref?.()
+    })()
+    return job.termination
+  }
+
+  private async finishAfterTermination(job: ExecutionJob, finish: () => void): Promise<void> {
+    if (job.settled) return
+    if (job.termination) await job.termination
+    finish()
   }
 
   private appendOutput(job: ExecutionJob, stream: 'stdout' | 'stderr', chunk: Buffer): void {
@@ -479,9 +542,7 @@ export class LocalExecutionService {
     if (error) job.error = redactCredentialText(error)
     this.flushOutput(job)
     if (job.timer) clearTimeout(job.timer)
-    if (job.killTimer) clearTimeout(job.killTimer)
     job.timer = null
-    job.killTimer = null
 
     const outputRef = this.writeArtifact(job)
     try {

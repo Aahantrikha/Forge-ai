@@ -3,6 +3,10 @@
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/out/scheme.json.json",
   "appId": "ai.forge.desktop",
   "asar": true,
+  "asarUnpack": [
+    "node_modules/opencode-ai/bin/**/*",
+    "node_modules/better-sqlite3/build/Electron/**/*.node"
+  ],
   "productName": "Forge AI",
   "directories": {
     "output": "release/${version}"

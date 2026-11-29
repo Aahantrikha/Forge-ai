@@ -13,7 +13,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildServerConfig } from '../../../electron/opencode/execution-profiles'
-import { inheritedServerEnvironment, OpencodeServerSupervisor } from '../../../electron/opencode/server-supervisor'
+import {
+  inheritedServerEnvironment,
+  OpencodeServerSupervisor,
+  resolveOpencodeBinary,
+  resolvePackagedOpencodeBinary,
+} from '../../../electron/opencode/server-supervisor'
 
 it('limits inherited environment to platform values and supported provider credentials', () => {
   expect(inheritedServerEnvironment({
@@ -25,6 +30,40 @@ it('limits inherited environment to platform values and supported provider crede
     OPENCODE_CONFIG: 'unrelated.json',
     XDG_CONFIG_HOME: 'unrelated-dir',
   })).toEqual({ PATH: 'platform-bin', ANTHROPIC_API_KEY: 'provider-fixture' })
+})
+
+it('resolves the packaged executable from app.asar.unpacked, never the virtual ASAR path', () => {
+  const resources = path.join(os.tmpdir(), `forge-packaged-opencode-${process.pid}`)
+  const executable = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
+  const unpackedBinary = path.join(resources, 'app.asar.unpacked', 'node_modules', 'opencode-ai', 'bin', executable)
+  fs.mkdirSync(path.dirname(unpackedBinary), { recursive: true })
+  fs.writeFileSync(path.join(resources, 'app.asar'), 'test archive')
+  fs.writeFileSync(unpackedBinary, 'test executable')
+  try {
+    const resolved = resolveOpencodeBinary({ packaged: true, resourcesPath: resources })
+    expect(resolved).toBe(fs.realpathSync.native(unpackedBinary))
+    expect(resolved).toContain(`${path.sep}app.asar.unpacked${path.sep}`)
+    expect(resolvePackagedOpencodeBinary(resources)).toBe(resolved)
+  } finally {
+    fs.rmSync(resources, { recursive: true, force: true })
+  }
+})
+
+it('fails closed when a packaged OpenCode executable is missing', () => {
+  const resources = path.join(os.tmpdir(), `forge-packaged-opencode-missing-${process.pid}`)
+  fs.mkdirSync(path.join(resources, 'app.asar.unpacked', 'node_modules', 'opencode-ai', 'bin'), { recursive: true })
+  try {
+    expect(() => resolvePackagedOpencodeBinary(resources)).toThrowError(/unpacked OpenCode executable/)
+  } finally {
+    fs.rmSync(resources, { recursive: true, force: true })
+  }
+})
+
+it('explicitly unpacks OpenCode and the Electron SQLite binding for production packaging', () => {
+  const config = fs.readFileSync(path.resolve(process.cwd(), 'electron-builder.json5'), 'utf8')
+  expect(config).toContain('"asarUnpack"')
+  expect(config).toContain('node_modules/opencode-ai/bin/**/*')
+  expect(config).toContain('node_modules/better-sqlite3/build/Electron/**/*.node')
 })
 
 interface Decoy {
@@ -42,7 +81,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  for (const supervisor of supervisors.splice(0)) supervisor.stop()
+  for (const supervisor of supervisors.splice(0)) await supervisor.stop()
   for (const decoy of decoys.splice(0)) await decoy.close()
   fs.rmSync(base, { recursive: true, force: true })
 })

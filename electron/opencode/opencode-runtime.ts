@@ -197,11 +197,14 @@ export class OpencodeRuntime {
     this.disposed = true
     this.mediator.stop()
     this.mediator.releaseAll(reason)
-    this.supervisor.stop()
+    this.supervisor.forceStop()
   }
 
   async dispose(): Promise<void> {
-    this.forceStop('The OpenCode runtime was disposed.')
+    this.disposed = true
+    this.mediator.stop()
+    this.mediator.releaseAll('The OpenCode runtime was disposed.')
+    await this.supervisor.stop()
     await this.toolServer.stop()
   }
 }

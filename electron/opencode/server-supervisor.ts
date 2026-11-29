@@ -9,6 +9,8 @@ import { OpencodeClient, type OpencodeEndpoint } from './opencode-client'
 
 const SERVER_USERNAME = 'opencode'
 const DEFAULT_START_TIMEOUT_MS = 30_000
+const TASKKILL_TIMEOUT_MS = 5_000
+const CHILD_EXIT_TIMEOUT_MS = 2_000
 
 // Only platform variables and the credentials for the supported provider families
 // enter the owned server. The OpenCode config and auth are always generated below.
@@ -42,17 +44,63 @@ export interface OwnedServer {
   pid: number
 }
 
+export interface OpencodeBinaryResolutionOptions {
+  /** Override for deterministic tests; production infers this from Electron's resources path and app.asar. */
+  packaged?: boolean
+  resourcesPath?: string
+  platform?: NodeJS.Platform
+  moduleUrl?: string
+  cwd?: string
+}
+
+function isWithin(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate)
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
+}
+
+/** Resolve the real executable outside ASAR, validating each real path boundary. */
+export function resolvePackagedOpencodeBinary(resourcesPath: string, platform: NodeJS.Platform = process.platform): string {
+  const executable = platform === 'win32' ? 'opencode.exe' : 'opencode'
+  try {
+    const resourcesRoot = fs.realpathSync.native(path.resolve(resourcesPath))
+    const unpackedRoot = fs.realpathSync.native(path.join(resourcesRoot, 'app.asar.unpacked'))
+    const packageRoot = fs.realpathSync.native(path.join(unpackedRoot, 'node_modules', 'opencode-ai'))
+    if (!isWithin(resourcesRoot, unpackedRoot) || !isWithin(unpackedRoot, packageRoot)) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'Packaged OpenCode path escaped Forge application resources.')
+    }
+
+    const binary = fs.realpathSync.native(path.join(packageRoot, 'bin', executable))
+    if (!isWithin(packageRoot, binary) || !fs.statSync(binary).isFile()) {
+      throw new ForgeErrorImpl('PERMISSION_DENIED', 'Packaged OpenCode executable is outside its trusted package directory.')
+    }
+    return binary
+  } catch (error) {
+    if (error instanceof ForgeErrorImpl) throw error
+    throw new ForgeErrorImpl('NOT_FOUND', 'The unpacked OpenCode executable was not found in Forge application resources.')
+  }
+}
+
 /** Locates the pinned OpenCode binary shipped in Forge's own dependencies. */
-export function resolveOpencodeBinary(): string {
-  const executable = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
+export function resolveOpencodeBinary(options: OpencodeBinaryResolutionOptions = {}): string {
+  const platform = options.platform ?? process.platform
+  const resourcesPath = options.resourcesPath ?? (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+  const packaged = options.packaged ?? Boolean(resourcesPath && fs.existsSync(path.join(resourcesPath, 'app.asar')))
+  if (packaged) {
+    if (!resourcesPath) {
+      throw new ForgeErrorImpl('NOT_FOUND', 'Electron application resources were not available to locate OpenCode.')
+    }
+    return resolvePackagedOpencodeBinary(resourcesPath, platform)
+  }
+
+  const executable = platform === 'win32' ? 'opencode.exe' : 'opencode'
   const candidates: string[] = []
   try {
-    const require = createRequire(import.meta.url)
+    const require = createRequire(options.moduleUrl ?? import.meta.url)
     candidates.push(path.join(path.dirname(require.resolve('opencode-ai/package.json')), 'bin', executable))
   } catch {
     // Fall through to the working-directory layout used in development.
   }
-  candidates.push(path.resolve(process.cwd(), 'node_modules', 'opencode-ai', 'bin', executable))
+  candidates.push(path.resolve(options.cwd ?? process.cwd(), 'node_modules', 'opencode-ai', 'bin', executable))
   const found = candidates.find((candidate) => fs.existsSync(candidate))
   if (!found) {
     throw new ForgeErrorImpl('NOT_FOUND', 'The pinned OpenCode binary was not found in Forge dependencies.')
@@ -90,12 +138,21 @@ export class OpencodeServerSupervisor {
     return this.starting
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     const child = this.child
     this.child = null
     this.server = null
     if (!child || child.pid === undefined) return
-    killTree(child)
+    await killTree(child)
+  }
+
+  /** Best-effort synchronous termination for the bounded shutdown timeout path. */
+  forceStop(): void {
+    const child = this.child
+    this.child = null
+    this.server = null
+    if (!child || child.pid === undefined) return
+    killTreeNow(child)
   }
 
   private async start(): Promise<OwnedServer> {
@@ -135,7 +192,7 @@ export class OpencodeServerSupervisor {
     try {
       url = await this.waitForListening(child)
     } catch (error) {
-      this.failStart(child)
+      await this.failStart(child)
       throw error
     }
 
@@ -144,7 +201,7 @@ export class OpencodeServerSupervisor {
     try {
       await this.verify(client, endpoint)
     } catch (error) {
-      this.failStart(child)
+      await this.failStart(child)
       throw error
     }
 
@@ -218,22 +275,77 @@ export class OpencodeServerSupervisor {
     })
   }
 
-  private failStart(child: ChildProcess): void {
+  private async failStart(child: ChildProcess): Promise<void> {
     if (this.child === child) this.child = null
     this.server = null
-    killTree(child)
+    await killTree(child)
   }
 }
 
-function killTree(child: ChildProcess): void {
-  if (child.pid === undefined) return
+function waitForChildClose(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, timeoutMs)
+    timer.unref?.()
+    child.once('close', done)
+    function done(): void {
+      clearTimeout(timer)
+      child.removeListener('close', done)
+      resolve()
+    }
+  })
+}
+
+function killWindowsProcessTree(pid: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout>
+    const finish = (success: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(success)
+    }
+    const killer = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+      shell: false,
+      windowsHide: true,
+      stdio: 'ignore',
+    })
+    timer = setTimeout(() => {
+      killer.kill('SIGKILL')
+      finish(false)
+    }, TASKKILL_TIMEOUT_MS)
+    timer.unref?.()
+    killer.once('error', () => finish(false))
+    killer.once('close', (code) => finish(code === 0))
+  })
+}
+
+async function killTree(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
+  if (process.platform === 'win32') {
+    const treeStopped = await killWindowsProcessTree(child.pid)
+    if (treeStopped) await waitForChildClose(child, CHILD_EXIT_TIMEOUT_MS)
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    try { child.kill('SIGKILL') } catch { /* The process may already have exited. */ }
+    await waitForChildClose(child, CHILD_EXIT_TIMEOUT_MS)
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    try { child.kill('SIGKILL') } catch { /* The process may already have exited. */ }
+    await waitForChildClose(child, CHILD_EXIT_TIMEOUT_MS)
+  }
+}
+
+function killTreeNow(child: ChildProcess): void {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
   try {
     if (process.platform === 'win32') {
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-    } else {
-      child.kill('SIGKILL')
+      const result = spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      if (result.status === 0) return
     }
+    child.kill('SIGKILL')
   } catch {
-    // The process is already gone.
+    try { child.kill('SIGKILL') } catch { /* The process is already gone. */ }
   }
 }

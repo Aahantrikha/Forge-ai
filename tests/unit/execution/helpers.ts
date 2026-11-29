@@ -29,7 +29,7 @@ export interface ExecutionFixture {
   approve: (command: StructuredCommand, tool?: 'execute_command' | 'run_tests') => string
   approvalHash: (command: StructuredCommand, tool?: 'execute_command' | 'run_tests') => string
   eventsOf: (type: ForgeEvent['type']) => ForgeEvent[]
-  dispose: () => void
+  dispose: () => Promise<void>
 }
 
 /**
@@ -138,8 +138,8 @@ export async function withExecutionFixture<T>(fn: (fixture: ExecutionFixture) =>
       return approvals.hashCommand(authorization.command, authorization.scope)
     },
     eventsOf: (type) => repositories.events.listByWorkflow(workflow.id).filter((event) => event.type === type),
-    dispose: () => {
-      service.dispose()
+    dispose: async () => {
+      await service.dispose()
       disposeForgeContext(context)
       fs.rmSync(base, { recursive: true, force: true })
     },
@@ -148,6 +148,6 @@ export async function withExecutionFixture<T>(fn: (fixture: ExecutionFixture) =>
   try {
     return await fn(fixture)
   } finally {
-    fixture.dispose()
+    await fixture.dispose()
   }
 }
