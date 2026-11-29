@@ -438,8 +438,10 @@ export class LocalExecutionService {
     if (job.termination) return job.termination
     const child = job.child
     job.termination = (async () => {
+      let processTreeCleanupFailed = false
       if (child && child.pid && process.platform === 'win32') {
         const treeKilled = await killWindowsProcessTree(child.pid)
+        processTreeCleanupFailed = !treeKilled
         if (treeKilled) await waitForChildClose(child, CHILD_EXIT_TIMEOUT_MS)
         if (child.exitCode === null && child.signalCode === null) {
           try { child.kill(signal) } catch { /* The process may already have exited. */ }
@@ -458,7 +460,14 @@ export class LocalExecutionService {
         }
       }
       if (!job.settled) {
-        this.finishJob(job, reason, child?.exitCode ?? null, reason === 'timed_out' ? undefined : message)
+        this.finishJob(
+          job,
+          processTreeCleanupFailed ? 'failed' : reason,
+          child?.exitCode ?? null,
+          processTreeCleanupFailed
+            ? 'Process tree cleanup could not be confirmed; descendant processes may still be running.'
+            : reason === 'timed_out' ? undefined : message,
+        )
       }
     })()
     return job.termination

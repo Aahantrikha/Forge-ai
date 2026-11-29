@@ -12,11 +12,14 @@ $source = @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 public static class ForgeProcessTree {
   const uint ACCESS = 0x00101001; // SYNCHRONIZE | QUERY_LIMITED_INFORMATION | TERMINATE
   const uint WAIT_OBJECT_0 = 0;
   const uint WAIT_TIMEOUT = 258;
+  const int MAX_ROUNDS = 8;
+  const int MAX_WAIT_MS = 500;
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
   public struct Entry {
     public uint size, usage, pid;
@@ -39,8 +42,9 @@ public static class ForgeProcessTree {
     public Entry entry;
     public IntPtr handle;
     public long created;
-    public Target(Entry entry, IntPtr handle, long created) {
-      this.entry = entry; this.handle = handle; this.created = created;
+    public int depth;
+    public Target(Entry entry, IntPtr handle, long created, int depth) {
+      this.entry = entry; this.handle = handle; this.created = created; this.depth = depth;
     }
   }
 
@@ -65,78 +69,147 @@ public static class ForgeProcessTree {
     if (entries == null) return false;
     Entry rootEntry = entries.Find(e => e.pid == (uint)root);
     if (rootEntry.pid != (uint)root) return false;
-    var seen = new HashSet<int>(); seen.Add(root);
-    var ordered = new List<Entry>(); ordered.Add(rootEntry);
+    var opened = new List<Target>();
+    try {
+      if (!AddRoot(rootEntry, snapshotAt, opened)) return false;
+      bool initiallyFound = false;
+      Discover(entries, opened, ref initiallyFound);
+
+      // Stop the root first. It cannot create more children after its retained
+      // process handle signals; existing descendants are then drained below.
+      Target rootTarget = opened[0];
+      // Test probes replace this token with a one-shot marker. Production
+      // scripts replace it with an empty string.
+      FORGE_AFTER_INITIAL_DISCOVERY
+      Terminate(rootTarget);
+      WaitForSingleObject(rootTarget.handle, MAX_WAIT_MS);
+
+      // Children may have appeared after any earlier Toolhelp snapshot. Keep
+      // every opened handle (PID + creation time) and resnapshot until a full
+      // pass discovers no new descendants and all retained handles are dead.
+      for (int round = 0; round < MAX_ROUNDS; round++) {
+        var current = Snapshot();
+        if (current == null) return false;
+        bool foundNew = false;
+        Discover(current, opened, ref foundNew);
+
+        foreach (var target in opened.OrderByDescending(item => item.depth)) {
+          if (target == rootTarget) continue;
+          Terminate(target);
+        }
+        var wait = Stopwatch.StartNew();
+        foreach (var target in opened) {
+          int remaining = Math.Max(0, MAX_WAIT_MS - (int)wait.ElapsedMilliseconds);
+          WaitForSingleObject(target.handle, (uint)remaining);
+        }
+
+        // This post-termination snapshot closes the race where a child was
+        // spawned while its parent was being terminated. Its creation time
+        // must fall inside a retained parent's lifetime before it is admitted.
+        bool allExitedBeforeFinalSnapshot = opened.All(item => WaitForSingleObject(item.handle, 0) == WAIT_OBJECT_0);
+        current = Snapshot();
+        if (current == null) return false;
+        foundNew = false;
+        bool finalPassOk = Discover(current, opened, ref foundNew);
+        bool allExited = opened.All(item => WaitForSingleObject(item.handle, 0) == WAIT_OBJECT_0);
+        if (finalPassOk && !foundNew && allExitedBeforeFinalSnapshot && allExited) return true;
+      }
+      return false;
+    } finally {
+      foreach (var target in opened) CloseHandle(target.handle);
+    }
+  }
+
+  static bool AddRoot(Entry entry, long snapshotAt, List<Target> opened) {
+    IntPtr handle = OpenProcess(ACCESS, false, (int)entry.pid);
+    if (handle == IntPtr.Zero) return false;
+    long created, exited, kernel, user;
+    if (!GetProcessTimes(handle, out created, out exited, out kernel, out user) || created > snapshotAt) {
+      CloseHandle(handle); return false;
+    }
+    opened.Add(new Target(entry, handle, created, 0));
+    return true;
+  }
+
+  static bool Discover(List<Entry> entries, List<Target> opened, ref bool foundNew) {
+    bool success = true;
     bool changed;
     do {
       changed = false;
       foreach (var entry in entries) {
         int pid = (int)entry.pid;
-        if (!seen.Contains(pid) && seen.Contains((int)entry.parent)) {
-          seen.Add(pid); ordered.Add(entry); changed = true;
+        int parentPid = (int)entry.parent;
+        if (pid == 0 || pid == parentPid) continue;
+        if (opened.Any(item => (int)item.entry.pid == pid && IsSameProcess(item.handle, pid))) continue;
+        if (!opened.Any(item => (int)item.entry.pid == parentPid)) continue;
+
+        IntPtr process = OpenProcess(ACCESS, false, pid);
+        if (process == IntPtr.Zero) {
+          if (opened.Any(item => (int)item.entry.pid == parentPid) && IsStillListed(pid, parentPid)) success = false;
+          continue;
         }
+        long created, exited, kernel, user;
+        if (!GetProcessTimes(process, out created, out exited, out kernel, out user)) {
+          CloseHandle(process);
+          if (opened.Any(item => (int)item.entry.pid == parentPid) && IsStillListed(pid, parentPid)) success = false;
+          continue;
+        }
+
+        Target parent = null;
+        int parentMatches = 0;
+        foreach (var candidate in opened) {
+          if ((int)candidate.entry.pid != parentPid || !ContainsCreation(candidate, created)) continue;
+          parent = candidate; parentMatches++;
+        }
+        if (parentMatches != 1) { CloseHandle(process); continue; }
+
+        // The opened PID may have been reused since the snapshot. The pinned
+        // parent lifetime check above is the identity proof: a replacement
+        // process created after that parent's exit cannot be its descendant.
+        if (opened.Any(item => (int)item.entry.pid == pid && item.created == created)) {
+          CloseHandle(process); continue;
+        }
+        opened.Add(new Target(entry, process, created, parent.depth + 1));
+        foundNew = true;
+        changed = true;
       }
     } while (changed);
-    var opened = new Dictionary<int, Target>();
-    bool success = true;
-    try {
-      foreach (var entry in ordered) {
-        int pid = (int)entry.pid;
-        Target parent = null;
-        if (pid != root && !opened.TryGetValue((int)entry.parent, out parent)) {
-          success = false; continue;
-        }
-        IntPtr process = OpenProcess(ACCESS, false, pid);
-        if (process == IntPtr.Zero) { success = false; continue; }
-        long created, exited, kernel, user;
-        long parentCreated, parentExited, parentKernel, parentUser;
-        if (!GetProcessTimes(process, out created, out exited, out kernel, out user) || created > snapshotAt ||
-            (parent != null && (created < parent.created ||
-              (WaitForSingleObject(parent.handle, 0) == WAIT_OBJECT_0 &&
-               GetProcessTimes(parent.handle, out parentCreated, out parentExited, out parentKernel, out parentUser) &&
-               created > parentExited)))) {
-          CloseHandle(process); success = false; continue;
-        }
-        opened.Add(pid, new Target(entry, process, created));
+    return success;
+  }
+
+  static bool ContainsCreation(Target parent, long childCreated) {
+    long created, exited, kernel, user;
+    if (!GetProcessTimes(parent.handle, out created, out exited, out kernel, out user) || childCreated < created) return false;
+    uint state = WaitForSingleObject(parent.handle, 0);
+    return state == WAIT_TIMEOUT || (state == WAIT_OBJECT_0 && childCreated <= exited);
+  }
+
+  static bool IsSameProcess(IntPtr handle, int pid) {
+    if (WaitForSingleObject(handle, 0) != WAIT_TIMEOUT) return false;
+    // A live PID cannot be reused while this handle pins the process object.
+    return true;
+  }
+
+  static bool IsStillListed(int pid, int parentPid) {
+    var current = Snapshot();
+    return current != null && current.Any(entry => (int)entry.pid == pid && (int)entry.parent == parentPid);
+  }
+
+  static bool Terminate(Target target) {
+    uint state = WaitForSingleObject(target.handle, 0);
+    if (state == WAIT_OBJECT_0) return true;
+    if (state == WAIT_TIMEOUT && TerminateProcess(target.handle, 1)) return true;
+    if (state == WAIT_TIMEOUT) {
+      try {
+        // The retained handle pins this process identity while .NET opens its
+        // termination handle, so a recycled PID cannot target another job.
+        using (var process = Process.GetProcessById((int)target.entry.pid)) process.Kill();
+        return true;
+      } catch {
+        // The process may have exited while the second handle was opened.
       }
-      // A reused PID can point at a different process after the first snapshot.
-      // Holding its handle pins the identity while this second snapshot checks PPID.
-      var current = Snapshot();
-      if (current == null) return false;
-      var currentParents = new Dictionary<int, int>();
-      foreach (var entry in current) currentParents[(int)entry.pid] = (int)entry.parent;
-      var valid = new HashSet<int>();
-      foreach (var entry in ordered) {
-        int pid = (int)entry.pid;
-        Target target;
-        if (!opened.TryGetValue(pid, out target)) continue;
-        if (pid != root && !valid.Contains((int)entry.parent)) { success = false; continue; }
-        int actualParent;
-        uint state = WaitForSingleObject(target.handle, 0);
-        if (state != WAIT_OBJECT_0 &&
-            (!currentParents.TryGetValue(pid, out actualParent) || actualParent != (int)target.entry.parent)) {
-          success = false; continue;
-        }
-        valid.Add(pid);
-      }
-      for (int i = ordered.Count - 1; i >= 0; --i) {
-        int pid = (int)ordered[i].pid;
-        Target target;
-        if (!valid.Contains(pid) || !opened.TryGetValue(pid, out target)) continue;
-        uint state = WaitForSingleObject(target.handle, 0);
-        if (state == WAIT_TIMEOUT && !TerminateProcess(target.handle, 1)) success = false;
-        else if (state != WAIT_TIMEOUT && state != WAIT_OBJECT_0) success = false;
-      }
-      var wait = Stopwatch.StartNew();
-      foreach (int pid in valid) {
-        var target = opened[pid];
-        int remaining = Math.Max(0, 3000 - (int)wait.ElapsedMilliseconds);
-        if (WaitForSingleObject(target.handle, (uint)remaining) != WAIT_OBJECT_0) success = false;
-      }
-      return success;
-    } finally {
-      foreach (var target in opened.Values) CloseHandle(target.handle);
     }
+    return WaitForSingleObject(target.handle, 0) == WAIT_OBJECT_0;
   }
 }
 '@
@@ -172,9 +245,19 @@ function runKiller(executable: string, args: string[], timeoutMs: number): Promi
 export async function killWindowsProcessTree(pid: number): Promise<boolean> {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false
   if (await runKiller('taskkill.exe', ['/PID', String(pid), '/T', '/F'], TASKKILL_TIMEOUT_MS)) return true
-  const script = FALLBACK_SCRIPT.replace('FORGE_TARGET_PID', String(pid))
+  return runKiller('powershell.exe', fallbackPowerShellArgs(pid), POWERSHELL_TIMEOUT_MS)
+}
+
+/** Encoded fallback invocation, with an optional test-only synchronization marker. */
+export function fallbackPowerShellArgs(pid: number, afterInitialDiscoveryMarker?: string): string[] {
+  const marker = afterInitialDiscoveryMarker
+    ? `System.IO.File.WriteAllText(${JSON.stringify(afterInitialDiscoveryMarker)}, "ready"); System.Threading.Thread.Sleep(1000);`
+    : ''
+  const script = FALLBACK_SCRIPT
+    .replace('FORGE_TARGET_PID', String(pid))
+    .replace('FORGE_AFTER_INITIAL_DISCOVERY', marker)
   const encoded = Buffer.from(script, 'utf16le').toString('base64')
-  return runKiller('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], POWERSHELL_TIMEOUT_MS)
+  return ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
 }
 
 /** Best effort cleanup when the app's bounded shutdown path cannot await a child. */
@@ -185,9 +268,7 @@ export function killWindowsProcessTreeSync(pid: number): boolean {
       shell: false, windowsHide: true, stdio: 'ignore', timeout: TASKKILL_TIMEOUT_MS,
     })
     if (taskkill.status === 0) return true
-    const script = FALLBACK_SCRIPT.replace('FORGE_TARGET_PID', String(pid))
-    const encoded = Buffer.from(script, 'utf16le').toString('base64')
-    const fallback = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    const fallback = spawnSync('powershell.exe', fallbackPowerShellArgs(pid), {
       shell: false, windowsHide: true, stdio: 'ignore', timeout: POWERSHELL_TIMEOUT_MS,
     })
     return fallback.status === 0
