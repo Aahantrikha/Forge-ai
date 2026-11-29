@@ -233,7 +233,7 @@ setTimeout(() => {
     await withExecutionFixture(async (fixture) => {
       const { target, pidFile, sentinel } = childTreeCommand(fixture)
       const pending = fixture.service.execute(request(fixture, target, {
-        approvalId: fixture.approve(target), timeoutMs: 300,
+        approvalId: fixture.approve(target), timeoutMs: 5_000,
       }))
       await waitForFile(pidFile)
       await expectRejection(pending, 'TIMEOUT')

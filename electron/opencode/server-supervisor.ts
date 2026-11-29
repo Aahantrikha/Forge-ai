@@ -299,7 +299,6 @@ function waitForChildClose(child: ChildProcess, timeoutMs: number): Promise<void
 function killWindowsProcessTree(pid: number): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false
-    let timer: ReturnType<typeof setTimeout>
     const finish = (success: boolean) => {
       if (settled) return
       settled = true
@@ -311,7 +310,7 @@ function killWindowsProcessTree(pid: number): Promise<boolean> {
       windowsHide: true,
       stdio: 'ignore',
     })
-    timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       killer.kill('SIGKILL')
       finish(false)
     }, TASKKILL_TIMEOUT_MS)
