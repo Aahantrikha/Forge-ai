@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 
 const TASKKILL_TIMEOUT_MS = 5_000
 const POWERSHELL_TIMEOUT_MS = 10_000
@@ -105,4 +105,23 @@ export async function killWindowsProcessTree(pid: number): Promise<boolean> {
   const script = FALLBACK_SCRIPT.replace('FORGE_TARGET_PID', String(pid))
   const encoded = Buffer.from(script, 'utf16le').toString('base64')
   return runKiller('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], POWERSHELL_TIMEOUT_MS)
+}
+
+/** Best effort cleanup when the app's bounded shutdown path cannot await a child. */
+export function killWindowsProcessTreeSync(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    const taskkill = spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+      shell: false, windowsHide: true, stdio: 'ignore', timeout: TASKKILL_TIMEOUT_MS,
+    })
+    if (taskkill.status === 0) return true
+    const script = FALLBACK_SCRIPT.replace('FORGE_TARGET_PID', String(pid))
+    const encoded = Buffer.from(script, 'utf16le').toString('base64')
+    const fallback = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+      shell: false, windowsHide: true, stdio: 'ignore', timeout: POWERSHELL_TIMEOUT_MS,
+    })
+    return fallback.status === 0
+  } catch {
+    return false
+  }
 }

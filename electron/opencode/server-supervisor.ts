@@ -1,15 +1,15 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { ForgeErrorImpl } from '../../src/shared/errors'
+import { killWindowsProcessTree, killWindowsProcessTreeSync } from '../execution/windows-process-tree'
 import { PINNED_OPENCODE_VERSION } from './execution-profiles'
 import { OpencodeClient, type OpencodeEndpoint } from './opencode-client'
 
 const SERVER_USERNAME = 'opencode'
 const DEFAULT_START_TIMEOUT_MS = 30_000
-const TASKKILL_TIMEOUT_MS = 5_000
 const CHILD_EXIT_TIMEOUT_MS = 2_000
 
 // Only platform variables and the credentials for the supported provider families
@@ -296,30 +296,6 @@ function waitForChildClose(child: ChildProcess, timeoutMs: number): Promise<void
   })
 }
 
-function killWindowsProcessTree(pid: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (success: boolean) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(success)
-    }
-    const killer = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
-      shell: false,
-      windowsHide: true,
-      stdio: 'ignore',
-    })
-    const timer = setTimeout(() => {
-      killer.kill('SIGKILL')
-      finish(false)
-    }, TASKKILL_TIMEOUT_MS)
-    timer.unref?.()
-    killer.once('error', () => finish(false))
-    killer.once('close', (code) => finish(code === 0))
-  })
-}
-
 async function killTree(child: ChildProcess): Promise<void> {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
   if (process.platform === 'win32') {
@@ -340,8 +316,7 @@ function killTreeNow(child: ChildProcess): void {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
   try {
     if (process.platform === 'win32') {
-      const result = spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-      if (result.status === 0) return
+      if (killWindowsProcessTreeSync(child.pid)) return
     }
     child.kill('SIGKILL')
   } catch {
