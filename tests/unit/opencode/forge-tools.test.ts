@@ -181,6 +181,27 @@ describe('path normalization', () => {
 })
 
 describe('worker communication', () => {
+  it('delivers an unaddressed message to workers on other tasks in the same workflow', () =>
+    withWorker(async ({ run, context, root }) => {
+      const senderTask = context.repositories.tasks.create({ workflowId: 'w1', objective: 'Sender task', taskType: 'coding' })
+      const receiverTask = context.repositories.tasks.create({ workflowId: 'w1', objective: 'Receiver task', taskType: 'coding' })
+      context.repositories.agents.update('agent-1', { assignedTaskId: senderTask.id })
+      context.repositories.agents.create({
+        id: 'agent-2', workflowId: 'w1', role: 'reviewer', systemInstructions: 'review',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        assignedTaskId: receiverTask.id, availableTools: ['read_messages'], workingDirectory: root,
+      })
+      await run('send_message', { type: 'handoff', content: 'Coordinate the integration.' })
+      const receiverExecutor = new ForgeToolExecutor({ repositories: context.repositories, getCommandRunner: () => null })
+      const received = await receiverExecutor.execute('read_messages', {}, {
+        providerSessionId: 'ses_receiver', profile: 'worker', directory: root, toolRoot: null,
+        agentId: 'agent-2', workflowId: 'w1', taskId: receiverTask.id,
+      })
+      expect(JSON.parse(received)).toEqual([expect.objectContaining({
+        senderId: 'agent-1', receiverId: null, taskId: null, content: 'Coordinate the integration.',
+      })])
+    }, { tools: ['send_message', 'read_messages'] }))
+
   it('records messages from the authenticated worker and refuses caller-supplied identity or cross-workflow receivers', () =>
     withWorker(async ({ run, context }) => {
       context.repositories.workflows.create({ id: 'w2', projectId: 'p1', objective: 'other' })

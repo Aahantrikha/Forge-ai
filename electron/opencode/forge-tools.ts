@@ -413,7 +413,8 @@ export class ForgeToolExecutor {
       senderId: sender.id,
       receiverId: receiverId ?? null,
       type,
-      taskId,
+      // An unaddressed message must reach peers on other tasks in this workflow.
+      taskId: receiverId ? taskId : null,
       content,
       correlationId: correlationId ?? null,
     })
