@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MessageIdSchema, TaskIdSchema, TimestampSchema, WorkflowIdSchema } from './ids'
+import { AgentIdSchema, MessageIdSchema, TaskIdSchema, TimestampSchema, WorkflowIdSchema } from './ids'
 
 export const MessageTypeSchema = z.enum([
   'question',
@@ -37,3 +37,21 @@ export interface CreateMessageInput {
   content: string
   correlationId?: string | null
 }
+
+/** Worker tool arguments; sender/workflow/task identity is always derived from the main-process session ticket. */
+export const SendAgentMessageToolArgsSchema = z.object({
+  receiverId: AgentIdSchema.nullable().optional(),
+  type: MessageTypeSchema,
+  content: z.string().trim().min(1).max(8_000),
+  correlationId: z.string().min(1).max(128).nullable().optional(),
+}).strict()
+export type SendAgentMessageToolArgs = z.infer<typeof SendAgentMessageToolArgsSchema>
+
+/** Receivers cannot select another agent, workflow, task or pagination scope. */
+export const ReadAgentMessagesToolArgsSchema = z.object({}).strict()
+
+export const ListAgentMessagesRequestSchema = z.object({
+  workflowId: WorkflowIdSchema,
+  taskId: TaskIdSchema.optional(),
+}).strict()
+export type ListAgentMessagesRequest = z.infer<typeof ListAgentMessagesRequestSchema>

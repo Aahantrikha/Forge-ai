@@ -142,6 +142,8 @@ const FORGE_TO_AGENT_TOOL: Record<ForgeToolName, ToolName> = {
   write_file: 'write_file',
   edit_file: 'edit_file',
   run_command: 'execute_command',
+  send_message: 'send_message',
+  read_messages: 'read_messages',
 }
 
 export interface EffectivePermissions {

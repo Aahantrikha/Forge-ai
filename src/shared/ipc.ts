@@ -40,6 +40,7 @@ import type {
   WorkspaceResult,
 } from './workspace'
 import type { ModelCatalogEntry, ModelUsageSummary } from './model'
+import type { AgentMessage, ListAgentMessagesRequest } from './domain/message'
 import type {
   AcceptSuggestionRequest,
   Agent,
@@ -236,6 +237,7 @@ export const IpcChannels = {
   workflowResume: 'forge:workflow:resume',
   workflowCancel: 'forge:workflow:cancel',
   workflowRenewExecutionApproval: 'forge:workflow:renew-execution-approval',
+  messageList: 'forge:message:list',
 
   // Agent Profile channels (M5.2-H)
   profileList: 'forge:profile:list',
@@ -388,6 +390,10 @@ export interface ForgeApi {
     cancel(request: WorkflowDecisionRequest): Promise<WorkflowControlResult | CancelPlanningResult>
     /** Main shows a native confirmation of the current task -> profile@version set of a started workflow. */
     renewExecutionApproval(request: WorkflowRef): Promise<RenewExecutionApprovalResult>
+  }
+  /** Persisted, workflow-scoped agent communication. Authorization is checked in main. */
+  messages: {
+    list(request: ListAgentMessagesRequest): Promise<AgentMessage[]>
   }
   profile: {
     list(request?: ProfileListRequest): Promise<AgentProfile[]>

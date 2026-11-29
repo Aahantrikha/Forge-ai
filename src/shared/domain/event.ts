@@ -8,6 +8,7 @@ import {
 } from './planning'
 import { TaskStatusSchema } from './task'
 import { WorkflowStatusSchema } from './workflow'
+import { MessageTypeSchema } from './message'
 
 export const EventTypeSchema = z.enum([
   'workflow:created',
@@ -141,6 +142,12 @@ const OrchestrationEventPayloadSchemas = {
   'task:failed': z.object({ taskId: TaskIdSchema, reason: z.string().min(1) }).passthrough(),
   'task:cancelled': z.object({ taskId: TaskIdSchema }).passthrough(),
   'checkpoint:created': z.object({ checkpointId: IdSchema, reason: z.string().min(1) }).passthrough(),
+  'message:received': z.object({
+    messageId: IdSchema,
+    senderId: AgentIdSchema,
+    receiverId: AgentIdSchema.nullable(),
+    type: MessageTypeSchema,
+  }).strict(),
   'assignment:created': z
     .object({
       assignmentId: IdSchema,

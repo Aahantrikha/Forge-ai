@@ -180,6 +180,9 @@ const api: ForgeApi = {
     cancel: (request) => invokeForge(IpcChannels.workflowCancel, request),
     renewExecutionApproval: (request) => invokeForge(IpcChannels.workflowRenewExecutionApproval, request),
   },
+  messages: {
+    list: (request) => invokeForge(IpcChannels.messageList, request),
+  },
   profile: {
     list: (request) => invokeForge(IpcChannels.profileList, request),
     get: (request) => invokeForge(IpcChannels.profileGet, request),

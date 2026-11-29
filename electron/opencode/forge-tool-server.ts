@@ -58,6 +58,24 @@ const TOOL_DEFINITIONS: Record<ForgeToolName, { description: string; inputSchema
       additionalProperties: false,
     },
   },
+  send_message: {
+    description: 'Send a structured question, answer, handoff, blocker, status, artifact note or clarification to another agent in this workflow. Your identity and task scope are supplied by Forge; you cannot select them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        receiverId: { anyOf: [string, { type: 'null' }] },
+        type: { type: 'string', enum: ['question', 'answer', 'handoff', 'blocker', 'status', 'artifact', 'clarification'] },
+        content: { type: 'string', minLength: 1, maxLength: 8_000 },
+        correlationId: { anyOf: [string, { type: 'null' }], maxLength: 128 },
+      },
+      required: ['type', 'content'],
+      additionalProperties: false,
+    },
+  },
+  read_messages: {
+    description: 'Read up to 50 recent messages addressed to you, plus workflow and task broadcasts. Forge supplies your identity and scope.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
 }
 
 /**

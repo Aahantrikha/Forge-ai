@@ -3,6 +3,7 @@ import type { AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAsyncData, useRefreshTick } from '../../app/forge-events'
 import type { CheckView, ReviewView } from '../../app/view-models/contract'
+import type { AgentMessage } from '../../shared/domain'
 import {
   MAX_LOG_ENTRIES,
   applyLogsPage,
@@ -50,6 +51,8 @@ export function TaskDetailScreen({ nav }: { nav: AgentNav }) {
         <ErrorBanner error={detail.error} />
         {detail.loading && !view ? <Loading label="Loading task detail…" /> : null}
       </Section>
+
+      <TaskMessagesSection workflowId={workflowId} taskId={taskId} />
 
       {view ? (
         <>
@@ -145,6 +148,65 @@ export function TaskDetailScreen({ nav }: { nav: AgentNav }) {
 
       <LogsSection taskId={taskId} />
     </div>
+  )
+}
+
+function TaskMessagesSection({ workflowId, taskId }: { workflowId: string | null; taskId: string }) {
+  const [agents, setAgents] = useState<Array<{ id: string; role: string; assignedTaskId: string | null }>>([])
+  const [messages, setMessages] = useState<AgentMessage[]>([])
+  const [error, setError] = useState<UiError | null>(null)
+  const [loading, setLoading] = useState(false)
+  const tick = useRefreshTick(workflowId ? [`workflow:${workflowId}`, `task:${taskId}`] : [])
+
+  useEffect(() => {
+    if (!workflowId) {
+      setAgents([])
+      setMessages([])
+      return
+    }
+    let current = true
+    setLoading(true)
+    setError(null)
+    void Promise.all([forgeClient.listAgents(workflowId), forgeClient.listMessages({ workflowId, taskId })])
+      .then(([nextAgents, nextMessages]) => {
+        if (!current) return
+        const taskAgents = nextAgents.filter((agent) => agent.assignedTaskId === taskId)
+        setAgents(taskAgents)
+        setMessages(nextMessages)
+      })
+      .catch((caught) => {
+        if (current) setError(toUiError(caught))
+      })
+      .finally(() => {
+        if (current) setLoading(false)
+      })
+    return () => {
+      current = false
+    }
+  }, [workflowId, taskId, tick])
+
+  const agentName = (id: string) => agents.find((agent) => agent.id === id)?.role ?? id
+  return (
+    <Section title={`Agent messages (${messages.length})`}>
+      <ErrorBanner error={error} />
+      {loading && messages.length === 0 ? <Loading label="Loading agent messages…" /> : null}
+      {!loading && messages.length === 0 ? <Empty>No messages recorded for this task.</Empty> : null}
+      {messages.length > 0 ? (
+        <ol className="ag-timeline">
+          {messages.map((message) => (
+            <li key={message.id}>
+              <div className="ag-row">
+                <span className="ag-strong">{message.senderId === 'user' ? 'Business Owner' : agentName(message.senderId)}</span>
+                <span className="ag-muted">→ {message.receiverId ? agentName(message.receiverId) : 'workflow'}</span>
+                <span className="ag-pill ag-tone-neutral">{message.type}</span>
+                <span className="ag-small ag-muted">{formatTimestamp(message.createdAt)}</span>
+              </div>
+              <div className="ag-small">{message.content}</div>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </Section>
   )
 }
 

@@ -72,6 +72,10 @@ export function refreshKeysForEvent(event: RefreshEventLike): string[] {
       }
       if (task) keys.add(`task:${task}`)
       break
+    case 'message':
+      if (wf) keys.add(`workflow:${wf}`)
+      if (task) keys.add(`task:${task}`)
+      break
     case 'verification':
       if (task) keys.add(`task:${task}`)
       if (wf) {

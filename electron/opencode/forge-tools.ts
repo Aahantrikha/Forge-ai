@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Agent, ExecutionJobView, StructuredCommand, ToolName } from '../../src/shared/domain'
+import { ReadAgentMessagesToolArgsSchema, SendAgentMessageToolArgsSchema, type Agent, type AgentMessage, type ExecutionJobView, type StructuredCommand, type ToolName } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { Repositories } from '../persistence/repositories'
 import { PathGuard, PathGuardError } from '../security/path-guard'
@@ -18,7 +18,7 @@ const MAX_SEARCH_RESULTS = 100
 const MAX_COMMAND_OUTPUT = 16 * 1024
 const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules'])
 
-const TOOL_NAME_MAP: Record<ForgeToolName, ToolName> = {
+const TOOL_NAME_MAP: Partial<Record<ForgeToolName, ToolName>> = {
   read_file: 'read_file',
   list_directory: 'list_directory',
   search_codebase: 'search_codebase',
@@ -42,7 +42,7 @@ export interface ForgeToolExecutorOptions {
    * `dispatch` is REQUIRED (review R-3): it lets the executor recognise an
    * agent bound to a dispatch attempt, whose missing narrowing entry fails CLOSED.
    */
-  repositories: Pick<Repositories, 'agents' | 'worktrees'> & { dispatch: Pick<Repositories['dispatch'], 'getByAgentId'> }
+  repositories: Pick<Repositories, 'agents' | 'worktrees' | 'messages' | 'tasks'> & { dispatch: Pick<Repositories['dispatch'], 'getByAgentId'> }
   toolRegistry?: ToolRegistry
   /** Late-bound so the composition root can wire AgentRuntime after construction. */
   getCommandRunner: () => CommandRunner | null
@@ -50,6 +50,8 @@ export interface ForgeToolExecutorOptions {
   narrowing?: AgentToolNarrowingRegistry
   /** Where profile / scope refusals are published. Defaults to the process-wide channel. */
   refusals?: ToolRefusalChannel
+  /** Best-effort event publication after the message is durably recorded. */
+  onMessageCreated?: (message: AgentMessage) => void
 }
 
 /** Why a worker's Forge tool call was refused by profile or scope enforcement. */
@@ -343,7 +345,7 @@ export class ForgeToolExecutor {
     const args = rawArgs as Record<string, unknown>
     const scope = this.resolveScope(binding)
     try {
-      return await this.dispatchTool(tool, args, scope)
+      return await this.dispatchTool(tool, args, scope, binding)
     } catch (error) {
       const kind = scope.agent ? refusalKindOf(error) : null
       if (scope.agent && kind) {
@@ -360,7 +362,7 @@ export class ForgeToolExecutor {
     }
   }
 
-  private async dispatchTool(tool: ForgeToolName, args: Record<string, unknown>, scope: Scope): Promise<string> {
+  private async dispatchTool(tool: ForgeToolName, args: Record<string, unknown>, scope: Scope, binding: SessionBinding): Promise<string> {
     if (scope.agent) this.assertProfileAllows(scope.agent, tool)
     if (scope.agent && SIDE_EFFECT_TOOLS.has(tool)) this.assertWorktreeRoot(scope.agent, scope.root)
 
@@ -377,7 +379,69 @@ export class ForgeToolExecutor {
         return this.editFile(scope, args)
       case 'run_command':
         return this.runCommand(scope, args)
+      case 'send_message':
+        return this.sendMessage(scope, args, binding)
+      case 'read_messages':
+        return this.readMessages(scope, args, binding)
     }
+  }
+
+  private sendMessage(scope: Scope, args: Record<string, unknown>, binding: SessionBinding): string {
+    const parsed = SendAgentMessageToolArgsSchema.safeParse(args)
+    if (!parsed.success) throw invalid('Message fields are invalid or exceed the allowed length.')
+    const sender = scope.agent
+    if (!sender || binding.agentId !== sender.id || binding.workflowId !== sender.workflowId) {
+      throw denied('Only the authenticated worker session may send an agent message.')
+    }
+    const taskId = binding.taskId ?? sender.assignedTaskId
+    if (binding.taskId && sender.assignedTaskId !== binding.taskId) {
+      throw denied('Worker session does not own the selected task.')
+    }
+    if (taskId) {
+      const task = this.options.repositories.tasks.getById(taskId)
+      if (!task || task.workflowId !== sender.workflowId) throw denied('Worker task is outside its workflow.')
+    }
+    const { receiverId, type, content, correlationId } = parsed.data
+    if (receiverId) {
+      const receiver = this.options.repositories.agents.getById(receiverId)
+      if (!receiver || receiver.workflowId !== sender.workflowId || receiver.id === sender.id) {
+        throw denied('Receiver must be another agent in the same workflow.')
+      }
+    }
+    const message = this.options.repositories.messages.create({
+      workflowId: sender.workflowId,
+      senderId: sender.id,
+      receiverId: receiverId ?? null,
+      type,
+      taskId,
+      content,
+      correlationId: correlationId ?? null,
+    })
+    try {
+      this.options.onMessageCreated?.(message)
+    } catch {
+      // Persisted communication is authoritative; an event subscriber cannot undo it.
+    }
+    return `Message recorded (${message.id}).`
+  }
+
+  private readMessages(scope: Scope, args: Record<string, unknown>, binding: SessionBinding): string {
+    const parsed = ReadAgentMessagesToolArgsSchema.safeParse(args)
+    if (!parsed.success) throw invalid('Message read arguments are invalid.')
+    const agent = scope.agent
+    if (!agent || binding.agentId !== agent.id || binding.workflowId !== agent.workflowId) {
+      throw denied('Only the authenticated worker session may read agent messages.')
+    }
+    const taskId = binding.taskId ?? agent.assignedTaskId
+    if (binding.taskId && agent.assignedTaskId !== binding.taskId) {
+      throw denied('Worker session does not own the selected task.')
+    }
+    if (taskId) {
+      const task = this.options.repositories.tasks.getById(taskId)
+      if (!task || task.workflowId !== agent.workflowId) throw denied('Worker task is outside its workflow.')
+    }
+    const messages = this.options.repositories.messages.listVisibleToAgent(agent.id, agent.workflowId, taskId)
+    return JSON.stringify(messages)
   }
 
   private resolveScope(binding: SessionBinding): Scope {
@@ -431,6 +495,7 @@ export class ForgeToolExecutor {
   private authorize(scope: Scope, tool: ForgeToolName, input: string): { resolved: string; relative: string } {
     if (!scope.agent) return this.authorizePath(scope, tool, input)
     try {
+      if (!TOOL_NAME_MAP[tool]) throw denied('Tool does not authorize a filesystem path.')
       return this.authorizePath(scope, tool, input)
     } catch (error) {
       // Every worker path refusal is a classified, published scope refusal.
@@ -455,7 +520,9 @@ export class ForgeToolExecutor {
         ...scope.agent,
         filesystemPermissions: { ...scope.agent.filesystemPermissions, roots: [guard.getRoot()] },
       }
-      resolved = this.toolRegistry.authorize(agent, TOOL_NAME_MAP[tool], candidate) ?? ''
+      const permission = TOOL_NAME_MAP[tool]
+      if (!permission) throw denied('Tool does not authorize a filesystem path.')
+      resolved = this.toolRegistry.authorize(agent, permission, candidate) ?? ''
       if (!resolved) throw denied('Path could not be authorized.')
     } else {
       try {

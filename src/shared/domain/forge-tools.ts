@@ -10,6 +10,8 @@ export const FORGE_TOOL_NAMES = [
   'write_file',
   'edit_file',
   'run_command',
+  'send_message',
+  'read_messages',
 ] as const
 
 export type ForgeToolName = (typeof FORGE_TOOL_NAMES)[number]

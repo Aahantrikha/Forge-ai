@@ -180,6 +180,67 @@ describe('path normalization', () => {
   )
 })
 
+describe('worker communication', () => {
+  it('records messages from the authenticated worker and refuses caller-supplied identity or cross-workflow receivers', () =>
+    withWorker(async ({ run, context }) => {
+      context.repositories.workflows.create({ id: 'w2', projectId: 'p1', objective: 'other' })
+      context.repositories.agents.create({
+        id: 'agent-2',
+        workflowId: 'w1',
+        role: 'reviewer',
+        systemInstructions: 'review',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        workingDirectory: context.repositories.projects.getById('p1')!.path,
+      })
+      context.repositories.agents.create({
+        id: 'agent-3',
+        workflowId: 'w1',
+        role: 'frontend',
+        systemInstructions: 'frontend',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        workingDirectory: context.repositories.projects.getById('p1')!.path,
+      })
+      context.repositories.agents.create({
+        id: 'agent-outside-workflow',
+        workflowId: 'w2',
+        role: 'reviewer',
+        systemInstructions: 'review',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        workingDirectory: context.repositories.projects.getById('p1')!.path,
+      })
+
+      const result = await run('send_message', { receiverId: 'agent-2', type: 'handoff', content: 'Review the parser results.' })
+      expect(result).toContain('Message recorded')
+      const messages = context.repositories.messages.listByWorkflow('w1')
+      expect(messages[0]).toMatchObject({ senderId: 'agent-1', receiverId: 'agent-2', type: 'handoff' })
+      await expect(run('send_message', { senderId: 'agent-2', receiverId: 'agent-2', type: 'question', content: 'spoof' })).rejects.toThrow()
+      await expect(run('send_message', { receiverId: 'agent-outside-workflow', type: 'question', content: 'cross workflow' })).rejects.toThrow()
+      const receiverExecutor = new ForgeToolExecutor({ repositories: context.repositories, getCommandRunner: () => null })
+      const received = await receiverExecutor.execute('read_messages', {}, {
+        providerSessionId: 'ses_receiver',
+        profile: 'worker',
+        directory: context.repositories.projects.getById('p1')!.path,
+        toolRoot: null,
+        agentId: 'agent-2',
+        workflowId: 'w1',
+        taskId: null,
+      })
+      expect(JSON.parse(received)).toEqual([expect.objectContaining({ senderId: 'agent-1', receiverId: 'agent-2', content: 'Review the parser results.' })])
+      const privateToOther = await receiverExecutor.execute('read_messages', {}, {
+        providerSessionId: 'ses_other',
+        profile: 'worker',
+        directory: context.repositories.projects.getById('p1')!.path,
+        toolRoot: null,
+        agentId: 'agent-3',
+        workflowId: 'w1',
+        taskId: null,
+      })
+      expect(JSON.parse(privateToOther)).toEqual([])
+      expect(context.repositories.messages.listByWorkflow('w1')).toHaveLength(1)
+    })
+  )
+})
+
 describe('worker file creation and modification', () => {
   it('creates a new owned file and reports it', () =>
     withWorker(async ({ root, run }) => {

@@ -37,6 +37,7 @@ import {
   WorkflowIdSchema,
   WorkflowListRequestSchema,
   WorkflowRefSchema,
+  ListAgentMessagesRequestSchema,
 } from '../../src/shared/domain'
 
 export const FilePathSchema = z.string().min(1)
@@ -179,6 +180,7 @@ export const IpcArgs = {
   workflowList: z.tuple([WorkflowListRequestSchema.optional()]),
   workflowGet: z.tuple([WorkflowRefSchema]),
   workflowGetPlan: z.tuple([WorkflowRefSchema]),
+  messageList: z.tuple([ListAgentMessagesRequestSchema]),
   workflowApprovePlan: z.tuple([ApprovePlanRequestSchema]),
   workflowRejectPlan: z.tuple([RejectPlanRequestSchema]),
   workflowStartExecution: z.tuple([WorkflowRefSchema]),

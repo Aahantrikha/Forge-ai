@@ -7,7 +7,7 @@ import {
 import { globSubsumes, intersectGlobLists, isWritableUnderNarrowing } from '../../../electron/opencode/forge-tools'
 import type { ForgeToolName } from '../../../src/shared/domain'
 
-const ALL: ForgeToolName[] = ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file', 'run_command']
+const ALL: ForgeToolName[] = ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file', 'run_command', 'send_message', 'read_messages']
 
 function profile(toolPermissions: ForgeToolName[], writableGlobs: string[] = [], readOnly = false) {
   return { toolPermissions, filesystem: { writableGlobs, readOnly } }
@@ -15,9 +15,9 @@ function profile(toolPermissions: ForgeToolName[], writableGlobs: string[] = [],
 
 describe('computeEffectivePermissions: worker ceiling ∩ snapshot, task ownership ∩ profile globs', () => {
   it.each([
-    ['full profile', ALL, false, ALL, ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file', 'execute_command']],
+    ['full profile', ALL, false, ALL, ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file', 'execute_command', 'send_message', 'read_messages']],
     ['no write_file', ['read_file', 'edit_file'] as ForgeToolName[], false, ['read_file', 'edit_file'], ['read_file', 'edit_file']],
-    ['readOnly drops every write tool even if listed', ALL, true, ['read_file', 'list_directory', 'search_codebase'], ['read_file', 'list_directory', 'search_codebase']],
+    ['readOnly drops every write tool even if listed', ALL, true, ['read_file', 'list_directory', 'search_codebase', 'send_message', 'read_messages'], ['read_file', 'list_directory', 'search_codebase', 'send_message', 'read_messages']],
     ['empty tools', [] as ForgeToolName[], false, [], []],
     ['only run_command', ['run_command'] as ForgeToolName[], false, ['run_command'], ['execute_command']],
   ])('%s', (_label, tools, readOnly, forgeTools, agentTools) => {

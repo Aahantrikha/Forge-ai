@@ -64,7 +64,7 @@ describe('ForgeToolServer', () => {
     const { rpc } = await start()
     const body = (await (await rpc('tools/list', {})).json()) as { result: { tools: Array<{ name: string }> } }
     expect(body.result.tools.map((tool) => tool.name).sort()).toEqual(
-      ['edit_file', 'list_directory', 'read_file', 'run_command', 'search_codebase', 'write_file']
+      ['edit_file', 'list_directory', 'read_file', 'read_messages', 'run_command', 'search_codebase', 'send_message', 'write_file']
     )
   })
 

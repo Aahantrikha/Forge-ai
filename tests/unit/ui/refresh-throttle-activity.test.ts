@@ -32,6 +32,10 @@ describe('refreshKeysForEvent', () => {
     expect(refreshKeysForEvent({ type: 'agent:started', workflowId: 'w1' })).toEqual(expect.arrayContaining(['agents:w1', 'workflow:w1']))
   })
 
+  it('message receipt refreshes the workflow and its task timeline', () => {
+    expect(sorted(refreshKeysForEvent({ type: 'message:received', workflowId: 'w1', taskId: 't1' }))).toEqual(['task:t1', 'workflow:w1'])
+  })
+
   it('verification:completed refreshes the task, or the integration when there is no task', () => {
     expect(refreshKeysForEvent({ type: 'verification:completed', workflowId: 'w1', taskId: 't1' })).toEqual(expect.arrayContaining(['task:t1', 'workflow:w1']))
     expect(refreshKeysForEvent({ type: 'verification:completed', workflowId: 'w1' })).toContain('integration:w1')

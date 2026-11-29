@@ -17,6 +17,8 @@ export const DEFAULT_TOOL_PERMISSIONS: Record<ToolName, ToolPermission> = {
   run_tests: 'sensitive',
   create_worktree: 'sensitive',
   request_approval: 'sensitive',
+  send_message: 'controlled',
+  read_messages: 'read_only',
 }
 
 function globToRegExp(glob: string): RegExp {

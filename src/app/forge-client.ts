@@ -8,11 +8,13 @@ import type {
   AssignmentCandidate,
   AssignmentPolicy,
   AutoAssignResult,
+  AgentMessage,
   CancelPlanningResult,
   CreatePlanCommandRequest,
   CreatePlanCommandResult,
   ForgeEvent,
   PlanReadModel,
+  ListAgentMessagesRequest,
   ProfileCreateRequest,
   ProfileDuplicateRequest,
   ProfileUpdateRequest,
@@ -173,6 +175,9 @@ export const forgeClient = {
   resumeWorkflow: async (workflowId: string): Promise<WorkflowControlResult> => requireApi('forge:workflow:resume').workflow.resume({ workflowId }),
   cancelWorkflow: async (workflowId: string, reason?: string): Promise<WorkflowControlResult | CancelPlanningResult> =>
     requireApi('forge:workflow:cancel').workflow.cancel(reason ? { workflowId, reason } : { workflowId }),
+
+  // ---- agent communication -----------------------------------------------
+  listMessages: async (request: ListAgentMessagesRequest): Promise<AgentMessage[]> => requireApi('forge:message:list').messages.list(request),
 
   // ---- profiles -----------------------------------------------------------
   listProfiles: async (includeArchived = true): Promise<AgentProfile[]> =>

@@ -29,6 +29,8 @@ export const ToolNameSchema = z.enum([
   'list_directory',
   'execute_command',
   'run_tests',
+  'send_message',
+  'read_messages',
   'inspect_git',
   'create_worktree',
   'create_artifact',

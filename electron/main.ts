@@ -130,6 +130,20 @@ const opencodeRuntime = new OpencodeRuntime({
     })
     forge.events.emit(securityRecordToEvent(record))
   },
+  onMessageCreated: (message) => {
+    forge.events.emit({
+      type: 'message:received',
+      workflowId: message.workflowId,
+      agentId: message.receiverId,
+      taskId: message.taskId,
+      payload: {
+        messageId: message.id,
+        senderId: message.senderId,
+        receiverId: message.receiverId,
+        type: message.type,
+      },
+    })
+  },
 })
 const opencodeAdapter = new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event), opencodeRuntime)
 modelGateway.getRegistry().register(opencodeAdapter)

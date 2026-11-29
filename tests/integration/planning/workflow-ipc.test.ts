@@ -78,7 +78,7 @@ describe('IPC wiring (BC-5)', () => {
     // No generic passthrough was added to the preload.
     expect(preload).not.toMatch(/invoke:\s*\(channel/)
     expect(preload).not.toContain('exposeInMainWorld(\'ipcRenderer\'')
-    expect(WORKFLOW_IPC_CHANNELS).toHaveLength(29)
+    expect(WORKFLOW_IPC_CHANNELS).toHaveLength(30)
     for (const name of ['create-plan', 'cancel-planning', 'list', 'get', 'get-plan', 'approve-plan', 'reject-plan', 'start-execution', 'pause', 'resume', 'cancel', 'renew-execution-approval']) {
       expect(WORKFLOW_IPC_CHANNELS).toContain(`forge:workflow:${name}`)
     }
@@ -207,6 +207,31 @@ describe('profiles, assignments and their typed events', () => {
       created = await h.invoke<CreatePlanCommandResult>(IpcChannels.workflowCreatePlan, { projectId, goal: GOAL })
       plan = await h.invoke<PlanReadModel>(IpcChannels.workflowGetPlan, { workflowId: created.workflowId })
       forgeEvents.length = 0
+    })
+
+    it('lists persisted task messages and rejects cross-workflow task queries', async () => {
+      const task = plan.tasks[0]
+      const createAgent = (id: string, assignedTaskId: string) => h.context.repositories.agents.create({
+        id,
+        workflowId: created.workflowId,
+        role: id,
+        systemInstructions: '',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        assignedTaskId,
+        workingDirectory: h.repo,
+      })
+      const sender = createAgent('agent-sender', task.id)
+      const receiver = createAgent('agent-receiver', task.id)
+      const posted = h.context.repositories.messages.create({
+        workflowId: created.workflowId,
+        taskId: task.id,
+        senderId: sender.id,
+        receiverId: receiver.id,
+        type: 'handoff',
+        content: 'Review the parser output before continuing.',
+      })
+      expect(await h.invoke(IpcChannels.messageList, { workflowId: created.workflowId, taskId: task.id })).toEqual([posted])
+      await expectIpcError(h.invoke(IpcChannels.messageList, { workflowId: created.workflowId, taskId: 'task-from-another-workflow' }), 'NOT_FOUND')
     })
 
     it('suggest / accept-suggestion / assign-manual / revoke / list map onto typed assignment events', async () => {
