@@ -519,9 +519,7 @@ export class ForgeToolExecutor {
 
   private readFile(scope: Scope, args: Record<string, unknown>): string {
     const { resolved, relative } = this.authorize(scope, 'read_file', stringArg(args, 'path'))
-    const stats = this.statExisting(resolved)
-    if (!stats.isFile()) throw invalid('Path is not a file.')
-    const fd = fs.openSync(resolved, 'r')
+    const { fd, stats } = openSingleLinkFile(resolved)
     try {
       const buffer = Buffer.alloc(Math.min(stats.size, MAX_READ_BYTES))
       const read = fs.readSync(fd, buffer, 0, buffer.length, 0)
@@ -579,13 +577,18 @@ export class ForgeToolExecutor {
         if (isProtectedPath(relative)) continue
         scanned += 1
         let text: string
+        let fd: number | undefined
         try {
-          if (fs.statSync(full).size > MAX_SEARCH_FILE_BYTES) continue
-          const buffer = fs.readFileSync(full)
+          const opened = openSingleLinkFile(full)
+          fd = opened.fd
+          if (opened.stats.size > MAX_SEARCH_FILE_BYTES) continue
+          const buffer = fs.readFileSync(fd)
           if (buffer.subarray(0, 8_192).includes(0)) continue
           text = buffer.toString('utf8')
         } catch {
           continue
+        } finally {
+          if (fd !== undefined) fs.closeSync(fd)
         }
         const lines = text.split('\n')
         for (let index = 0; index < lines.length && results.length < MAX_SEARCH_RESULTS; index += 1) {
@@ -738,12 +741,31 @@ export class ForgeToolExecutor {
 
 /** Reads a file through one handle, refusing it if it has more than one hard link. */
 function readSingleLinkFile(resolved: string): string {
-  const fd = fs.openSync(resolved, 'r')
+  const { fd } = openSingleLinkFile(resolved)
   try {
-    if (fs.fstatSync(fd).nlink !== 1) throw denied('Target has multiple hard links; refusing to edit it.')
     return fs.readFileSync(fd, 'utf8')
   } finally {
     fs.closeSync(fd)
+  }
+}
+
+/**
+ * A pathname inside a workspace does not constrain an NTFS hard link's other
+ * names. Reject every file with multiple links: Node cannot prove that all
+ * aliases remain inside the authorized root, and reading one could disclose
+ * a file linked from outside it. Keep the handle open so the link count and
+ * subsequent read refer to the same file object.
+ */
+function openSingleLinkFile(resolved: string): { fd: number; stats: fs.Stats } {
+  const fd = fs.openSync(resolved, 'r')
+  try {
+    const stats = fs.fstatSync(fd)
+    if (!stats.isFile()) throw invalid('Path is not a file.')
+    if (stats.nlink !== 1) throw denied('Target has multiple hard links; refusing to read it.')
+    return { fd, stats }
+  } catch (error) {
+    fs.closeSync(fd)
+    throw error
   }
 }
 

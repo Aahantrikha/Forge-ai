@@ -445,6 +445,19 @@ describe('worktree confinement (M5.2-G audit regression)', () => {
       await expect(run('edit_file', { path: 'src/hard.txt', oldText: 'zzz', newText: 'x' })).rejects.toThrow(/hard links/)
       expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('OUTSIDE-SECRET')
     }))
+
+  it('refuses to read a hard link to an outside file without exposing its content', () =>
+    withWorker(async ({ root, outside, run }) => {
+      fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'src', 'hard.txt'))
+      await expect(run('read_file', { path: 'src/hard.txt' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('OUTSIDE-SECRET')
+    }))
+
+  it('skips hard links to outside files during code search', () =>
+    withWorker(async ({ root, outside, run }) => {
+      fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'src', 'hard.txt'))
+      expect(await run('search_codebase', { query: 'OUTSIDE-SECRET' })).toBe('No matches.')
+    }))
 })
 
 describe('chat and planner profiles', () => {
@@ -462,6 +475,16 @@ describe('chat and planner profiles', () => {
     await expect(chat.run('chat', 'read_file', { path: '.env' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
     await expect(chat.run('chat', 'read_file', { path: path.join(outside, 'secret.txt') })).rejects.toThrow()
     await expect(chat.run('chat', 'read_file', { path: '../' + path.basename(outside) + '/secret.txt' })).rejects.toThrow()
+  })
+
+  it('does not let chat read or search an in-root hard link to outside content', async () => {
+    const root = tempDir('forge-chat-hardlink-')
+    const outside = tempDir('forge-chat-hardlink-out-')
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'OUTSIDE-SECRET')
+    fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'linked.txt'))
+    const chat = chatExecutor(root)
+    await expect(chat.run('chat', 'read_file', { path: 'linked.txt' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    expect(await chat.run('chat', 'search_codebase', { query: 'OUTSIDE-SECRET' })).toBe('No matches.')
   })
 
   it('gives chat no way to create, edit or execute', async () => {
