@@ -310,7 +310,7 @@ export function normalizeRelativePath(input: string): string {
 export function isProtectedPath(relativePath: string): boolean {
   const segments = relativePath.split(/[\\/]+/).filter(Boolean)
   if (segments.some((segment) => segment.toLowerCase() === '.git')) return true
-  const base = (segments.at(-1) ?? '').toLowerCase()
+  const base = (segments[segments.length - 1] ?? '').toLowerCase()
   if (/^\.env($|\.)/.test(base) && !base.endsWith('.example')) return true
   if (/\.(pem|key|pfx|p12|keystore)$/.test(base)) return true
   if (/^id_(rsa|dsa|ecdsa|ed25519)$/.test(base)) return true
