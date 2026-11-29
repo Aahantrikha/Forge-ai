@@ -1,11 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type Database from 'better-sqlite3'
+import type { SqliteDatabase } from './sqlite'
 import { MIGRATIONS } from './schema'
 import { createSqliteDatabase } from './sqlite'
 
 export class ForgeDatabase {
-  readonly db: Database.Database
+  readonly db: SqliteDatabase
   readonly filePath: string
 
   constructor(filePath: string) {

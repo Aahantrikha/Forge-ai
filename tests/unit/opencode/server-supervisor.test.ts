@@ -59,11 +59,12 @@ it('fails closed when a packaged OpenCode executable is missing', () => {
   }
 })
 
-it('explicitly unpacks OpenCode and the Electron SQLite binding for production packaging', () => {
+it('explicitly unpacks OpenCode and uses bundled SQLite for production packaging', () => {
   const config = fs.readFileSync(path.resolve(process.cwd(), 'electron-builder.json5'), 'utf8')
   expect(config).toContain('"asarUnpack"')
   expect(config).toContain('node_modules/opencode-ai/bin/**/*')
-  expect(config).toContain('node_modules/better-sqlite3/build/Electron/**/*.node')
+  expect(config).toContain('"npmRebuild": false')
+  expect(config).not.toContain('better-sqlite3')
 })
 
 interface Decoy {

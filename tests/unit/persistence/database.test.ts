@@ -50,6 +50,29 @@ describe('SQLite foundation', () => {
     })
   })
 
+  it('keeps an immediate outer transaction after a nested rollback', () => {
+    withTempContext(({ database }) => {
+      database.db.exec('CREATE TABLE transaction_probe (value TEXT NOT NULL)')
+      const insert = database.db.prepare('INSERT INTO transaction_probe (value) VALUES (?)')
+      expect(database.db.inTransaction).toBe(false)
+      database.db.transaction(() => {
+        expect(database.db.inTransaction).toBe(true)
+        insert.run('outer-a')
+        expect(() => database.db.transaction(() => {
+          insert.run('inner')
+          throw new Error('rollback inner')
+        })()).toThrow('rollback inner')
+        expect(database.db.inTransaction).toBe(true)
+        insert.run('outer-b')
+      }).immediate()
+      expect(database.db.inTransaction).toBe(false)
+      expect(database.db.prepare('SELECT value FROM transaction_probe ORDER BY rowid').all()).toEqual([
+        { value: 'outer-a' },
+        { value: 'outer-b' },
+      ])
+    })
+  })
+
   it('does not reapply migrations when reopened', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-m1-reopen-'))
     const first = createForgeContext(dir)
