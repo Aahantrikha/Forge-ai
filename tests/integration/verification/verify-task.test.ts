@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { buildReviewPrompt } from '../../../electron/verification/reviewer'
 import { CHECK_COMMAND, git, independentDiffHash, metResponse, withFixture } from './fixture'
 
 // Built at runtime so no secret-shaped literal sits in the source file.
@@ -141,6 +142,43 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(review).toMatchObject({ status: 'invalid', overall: 'unclear' })
       expect(review.criteria.every((criterion) => criterion.verdict === 'unclear')).toBe(true)
       expect(review.rawArtifactId).toBeTruthy()
+    })
+  }, 60_000)
+
+  it('scrubs model-facing paths and persists only reviewed, sanitized evidence', async () => {
+    await withFixture(async (f) => {
+      const filename = 'src/' + FAKE_AWS_KEY + '.js'
+      const labelPath = 'C:\\Users\\private fixture\\project'
+      f.approveProfile([{ ...CHECK_COMMAND, name: 'tests in "' + labelPath + '"' }])
+      const prepared = await f.prepareTask({
+        fileOwnership: ['**'],
+        files: { [filename]: 'module.exports = 1\n', 'check.js': 'console.log(process.cwd())\n' },
+      })
+      f.reviewer.behaviour = (request) => {
+        const response = metResponse(request)
+        const result = JSON.parse(response.rawOutput)
+        result.criteria[0].evidence = 'Observed ' + request.worktreePath + ' ' + FAKE_AWS_KEY
+        result.findings = [{ severity: 'info', message: 'Fixture ' + FAKE_AWS_KEY, file: request.worktreePath + '/check.js' }]
+        return { ...response, rawOutput: 'Undisclosed reasoning ' + FAKE_AWS_KEY + '\n' + JSON.stringify(result) }
+      }
+
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome.passed).toBe(true)
+      const request = f.reviewer.requests[0]
+      expect(request.changedFiles).toContain('[redacted path]')
+      const prompt = buildReviewPrompt(request)
+      expect(prompt).not.toContain(FAKE_AWS_KEY)
+      expect(prompt).not.toContain(f.base)
+      expect(prompt).not.toContain(labelPath)
+      expect(prompt).toContain('<path>')
+
+      const review = f.context.repositories.verification.listReviews(outcome.runId)[0]
+      const artifact = f.context.repositories.artifacts.getById(review.rawArtifactId!)!
+      const persisted = JSON.stringify(review) + fs.readFileSync(artifact.filePath, 'utf8')
+      expect(persisted).not.toContain(FAKE_AWS_KEY)
+      expect(persisted).not.toContain(f.base)
+      expect(persisted).not.toContain('Undisclosed reasoning')
+      expect(review.criteria[0].evidence).toContain('***REDACTED***')
     })
   }, 60_000)
 

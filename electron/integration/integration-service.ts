@@ -12,6 +12,7 @@ import type {
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
+import { scrubText } from '../security/public-text'
 import { boundedReason, systemClock, type Clock, type EventPublisher } from '../orchestration/ports'
 import { EventOutbox, runInTransaction } from '../orchestration/task-state-machine'
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
@@ -395,13 +396,13 @@ export class IntegrationService {
       this.repos.verification.addCheck({
         runId,
         kind: 'command',
-        name: result.command.name,
+        name: scrubText(result.command.name, 1_000),
         status: result.status === 'passed' ? 'passed' : result.status === 'failed' ? 'failed' : 'error',
         exitCode: result.exitCode,
         durationMs: result.durationMs,
         executionId: result.executionId,
         artifactId: result.outputArtifactId,
-        details: { command: result.display, ...(result.error ? { error: boundedReason(result.error) } : {}) },
+        details: { command: scrubText(result.display, 4_000), ...(result.error ? { error: boundedReason(result.error) } : {}) },
       })
     }
   }

@@ -264,7 +264,7 @@ forge.events.on('*', (event) => win?.webContents.send(IpcChannels.forgeEvent, ev
 // decide API would let a compromised renderer approve its own actions. Command
 // approvals raised by task agents (run_command) take exactly this path; F's
 // quiet verifier approvals (requestedBy "verifier:…") are skipped.
-const unregisterApprovalPrompts = registerApprovalPrompts({
+const disposeApprovalPrompts = registerApprovalPrompts({
   events: forge.events,
   approvals: forge.repositories.approvals,
   prompt: (approval) => promptForApproval(approval, dialog, win),
@@ -515,7 +515,7 @@ function shutdown(): Promise<void> {
   acceptingRendererCalls = false
   shutdownPromise = (async () => {
     clearInterval(heartbeatSweep)
-    unregisterApprovalPrompts()
+    disposeApprovalPrompts()
     activityRouter.dispose()
 
     const pipeline = pipelineServices.dispose()

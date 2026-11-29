@@ -20,7 +20,7 @@ import type { Repositories } from '../persistence/repositories'
 import type { ApprovalService } from '../security/approval-service'
 import { formatCommand } from '../security/approval-service'
 import type { CommandPolicy } from '../security/command-policy'
-import { ProcessOutputRedactor, redactCredentialText } from '../security/credential-redaction'
+import { ProcessOutputRedactor, redactCommandParts, redactCredentialText } from '../security/credential-redaction'
 
 export interface LocalExecutionServiceOptions {
   repositories: Repositories
@@ -358,13 +358,14 @@ export class LocalExecutionService {
     this.activeJobs += 1
 
     this.repositories.executions.finish(job.id, 'running', null, null)
-    this.emit(job, 'execution:started', { status: 'running', cwd: job.cwd })
+    const display = redactCommandParts(job.command.executable, job.command.args)
+    const cwd = redactCredentialText(job.cwd)
+    this.emit(job, 'execution:started', { status: 'running', cwd })
     this.emit(job, 'command:started', {
       executionId: job.id,
       command: formatCommand(job.command),
-      executable: job.command.executable,
-      args: job.command.args,
-      cwd: job.cwd,
+      ...display,
+      cwd,
     })
     this.logger.info('command:started', { executionId: job.id, executable: job.command.executable, cwd: job.cwd })
 

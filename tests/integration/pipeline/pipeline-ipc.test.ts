@@ -267,6 +267,35 @@ describe('approval routing (main-owned native prompt)', () => {
     expect(isQuietVerifierApproval({ requestedBy: 'agent-verifier:x' })).toBe(false)
   })
 
+  it('discards an open native dialog response when shutdown disposes approval routing', async () => {
+    let emit!: (event: ForgeEvent) => void
+    let resolveDialog!: (decision: 'approved') => void
+    const store = vi.fn(() => approval({ id: 'pending' }))
+    const decide = vi.fn()
+    const unsubscribe = vi.fn()
+    const onError = vi.fn()
+    const dispose = registerApprovalPrompts({
+      events: { on: (_type, listener) => { emit = listener; return unsubscribe } },
+      approvals: { getById: store },
+      prompt: () => new Promise((resolve) => { resolveDialog = resolve }),
+      decide,
+      onError,
+    })
+    const event = { type: 'approval:required', correlationId: 'pending', payload: {} } as unknown as ForgeEvent
+    emit(event)
+    expect(store).toHaveBeenCalledOnce()
+    dispose()
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    store.mockImplementation(() => { throw new Error('SQLite has closed') })
+    resolveDialog('approved')
+    // An event already captured for delivery can reach the disposed listener too.
+    emit(event)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(store).toHaveBeenCalledOnce()
+    expect(decide).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
   it('main.ts routes approval:required only through registerApprovalPrompts (no renderer decide channel)', () => {
     const main = read('electron/main.ts')
     expect(main).toContain('registerApprovalPrompts({')

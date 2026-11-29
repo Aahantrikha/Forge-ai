@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ForgeErrorImpl, type ForgeError } from '../../src/shared/errors'
-import { redact } from '../observability/logger'
+import { scrubText } from '../security/public-text'
+export { scrubText } from '../security/public-text'
 import { IpcValidationError } from './validation'
 
 /**
@@ -33,18 +34,6 @@ const SAFE_DETAIL_KEYS = new Set([
   'mode',
   'issues',
 ])
-
-const WINDOWS_PATH = /[A-Za-z]:[\\/][^\s'"`,;)]*/g
-const UNC_PATH = /\\\\[^\s'"`,;)]+/g
-const POSIX_PATH = /(^|[\s'"`(])\/(?:[^\s'"`,;)/]+\/)+[^\s'"`,;)]*/g
-
-export function scrubText(value: string, max: number): string {
-  const redacted = String(redact(value))
-    .replace(UNC_PATH, '<path>')
-    .replace(WINDOWS_PATH, '<path>')
-    .replace(POSIX_PATH, (_match, lead: string) => `${lead}<path>`)
-  return redacted.length > max ? `${redacted.slice(0, max - 1)}…` : redacted
-}
 
 function scrubDetailValue(value: unknown): unknown {
   if (value === null || typeof value === 'number' || typeof value === 'boolean') return value

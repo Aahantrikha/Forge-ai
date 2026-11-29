@@ -63,8 +63,6 @@ function tail(text: string): string {
   return text.length > OUTPUT_TAIL_CHARS ? `…${text.slice(-OUTPUT_TAIL_CHARS)}` : text
 }
 
-const IMPACT = /^Runs "(.+)" in (.+) with the agent's scoped permissions\.$/su
-
 export class VerificationCommandRunner {
   constructor(private readonly options: CommandRunnerOptions) {}
 
@@ -204,9 +202,9 @@ export class VerificationCommandRunner {
     if (pending.agentId !== agent.id || pending.workflowId !== agent.workflowId || (pending.taskId ?? null) !== (agent.assignedTaskId ?? null)) {
       deny('approval was not requested by this verifier agent')
     }
-    const match = IMPACT.exec(pending.impact)
-    if (!match) return deny('unrecognized approval payload')
-    const [, resolvedExecutable, resolvedCwd] = match
+    const location = this.options.approvals.getQuietCommandLocation(agent.id, pending.id)
+    if (!location) return deny('unrecognized approval payload')
+    const { executable: resolvedExecutable, cwd: resolvedCwd } = location
     if (normalizeExecutableName(resolvedExecutable) !== normalizeExecutableName(command.executable)) {
       deny('resolved executable does not match the approved profile command')
     }

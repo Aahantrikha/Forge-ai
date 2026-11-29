@@ -17,6 +17,7 @@ import {
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
+import { scrubText } from '../security/public-text'
 import { boundedReason, systemClock, type Clock, type EventPublisher } from '../orchestration/ports'
 import { EventOutbox, runInTransaction, TaskStateMachine } from '../orchestration/task-state-machine'
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
@@ -365,13 +366,13 @@ export class VerificationService {
       this.repos.verification.addCheck({
         runId,
         kind: 'command',
-        name: result.command.name,
+        name: scrubText(result.command.name, 1_000),
         status: result.status === 'passed' ? 'passed' : result.status === 'failed' ? 'failed' : 'error',
         exitCode: result.exitCode,
         durationMs: result.durationMs,
         executionId: result.executionId,
         artifactId: result.outputArtifactId,
-        details: { command: result.display, timeoutMs: result.command.timeoutMs, ...(result.error ? { error: boundedReason(result.error) } : {}) },
+        details: { command: scrubText(result.display, 4_000), timeoutMs: result.command.timeoutMs, ...(result.error ? { error: boundedReason(result.error) } : {}) },
       })
     }
   }
@@ -394,7 +395,8 @@ export class VerificationService {
     results: CommandRunResult[],
     staticResult: StaticCheckResult
   ): Promise<ReviewEvaluation> {
-    const criteria = criteriaForTask(task)
+    const modelText = (value: string, max: number) => scrubText(value, max, [subject.worktreePath])
+    const criteria = criteriaForTask(task).map((criterion) => modelText(criterion, 4_000))
     const diff = publishedDiff === null ? { text: DIFF_WITHHELD, truncated: true } : truncateDiff(publishedDiff)
     const excluded = this.excludedAgents(subject)
     const request: ReviewRequest = {
@@ -404,22 +406,22 @@ export class VerificationService {
       worktreePath: subject.worktreePath,
       baseCommit: subject.baseCommit,
       headCommit: subject.headCommit,
-      objective: task.objective,
-      description: task.description,
+      objective: modelText(task.objective, 4_000),
+      description: modelText(task.description, 8_000),
       acceptanceCriteria: criteria,
-      diff: diff.text,
+      diff: modelText(diff.text, diff.text.length),
       diffTruncated: diff.truncated,
       diffHash: facts.diffHash,
-      changedFiles: facts.changedFiles,
+      changedFiles: facts.changedFiles.map((file) => modelText(safeDiffPath(file), 1_000)),
       commandResults: results.map((result) => ({
-        name: result.command.name,
-        command: result.display,
+        name: modelText(result.command.name, 1_000),
+        command: modelText(result.display, 4_000),
         status: result.status,
         exitCode: result.exitCode,
         durationMs: result.durationMs,
-        outputTail: result.outputTail,
+        outputTail: modelText(result.outputTail, 4_000),
       })),
-      staticFindings: staticResult.findings.map((finding) => ({ kind: finding.kind, file: finding.file, rule: finding.rule, severity: finding.severity })),
+      staticFindings: staticResult.findings.map((finding) => ({ kind: finding.kind, file: modelText(safeDiffPath(finding.file), 1_000), rule: finding.rule, severity: finding.severity })),
       excludedAgentIds: excluded,
     }
 
@@ -427,20 +429,13 @@ export class VerificationService {
     let reviewerAgentId: string | null = null
     let modelId: string | null = null
     let rawArtifactId: string | null = null
+    let hasOutput = false
     try {
       const response = await this.options.reviewer.review(request)
       reviewerAgentId = typeof response.reviewerAgentId === 'string' ? response.reviewerAgentId.trim() : ''
       modelId = response.modelId ?? null
       const raw = typeof response.rawOutput === 'string' ? response.rawOutput : ''
-      if (raw.length > 0) {
-        rawArtifactId = this.options.artifacts.write({
-          workflowId: subject.workflowId,
-          taskId: task.id,
-          kind: 'review_report',
-          name: `review-${task.id}-${subject.headCommit.slice(0, 12)}.txt`,
-          content: raw.slice(0, 512_000),
-        }).id
-      }
+      hasOutput = raw.length > 0
       if (!reviewerAgentId) {
         evaluation = { status: 'not_independent', approves: false, output: null, problem: 'reviewer did not identify its agent instance' }
       } else if (excluded.includes(reviewerAgentId)) {
@@ -452,7 +447,35 @@ export class VerificationService {
           : { status: 'invalid', approves: false, output: null, problem: parsed.problem }
       }
     } catch (error) {
-      evaluation = { status: 'error', approves: false, output: null, problem: boundedReason(error, 'reviewer error') }
+      evaluation = { status: 'error', approves: false, output: null, problem: modelText(boundedReason(error, 'reviewer error'), 2_000) }
+    }
+
+    const reviewer = reviewerAgentId ? modelText(reviewerAgentId, 1_000) : null
+    modelId = modelId ? modelText(modelId, 1_000) : null
+    if (evaluation.output) {
+      evaluation.output = {
+        ...evaluation.output,
+        criteria: evaluation.output.criteria.map((entry) => ({
+          ...entry,
+          criterion: modelText(entry.criterion, 4_000),
+          evidence: modelText(entry.evidence, 8_000),
+        })),
+        findings: evaluation.output.findings.map((finding) => ({
+          ...finding,
+          message: modelText(finding.message, 4_000),
+          ...(finding.file === undefined ? {} : { file: modelText(safeDiffPath(finding.file), 1_000) }),
+        })),
+      }
+    }
+    if (evaluation.problem) evaluation.problem = modelText(evaluation.problem, 2_000)
+    if (hasOutput) {
+      rawArtifactId = this.options.artifacts.write({
+        workflowId: subject.workflowId,
+        taskId: task.id,
+        kind: 'review_report',
+        name: `review-${task.id}-${subject.headCommit.slice(0, 12)}.txt`,
+        content: evaluation.output ? JSON.stringify(evaluation.output, null, 2) : evaluation.problem ?? 'Reviewer output was withheld.',
+      }).id
     }
 
     this.repos.verification.addReview({
@@ -461,7 +484,7 @@ export class VerificationService {
       taskId: task.id,
       attemptId: subject.attemptId,
       headCommit: subject.headCommit,
-      reviewerAgentId: reviewerAgentId || null,
+      reviewerAgentId: reviewer,
       modelId,
       status: evaluation.status,
       overall: evaluation.output?.overall ?? 'unclear',
@@ -476,7 +499,7 @@ export class VerificationService {
       name: 'independent review',
       status: evaluation.status === 'valid' ? (evaluation.approves ? 'passed' : 'failed') : evaluation.status === 'invalid' ? 'failed' : 'error',
       artifactId: rawArtifactId,
-      details: { reviewerAgentId, modelId, status: evaluation.status, overall: evaluation.output?.overall ?? 'unclear', problem: evaluation.problem },
+      details: { reviewerAgentId: reviewer, modelId, status: evaluation.status, overall: evaluation.output?.overall ?? 'unclear', problem: evaluation.problem },
     })
     return evaluation
   }

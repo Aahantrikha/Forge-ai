@@ -39,13 +39,34 @@ const PLAIN_CREDENTIALS = [
   /https?:\/\/[^/\s:@]+:[^/\s@]+@/gi,
   ...SECRET_RULES.filter((rule) => rule.id !== 'private_key').map((rule) => new RegExp(rule.pattern.source, rule.pattern.flags + 'g')),
 ]
-const NAMED_CREDENTIALS = /((?:^|[^A-Za-z0-9_-])["']?(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|token|secret|password|passwd)["']?\s*[:=]\s*)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^"'\s,}]{4,})/gi
-const PENDING_ASSIGNMENT = /(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|token|secret|password|passwd)["']?\s*[:=]\s*["']?$/i
+const NAMED_CREDENTIALS = /((?:^|[^A-Za-z0-9_-])["']?(?:[A-Za-z0-9]+[_-])*(?:api[_.-]?key|access[_-]?key(?:[_-]?id)?|token|secret|password|passwd)["']?\s*[:=]\s*)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^"'\s,}]{4,})/gi
+const PENDING_ASSIGNMENT = /(?:api[_.-]?key|access[_-]?key(?:[_-]?id)?|token|secret|password|passwd)["']?\s*[:=]\s*["']?$/i
 
 export function redactCredentialText(value: string): string {
   let redacted = value.replace(PRIVATE_KEY_BLOCK, REDACTED)
   for (const pattern of PLAIN_CREDENTIALS) redacted = redacted.replace(pattern, REDACTED)
   return redacted.replace(NAMED_CREDENTIALS, (_match, prefix: string) => prefix + REDACTED)
+}
+
+const SENSITIVE_FLAG = /^(--?[\w.-]*(?:api[_.-]?key|access[_.-]?key|token|secret|password|passwd|auth(?:orization)?|credentials|private[_.-]?key))(?:(=|:)(.*))?$/i
+
+/** Produces display-only argv while the original remains the execution and approval input. */
+export function redactCommandParts(executable: string, args: readonly string[]): { executable: string; args: string[] } {
+  let sensitiveValue = false
+  return {
+    executable: redactCredentialText(executable),
+    args: args.map((arg) => {
+      if (sensitiveValue) {
+        sensitiveValue = false
+        return REDACTED
+      }
+      const flag = SENSITIVE_FLAG.exec(arg)
+      if (!flag) return redactCredentialText(arg)
+      if (flag[2]) return flag[1] + flag[2] + REDACTED
+      sensitiveValue = true
+      return flag[1]
+    }),
+  }
 }
 
 const MAX_LINE_CHARS = 64 * 1024

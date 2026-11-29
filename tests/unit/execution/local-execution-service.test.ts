@@ -139,6 +139,35 @@ setTimeout(() => {
     })
   })
 
+  it('masks credential arguments in approvals and command events while executing exact approved argv', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const token = 'synthetic-option-value'
+      const inline = 'synthetic-inline-value'
+      fs.writeFileSync(path.join(fixture.worktreePath, 'argv-check.js'), [
+        "const fs = require('node:fs')",
+        "const expected = fs.readFileSync('expected-argv.txt', 'utf8')",
+        "if (process.argv.slice(2).join('|') !== expected) process.exitCode = 3",
+      ].join('\n'))
+      const args = ['--token', token, '--client-secret=' + inline]
+      fs.writeFileSync(path.join(fixture.worktreePath, 'expected-argv.txt'), args.join('|'))
+      const target = command(fixture.worktreePath, ['argv-check.js', ...args])
+      const approvalId = fixture.approve(target)
+      expect(fixture.approvals.isApproved(approvalId, fixture.approvalHash(target))).toBe(true)
+      expect(fixture.approvals.isApproved(approvalId, fixture.approvalHash({ ...target, args: ['argv-check.js', '--token', 'different'] }))).toBe(false)
+
+      const view = await fixture.service.execute(request(fixture, target, { approvalId }))
+      const approval = fixture.repositories.approvals.getById(approvalId)!
+      const record = fixture.repositories.executions.getById(view.id)!
+      const event = fixture.eventsOf('command:started')[0]
+      expect(view.exitCode).toBe(0)
+      expect(approval.proposedCommand).toContain('--token ***REDACTED*** --client-secret=***REDACTED***')
+      expect(event.payload.args).toEqual(['argv-check.js', '--token', '***REDACTED***', '--client-secret=***REDACTED***'])
+      const surfaces = JSON.stringify([approval, record, fixture.repositories.events.listByWorkflow(fixture.workflow.id)])
+      expect(surfaces).not.toContain(token)
+      expect(surfaces).not.toContain(inline)
+    })
+  })
+
   it('marks a non-zero exit as failed and rejects with a ForgeError', async () => {
     await withExecutionFixture(async (fixture) => {
       const target = command(fixture.worktreePath, ['-e', 'process.stderr.write("boom"); process.exitCode = 3'])

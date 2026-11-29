@@ -11,6 +11,7 @@ import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
 import type { ApprovalService } from '../security/approval-service'
+import { redactCredentialText } from '../security/credential-redaction'
 import { formatCommand } from '../security/approval-service'
 
 /** The only actor allowed to decide verification-profile and merge approvals (renderer IPC on behalf of the human). */
@@ -186,7 +187,7 @@ export class VerificationProfileService {
         actionType: 'config_change',
         requestedAction: `Approve verification profile v${version} for project "${project.name}"`,
         reason: 'Verification commands run in task and integration worktrees; they must be reviewed by the user.',
-        proposedCommand: commands.map((command) => `${command.name}: ${formatCommand({ executable: command.executable, args: command.args, cwd: '.' })} (timeout ${command.timeoutMs}ms)`).join('\n'),
+        proposedCommand: commands.map((command) => `${redactCredentialText(command.name)}: ${formatCommand({ executable: command.executable, args: command.args, cwd: '.' })} (timeout ${command.timeoutMs}ms)`).join('\n'),
         impact: `Runs ${commands.length} command(s), in order, in every task and integration worktree of ${project.path}.`,
         actionPayloadHash: hash,
         requestedBy: input.requestedBy,

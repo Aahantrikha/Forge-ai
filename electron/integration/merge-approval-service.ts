@@ -173,6 +173,9 @@ export class MergeApprovalService {
     const sourceRef = `refs/heads/${run.branch}`
     const sourceHeadSha = await resolveCommit(repoPath, sourceRef)
     if (!sourceHeadSha) throw new ForgeErrorImpl('NOT_FOUND', 'Integration branch does not exist.', { sourceRef })
+    if (sourceHeadSha !== run.headCommit) {
+      throw new ForgeErrorImpl('CONFLICT', 'The integration branch no longer points to the verified source commit.', { sourceRef })
+    }
     const targetHeadSha = await resolveCommit(repoPath, `refs/heads/${targetBranch}`)
     if (!targetHeadSha) throw new ForgeErrorImpl('NOT_FOUND', 'Target branch does not exist.', { targetBranch })
     const diffHash = (await computeDiffFacts(repoPath, run.baseCommit, sourceHeadSha)).diffHash
