@@ -120,4 +120,3 @@ describe('acceptance states rendered by Forge', () => {
     expect(markup).not.toMatch(/>merged[.<]/i)
   })
 })
-
