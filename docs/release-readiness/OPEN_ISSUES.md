@@ -4,7 +4,7 @@ All items remain open until candidate evidence closes them.
 
 | Priority | Issue | Evidence / next action |
 |---|---|---|
-| P1 | Full acceptance remains open | Refreshed lockfile and candidate checks pass for typecheck, lint and Vite. Full suite is not clean: 1,179 passed, 12 failed, 19 skipped, one unhandled error. |
+| P1 | Full acceptance remains open | Refreshed lockfile and candidate checks pass for typecheck, lint and Vite. Latest full suite: 1,181 passed, 12 failed, 19 skipped; 11 link/reparse-point setup failures return sandbox `EPERM`, and one child-tree cleanup test leaves a grandchild alive when taskkill is denied. |
 | P1 | Known vulnerable dependency tree | Dependency remediation is committed as `745a231`; current audit has six moderate build-tooling findings, no high/critical, and zero production dependency findings. |
 | P1 | Hard-link and path-swap read/search security acceptance | Hard-link guard is integrated as `6e09c99`; audit-driven opened-handle identity check now rejects read/search path swaps, with both injected-handle tests passing. Full hardlink/junction adversarial verification remains open because Windows sandbox link creation returns `EPERM`. |
 | P1 | Native SQLite Electron binding and Windows installer are unverified | Authorized candidate-only rebuild attempted. Node SQLite binding loads; Electron ABI rebuild cannot run because no Visual Studio C++ workload is installed. This host also blocked default cache renames; candidate-local caches worked. |
