@@ -16,6 +16,9 @@ release
 
 *.md
 !/README.md
+!/docs/
+!/docs/release-readiness/
+!/docs/release-readiness/*.md
 
 # Third-party agent/editor tooling staged inside the project
 .antigravity/
