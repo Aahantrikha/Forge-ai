@@ -32,6 +32,35 @@ async function rejection(promise: Promise<unknown>): Promise<TaskExecutionError>
 }
 
 describe('AgentTaskExecutor: run lifecycle and Forge-owned commit', () => {
+  it('delivers a message that arrives during a model turn before committing', async () => {
+    const h = await harness()
+    const profile = h.createProfile({ toolPermissions: ['read_file', 'write_file', 'read_messages'] })
+    h.addTask({ id: 'task-handoff', fileOwnership: ['src/**'] })
+    h.assign('task-handoff', profile.id)
+    h.provider.script('task-handoff', async (ctx) => {
+      if (ctx.round === 0) {
+        const sender = h.context.repositories.agents.create({
+          id: 'handoff-sender', workflowId: h.workflowId, role: 'backend', systemInstructions: '',
+          modelConfig: { providerId: 'scripted', modelId: MODEL_A },
+          assignedTaskId: 'task-handoff', workingDirectory: h.repo.root,
+        })
+        h.context.repositories.messages.create({
+          workflowId: h.workflowId, taskId: 'task-handoff', senderId: sender.id,
+          receiverId: ctx.agentId, type: 'handoff', content: 'Finish the parser before committing.',
+        })
+        return 'First turn finished.'
+      }
+      expect(ctx.prompt).toContain('Call forge_read_messages')
+      const inbox = h.context.repositories.messages.listVisibleToAgent(ctx.agentId, h.workflowId, 'task-handoff')
+      expect(inbox.map((message) => message.content)).toContain('Finish the parser before committing.')
+      return 'Handled the handoff.'
+    })
+    const { input } = await h.prepareAttempt('task-handoff')
+    const result = await h.executor.start(input)
+    expect(h.provider.prompts).toHaveLength(2)
+    expect(result.summary).toContain('Handled the handoff.')
+  }, 60_000)
+
   it('keeps the agent usable for many tool calls until the terminal event, then commits on the task branch', async () => {
     const h = await harness()
     const profile = h.createProfile({ systemInstructions: 'SNAPSHOT-INSTRUCTIONS-1' })
