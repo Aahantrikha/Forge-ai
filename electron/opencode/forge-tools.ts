@@ -586,7 +586,7 @@ export class ForgeToolExecutor {
 
   private readFile(scope: Scope, args: Record<string, unknown>): string {
     const { resolved, relative } = this.authorize(scope, 'read_file', stringArg(args, 'path'))
-    const { fd, stats } = openSingleLinkFile(resolved)
+    const { fd, stats } = openSingleLinkFile(new PathGuard(scope.root).getRoot(), resolved)
     try {
       const buffer = Buffer.alloc(Math.min(stats.size, MAX_READ_BYTES))
       const read = fs.readSync(fd, buffer, 0, buffer.length, 0)
@@ -646,7 +646,7 @@ export class ForgeToolExecutor {
         let text: string
         let fd: number | undefined
         try {
-          const opened = openSingleLinkFile(full)
+          const opened = openSingleLinkFile(guard.getRoot(), full)
           fd = opened.fd
           if (opened.stats.size > MAX_SEARCH_FILE_BYTES) continue
           const buffer = fs.readFileSync(fd)
@@ -689,7 +689,7 @@ export class ForgeToolExecutor {
     if (stats.size > MAX_WRITE_BYTES) throw invalid('File is too large to edit.')
     // Do not read (and disclose to the model) a file that also exists under another name.
     if (stats.nlink > 1) throw denied('Target has multiple hard links; refusing to edit it.')
-    const current = readSingleLinkFile(resolved)
+    const current = readSingleLinkFile(new PathGuard(scope.root).getRoot(), resolved)
     const first = current.indexOf(oldText)
     if (first < 0) throw new ForgeErrorImpl('CONFLICT', '"oldText" was not found in the file.')
     if (current.indexOf(oldText, first + 1) >= 0) {
@@ -807,8 +807,8 @@ export class ForgeToolExecutor {
 }
 
 /** Reads a file through one handle, refusing it if it has more than one hard link. */
-function readSingleLinkFile(resolved: string): string {
-  const { fd } = openSingleLinkFile(resolved)
+function readSingleLinkFile(root: string, resolved: string): string {
+  const { fd } = openSingleLinkFile(root, resolved)
   try {
     return fs.readFileSync(fd, 'utf8')
   } finally {
@@ -816,19 +816,42 @@ function readSingleLinkFile(resolved: string): string {
   }
 }
 
+function isWithinDirectory(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate)
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
+}
+
 /**
- * A pathname inside a workspace does not constrain an NTFS hard link's other
- * names. Reject every file with multiple links: Node cannot prove that all
- * aliases remain inside the authorized root, and reading one could disclose
- * a file linked from outside it. Keep the handle open so the link count and
- * subsequent read refer to the same file object.
+ * The authorization check happens before opening a path, so a concurrent
+ * process could replace a checked path with an outside symlink in between.
+ * Verify the canonical target after opening and compare its file identity to
+ * the open descriptor. If the pathname changed again after verification,
+ * reads still use the already-open descriptor to the verified file object.
+ * Reject every multi-link file because NTFS aliases can cross the workspace
+ * boundary even when the canonical pathname is inside it.
  */
-function openSingleLinkFile(resolved: string): { fd: number; stats: fs.Stats } {
+function openSingleLinkFile(root: string, resolved: string): { fd: number; stats: fs.Stats } {
   const fd = fs.openSync(resolved, 'r')
   try {
     const stats = fs.fstatSync(fd)
     if (!stats.isFile()) throw invalid('Path is not a file.')
     if (stats.nlink !== 1) throw denied('Target has multiple hard links; refusing to read it.')
+    let canonicalRoot: string
+    let canonicalTarget: string
+    let pathStats: fs.Stats
+    try {
+      canonicalRoot = fs.realpathSync.native(root)
+      canonicalTarget = fs.realpathSync.native(resolved)
+      pathStats = fs.statSync(canonicalTarget)
+    } catch {
+      throw denied('File changed while it was being opened; refusing to read it.')
+    }
+    if (!isWithinDirectory(canonicalRoot, canonicalTarget)) {
+      throw denied('Target resolves outside the authorized workspace.')
+    }
+    if (stats.dev !== pathStats.dev || stats.ino !== pathStats.ino) {
+      throw denied('File changed while it was being opened; refusing to read it.')
+    }
     return { fd, stats }
   } catch (error) {
     fs.closeSync(fd)

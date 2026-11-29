@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExecutionJobView, StructuredCommand, ToolName } from '../../../src/shared/domain'
 import { ForgeToolExecutor, isProtectedPath, normalizeRelativePath } from '../../../electron/opencode/forge-tools'
 import type { ForgeToolName } from '../../../electron/opencode/execution-profiles'
@@ -514,10 +514,40 @@ describe('worktree confinement (M5.2-G audit regression)', () => {
       expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('OUTSIDE-SECRET')
     }))
 
+  it('refuses a read handle that no longer matches the authorized path', () =>
+    withWorker(async ({ root, outside, run }) => {
+      const authorized = path.join(root, 'src', 'authorized.txt')
+      const secret = path.join(outside, 'secret.txt')
+      fs.writeFileSync(authorized, 'INSIDE')
+      fs.writeFileSync(secret, 'OUTSIDE-SECRET')
+      const outsideHandle = fs.openSync(secret, 'r')
+      vi.spyOn(fs, 'openSync').mockReturnValueOnce(outsideHandle)
+      try {
+        await expect(run('read_file', { path: 'src/authorized.txt' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      } finally {
+        vi.restoreAllMocks()
+      }
+      expect(fs.readFileSync(secret, 'utf8')).toBe('OUTSIDE-SECRET')
+    }))
+
   it('skips hard links to outside files during code search', () =>
     withWorker(async ({ root, outside, run }) => {
       fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'src', 'hard.txt'))
       expect(await run('search_codebase', { query: 'OUTSIDE-SECRET' })).toBe('No matches.')
+    }))
+
+  it('skips a search handle that no longer matches the authorized path', () =>
+    withWorker(async ({ root, outside, run }) => {
+      fs.writeFileSync(path.join(root, 'src', 'authorized.txt'), 'INSIDE-ONLY')
+      const secret = path.join(outside, 'secret.txt')
+      fs.writeFileSync(secret, 'OUTSIDE-SECRET')
+      const outsideHandle = fs.openSync(secret, 'r')
+      vi.spyOn(fs, 'openSync').mockReturnValueOnce(outsideHandle)
+      try {
+        expect(await run('search_codebase', { query: 'OUTSIDE-SECRET' })).toBe('No matches.')
+      } finally {
+        vi.restoreAllMocks()
+      }
     }))
 })
 
