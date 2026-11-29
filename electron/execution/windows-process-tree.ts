@@ -14,6 +14,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 public static class ForgeProcessTree {
+  const uint ACCESS = 0x00101001; // SYNCHRONIZE | QUERY_LIMITED_INFORMATION | TERMINATE
+  const uint WAIT_OBJECT_0 = 0;
+  const uint WAIT_TIMEOUT = 258;
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
   public struct Entry {
     public uint size, usage, pid;
@@ -27,46 +30,113 @@ public static class ForgeProcessTree {
   [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)] static extern bool Process32First(IntPtr handle, ref Entry entry);
   [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)] static extern bool Process32Next(IntPtr handle, ref Entry entry);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
-  public static bool Kill(int root) {
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessTimes(IntPtr handle, out long created, out long exited, out long kernel, out long user);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr handle, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+  sealed class Target {
+    public Entry entry;
+    public IntPtr handle;
+    public long created;
+    public Target(Entry entry, IntPtr handle, long created) {
+      this.entry = entry; this.handle = handle; this.created = created;
+    }
+  }
+
+  static List<Entry> Snapshot() {
     var entries = new List<Entry>();
     IntPtr handle = CreateToolhelp32Snapshot(2, 0);
-    if (handle == IntPtr.Zero || handle.ToInt64() == -1) return false;
+    if (handle == IntPtr.Zero || handle.ToInt64() == -1) return null;
     try {
       var entry = new Entry(); entry.size = (uint)Marshal.SizeOf(typeof(Entry));
-      if (!Process32First(handle, ref entry)) return false;
+      if (!Process32First(handle, ref entry)) return null;
       do {
         entries.Add(entry);
         entry = new Entry(); entry.size = (uint)Marshal.SizeOf(typeof(Entry));
       } while (Process32Next(handle, ref entry));
     } finally { CloseHandle(handle); }
+    return entries;
+  }
+
+  public static bool Kill(int root) {
+    long snapshotAt = DateTime.UtcNow.ToFileTimeUtc();
+    var entries = Snapshot();
+    if (entries == null) return false;
+    Entry rootEntry = entries.Find(e => e.pid == (uint)root);
+    if (rootEntry.pid != (uint)root) return false;
     var seen = new HashSet<int>(); seen.Add(root);
-    var descendants = new List<int>();
+    var ordered = new List<Entry>(); ordered.Add(rootEntry);
     bool changed;
     do {
       changed = false;
       foreach (var entry in entries) {
         int pid = (int)entry.pid;
         if (!seen.Contains(pid) && seen.Contains((int)entry.parent)) {
-          seen.Add(pid); descendants.Add(pid); changed = true;
+          seen.Add(pid); ordered.Add(entry); changed = true;
         }
       }
     } while (changed);
-    descendants.Reverse();
-    descendants.Add(root);
+    var opened = new Dictionary<int, Target>();
     bool success = true;
-    foreach (int pid in descendants) {
-      try {
-        using (var process = Process.GetProcessById(pid)) {
-          process.Kill();
-          if (!process.WaitForExit(1500)) success = false;
+    try {
+      foreach (var entry in ordered) {
+        int pid = (int)entry.pid;
+        Target parent = null;
+        if (pid != root && !opened.TryGetValue((int)entry.parent, out parent)) {
+          success = false; continue;
         }
-      } catch (ArgumentException) {
-        // The process exited after the snapshot.
-      } catch {
-        success = false;
+        IntPtr process = OpenProcess(ACCESS, false, pid);
+        if (process == IntPtr.Zero) { success = false; continue; }
+        long created, exited, kernel, user;
+        long parentCreated, parentExited, parentKernel, parentUser;
+        if (!GetProcessTimes(process, out created, out exited, out kernel, out user) || created > snapshotAt ||
+            (parent != null && (created < parent.created ||
+              (WaitForSingleObject(parent.handle, 0) == WAIT_OBJECT_0 &&
+               GetProcessTimes(parent.handle, out parentCreated, out parentExited, out parentKernel, out parentUser) &&
+               created > parentExited)))) {
+          CloseHandle(process); success = false; continue;
+        }
+        opened.Add(pid, new Target(entry, process, created));
       }
+      // A reused PID can point at a different process after the first snapshot.
+      // Holding its handle pins the identity while this second snapshot checks PPID.
+      var current = Snapshot();
+      if (current == null) return false;
+      var currentParents = new Dictionary<int, int>();
+      foreach (var entry in current) currentParents[(int)entry.pid] = (int)entry.parent;
+      var valid = new HashSet<int>();
+      foreach (var entry in ordered) {
+        int pid = (int)entry.pid;
+        Target target;
+        if (!opened.TryGetValue(pid, out target)) continue;
+        if (pid != root && !valid.Contains((int)entry.parent)) { success = false; continue; }
+        int actualParent;
+        uint state = WaitForSingleObject(target.handle, 0);
+        if (state != WAIT_OBJECT_0 &&
+            (!currentParents.TryGetValue(pid, out actualParent) || actualParent != (int)target.entry.parent)) {
+          success = false; continue;
+        }
+        valid.Add(pid);
+      }
+      for (int i = ordered.Count - 1; i >= 0; --i) {
+        int pid = (int)ordered[i].pid;
+        Target target;
+        if (!valid.Contains(pid) || !opened.TryGetValue(pid, out target)) continue;
+        uint state = WaitForSingleObject(target.handle, 0);
+        if (state == WAIT_TIMEOUT && !TerminateProcess(target.handle, 1)) success = false;
+        else if (state != WAIT_TIMEOUT && state != WAIT_OBJECT_0) success = false;
+      }
+      var wait = Stopwatch.StartNew();
+      foreach (int pid in valid) {
+        var target = opened[pid];
+        int remaining = Math.Max(0, 3000 - (int)wait.ElapsedMilliseconds);
+        if (WaitForSingleObject(target.handle, (uint)remaining) != WAIT_OBJECT_0) success = false;
+      }
+      return success;
+    } finally {
+      foreach (var target in opened.Values) CloseHandle(target.handle);
     }
-    return success;
   }
 }
 '@

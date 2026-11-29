@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawn } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
+import { killWindowsProcessTree } from '../../../electron/execution/windows-process-tree'
 import type { StartExecutionRequest, StructuredCommand } from '../../../src/shared/domain'
 import { ForgeErrorImpl, type ForgeErrorCode } from '../../../src/shared/errors'
 import { withExecutionFixture, type ExecutionFixture } from './helpers'
@@ -17,22 +19,24 @@ async function waitForFile(filePath: string, timeoutMs = 2000): Promise<void> {
   }
 }
 
-function childTreeCommand(fixture: ExecutionFixture, markerDelayMs = 1700): { target: StructuredCommand; pidFile: string; sentinel: string } {
+function childTreeCommand(fixture: ExecutionFixture): { target: StructuredCommand; pidFile: string; sentinel: string; armFile: string } {
   const pidFile = path.join(fixture.base, 'grandchild.pid')
   const sentinel = path.join(fixture.base, 'grandchild-survived.txt')
+  const armFile = path.join(fixture.base, 'arm-grandchild.txt')
   const script = [
     "const { spawn } = require('node:child_process')",
     "const fs = require('node:fs')",
-    `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(`setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'late'), ${markerDelayMs})`)}], { windowsHide: true, stdio: 'ignore' })`,
+    `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(`const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(armFile)})) { clearInterval(timer); fs.writeFileSync(${JSON.stringify(sentinel)}, 'late') } }, 20)`)}], { windowsHide: true, stdio: 'ignore' })`,
     `fs.writeFileSync(${JSON.stringify(pidFile)}, String(grandchild.pid))`,
     'setInterval(() => {}, 1000)',
   ].join('\n')
   const scriptPath = path.join(fixture.worktreePath, 'spawn-grandchild.js')
   fs.writeFileSync(scriptPath, script)
-  return { target: command(fixture.worktreePath, [scriptPath]), pidFile, sentinel }
+  return { target: command(fixture.worktreePath, [scriptPath]), pidFile, sentinel, armFile }
 }
 
-async function expectGrandchildStopped(sentinel: string): Promise<void> {
+async function expectGrandchildStopped(sentinel: string, armFile: string): Promise<void> {
+  fs.writeFileSync(armFile, 'check')
   await new Promise((resolve) => setTimeout(resolve, 1900))
   expect(fs.existsSync(sentinel)).toBe(false)
 }
@@ -62,6 +66,30 @@ async function expectRejection(promise: Promise<unknown>, code: ForgeErrorCode):
 }
 
 describe('LocalExecutionService', () => {
+  it.skipIf(process.platform !== 'win32')('stops many descendants within one bounded tree cleanup', async () => {
+    await withExecutionFixture(async (fixture) => {
+      const pids = path.join(fixture.base, 'many-grandchildren.txt')
+      const sentinels = Array.from({ length: 8 }, (_, index) => path.join(fixture.base, `survived-${index}.txt`))
+      const script = [
+        "const { spawn } = require('node:child_process')",
+        "const fs = require('node:fs')",
+        `const sentinels = ${JSON.stringify(sentinels)}`,
+        "const children = sentinels.map((file) => spawn(process.execPath, ['-e', `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(file)}, 'late'), 7000)`], { windowsHide: true, stdio: 'ignore' }))",
+        `fs.writeFileSync(${JSON.stringify(pids)}, children.map((child) => child.pid).join(','))`,
+        'setInterval(() => {}, 1000)',
+      ].join('\n')
+      const parent = spawn(process.execPath, ['-e', script], { windowsHide: true, stdio: 'ignore' })
+      try {
+        await waitForFile(pids, 5000)
+        expect(await killWindowsProcessTree(parent.pid!)).toBe(true)
+        await new Promise((resolve) => setTimeout(resolve, 7300))
+        expect(sentinels.map((file) => fs.existsSync(file))).toEqual(Array(8).fill(false))
+      } finally {
+        parent.kill('SIGKILL')
+      }
+    })
+  }, 30_000)
+
   it('runs an approved command and persists structured records, artifacts and events', async () => {
     await withExecutionFixture(async (fixture) => {
       const target = command(fixture.worktreePath, [
@@ -231,13 +259,13 @@ setTimeout(() => {
 
   it.skipIf(process.platform !== 'win32')('kills grandchild processes before a timed out job settles', async () => {
     await withExecutionFixture(async (fixture) => {
-      const { target, pidFile, sentinel } = childTreeCommand(fixture, 6500)
+      const { target, pidFile, sentinel, armFile } = childTreeCommand(fixture)
       const pending = fixture.service.execute(request(fixture, target, {
         approvalId: fixture.approve(target), timeoutMs: 5_000,
       }))
       await waitForFile(pidFile)
       await expectRejection(pending, 'TIMEOUT')
-      await expectGrandchildStopped(sentinel)
+      await expectGrandchildStopped(sentinel, armFile)
     })
   })
 
@@ -260,13 +288,13 @@ setTimeout(() => {
 
   it.skipIf(process.platform !== 'win32')('kills grandchild processes before a cancelled job settles', async () => {
     await withExecutionFixture(async (fixture) => {
-      const { target, pidFile, sentinel } = childTreeCommand(fixture)
+      const { target, pidFile, sentinel, armFile } = childTreeCommand(fixture)
       const pending = fixture.service.execute(request(fixture, target, { approvalId: fixture.approve(target) }))
       const job = fixture.service.list()[0]
       await waitForFile(pidFile)
       fixture.service.cancel(job.id)
       await expectRejection(pending, 'CONFLICT')
-      await expectGrandchildStopped(sentinel)
+      await expectGrandchildStopped(sentinel, armFile)
     })
   })
 
@@ -362,12 +390,12 @@ setTimeout(() => {
 
   it.skipIf(process.platform !== 'win32')('awaits the whole child tree before dispose settles jobs', async () => {
     await withExecutionFixture(async (fixture) => {
-      const { target, pidFile, sentinel } = childTreeCommand(fixture)
+      const { target, pidFile, sentinel, armFile } = childTreeCommand(fixture)
       const pending = fixture.service.execute(request(fixture, target, { approvalId: fixture.approve(target) }))
       await waitForFile(pidFile)
       await fixture.service.dispose()
       await expectRejection(pending, 'CONFLICT')
-      await expectGrandchildStopped(sentinel)
+      await expectGrandchildStopped(sentinel, armFile)
     })
   })
 })
