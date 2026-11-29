@@ -33,3 +33,9 @@ release
 *.njsproj
 *.sln
 *.sw?
+
+# Candidate-local build and verification caches
+.npm-cache/
+.electron-gyp/
+.electron-cache/
+work/
