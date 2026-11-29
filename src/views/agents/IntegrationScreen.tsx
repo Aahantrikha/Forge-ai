@@ -3,7 +3,7 @@ import type { AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAction, useAsyncData } from '../../app/forge-events'
 import { formatTimestamp, shortHash } from '../../app/view-models/format'
-import { mergeActions } from '../../app/view-models/merge'
+import { mergeActions, mergeExecutionNotice } from '../../app/view-models/merge'
 import { validateReason } from '../../app/view-models/plan'
 import { Empty, ErrorBanner, KeyValue, Loading, ReasonForm, Section, StatusPill } from '../../components/agents/Common'
 import { DiffViewer } from '../../components/agents/DiffViewer'
@@ -27,7 +27,7 @@ export function IntegrationScreen({ nav }: { nav: AgentNav }) {
   ])
   const action = useAction()
   const [rejecting, setRejecting] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ tone: 'good' | 'warn' | 'info'; text: string } | null>(null)
 
   if (!workflowId) return <Empty>Select a workflow on the Projects tab.</Empty>
   const titleOf = new Map((workflow.data?.tasks ?? []).map((task) => [task.id, task.title ?? task.objective]))
@@ -43,20 +43,25 @@ export function IntegrationScreen({ nav }: { nav: AgentNav }) {
   const approve = () =>
     void action.run('approve', async () => {
       const result = await forgeClient.approveMerge(workflowId)
-      setNotice(result.approved === true ? 'Merge approved in the native dialog. Execute it as a separate step.' : result.reason === 'unrecognized_response' ? 'Main returned an unrecognized response; the merge is NOT treated as approved. State reloaded.' : 'Merge approval was declined; nothing was recorded.')
+      setNotice(result.approved === true
+        ? { tone: 'info', text: 'Merge approval recorded. Select Execute merge to proceed.' }
+        : { tone: 'warn', text: result.reason === 'unrecognized_response' ? 'Merge approval could not be confirmed.' : 'Merge approval was declined.' })
       reload()
     })
   const execute = () =>
     void action.run('execute', async () => {
-      await forgeClient.executeMerge(workflowId)
-      setNotice('Merge executed.')
-      reload()
+      setNotice(null)
+      try {
+        setNotice(mergeExecutionNotice(await forgeClient.executeMerge(workflowId)))
+      } finally {
+        reload()
+      }
     })
   const reject = (reason: string) =>
     void action.run('reject', async () => {
       await forgeClient.rejectMerge(workflowId, reason)
       setRejecting(false)
-      setNotice('Merge rejected.')
+      setNotice({ tone: 'info', text: 'Merge approval rejected.' })
       reload()
     })
 
@@ -70,7 +75,9 @@ export function IntegrationScreen({ nav }: { nav: AgentNav }) {
           <>
             <KeyValue
               items={[
-                ['Status', <StatusPill key="s" status={run.status} />],
+                ['Status', run.status === 'merged' && !actions.confirmedMerged
+                  ? <StatusPill key="s" status="merge outcome unconfirmed" tone="warn" />
+                  : <StatusPill key="s" status={run.status} />],
                 ['Branch', run.branch ?? '—'],
                 ['Base', <span key="b" className="ag-mono">{shortHash(run.baseCommit)}</span>],
                 ['Head', <span key="h" className="ag-mono">{shortHash(run.headCommit)}</span>],
@@ -134,7 +141,7 @@ export function IntegrationScreen({ nav }: { nav: AgentNav }) {
             <button type="button" className="btn btn-primary btn-sm" onClick={approve} disabled={!actions.canApprove || !!action.busy}>
               {actions.approveIsReapprove ? 'Re-approve merge…' : 'Approve merge…'}
             </button>
-            <button type="button" className="btn btn-sm" onClick={execute} disabled={!actions.canExecute || !!action.busy}>
+            <button type="button" className="btn btn-sm" onClick={execute} disabled={!actions.canExecute || merge.loading || !!merge.error || !!action.busy}>
               Execute merge
             </button>
             <button type="button" className="btn btn-sm" onClick={() => setRejecting(true)} disabled={!actions.canReject || !!action.busy}>
@@ -148,18 +155,20 @@ export function IntegrationScreen({ nav }: { nav: AgentNav }) {
         <div className={`ag-notice ag-tone-${actions.tone === 'bad' ? 'bad' : actions.tone === 'good' ? 'good' : actions.tone === 'warn' ? 'warn' : 'info'}`}>
           <span className="ag-strong">{actions.label}.</span> {actions.explanation}
         </div>
-        {notice ? <div className="ag-notice ag-tone-info">{notice}</div> : null}
+        {notice ? <div className={`ag-notice ag-tone-${notice.tone}`} role="status">{notice.text}</div> : null}
         {proposal ? (
           <KeyValue
             items={[
-              ['Status', <StatusPill key="s" status={proposal.status} />],
+              ['Approval status', proposal.status === 'merged' || proposal.status === 'consumed'
+                ? <StatusPill key="s" status="used" tone="neutral" />
+                : <StatusPill key="s" status={proposal.status} />],
               ['Target branch', proposal.targetBranch ?? '—'],
               ['Source', proposal.sourceRef ?? '—'],
               ['Source head', <span key="sh" className="ag-mono">{shortHash(proposal.sourceHeadSha)}</span>],
               ['Target head', <span key="th" className="ag-mono">{shortHash(proposal.targetHeadSha)}</span>],
               ['Diff hash', <span key="dh" className="ag-mono">{shortHash(proposal.diffHash)}</span>],
               ['Decided', proposal.decidedBy ? `${proposal.decidedBy} · ${formatTimestamp(proposal.decidedAt)}` : '—'],
-              ['Merge commit', <span key="mc" className="ag-mono">{shortHash(proposal.mergeCommitSha)}</span>],
+              ['Merge commit', <span key="mc" className="ag-mono">{shortHash(actions.confirmedMerged ? proposal.mergeCommitSha : null)}</span>],
               ['Stale reason', proposal.staleReason ?? '—'],
             ]}
           />

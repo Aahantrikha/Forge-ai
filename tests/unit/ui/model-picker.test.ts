@@ -4,18 +4,21 @@ import {
   MODEL_PICKER_CAP,
   MODEL_SEARCH_DEBOUNCE_MS,
   buildModelPickerItems,
+  chatModelSelection,
   describeModelKey,
   displayIdForKey,
   filterModelPickerItems,
   modelDisplayId,
+  modelPricing,
 } from '../../../src/app/view-models/model-picker'
 import { parseModelKey } from '../../../src/app/view-models/profile-form'
 import type { AgentModel } from '../../../src/shared/agent'
 import type { ModelCatalogEntry } from '../../../src/shared/ipc'
 
-function model(key: string, name: string, isFree: boolean, providerId = 'opencode'): AgentModel {
+function model(key: string, name: string, isFree: boolean, providerId = 'opencode'): AgentModel & { pricing: 'free' | 'paid' } {
   // Mirrors the live catalog: ids are already provider-qualified.
-  return { id: `${providerId}/${key}`, name, providerId, isFree, cost: { input: isFree ? 0 : 1, output: isFree ? 0 : 2 } }
+  const pricing = isFree ? 'free' : 'paid'
+  return { id: `${providerId}/${key}`, name, providerId, isFree, pricing, cost: { input: isFree ? 0 : 1, output: isFree ? 0 : 2 } }
 }
 
 const CATALOG: ModelCatalogEntry[] = [
@@ -110,6 +113,36 @@ describe('model-picker view-model', () => {
     expect(buildModelPickerItems([{ providerId: 'opencode', models: [] }])).toEqual([])
     const dup = buildModelPickerItems([CATALOG[0], CATALOG[0]])
     expect(dup).toHaveLength(4)
+  })
+
+  it('uses exact agent model IDs for Chat while retaining delivery model config keys', () => {
+    const chatItems = buildModelPickerItems(CATALOG, 'agent-model')
+    expect(chatItems[0].key).toBe('opencode/big-pickle')
+    expect(items[0].key).toBe('opencode/opencode/big-pickle')
+    const missingId = 'opencode/opencode/retired'
+    const view = filterModelPickerItems(chatItems, { selectedKey: missingId, keyFormat: 'agent-model' })
+    expect(view.pinned).toMatchObject({ key: missingId, label: missingId, inCatalog: false })
+  })
+
+  it('distinguishes an unavailable Chat selection from a catalog that has not loaded', () => {
+    const unavailable = 'opencode/retired'
+    expect(chatModelSelection(unavailable, CATALOG[0].models)).toEqual({ label: unavailable, unavailable: true, pricing: null })
+    expect(chatModelSelection(unavailable, null)).toEqual({ label: unavailable, unavailable: false, pricing: null })
+    expect(chatModelSelection('opencode/big-pickle', CATALOG[0].models))
+      .toEqual({ label: 'Big Pickle', unavailable: false, pricing: 'free' })
+  })
+
+  it('classifies absent provenance conservatively and excludes unknown pricing from Free', () => {
+    const legacyZero = { ...model('legacy', 'Legacy cost', true), pricing: undefined }
+    const unknown = { ...model('unknown', 'Unknown cost', true), pricing: 'unknown' as const }
+    const legacyPaid = { ...model('legacy-paid', 'Legacy paid', false), pricing: undefined }
+    expect(modelPricing(legacyZero)).toBe('unknown')
+    expect(modelPricing(unknown)).toBe('unknown')
+    expect(modelPricing(legacyPaid)).toBe('paid')
+    const priceItems = buildModelPickerItems([{ providerId: 'opencode', models: [CATALOG[0].models[0], legacyZero, unknown, legacyPaid] }])
+    expect(filterModelPickerItems(priceItems).matches.map((item) => item.key)).toEqual(['opencode/opencode/big-pickle'])
+    expect(filterModelPickerItems(priceItems, { filter: 'all' }).matches.map((item) => item.pricing))
+      .toEqual(['free', 'unknown', 'unknown', 'paid'])
   })
 
   it('filters 10,124 entries in under 50 ms', () => {

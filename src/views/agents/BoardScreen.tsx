@@ -3,6 +3,7 @@ import type { AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAction, useActivityFeed, useAsyncData } from '../../app/forge-events'
 import { clip, elapsedMs, formatDuration, profileRef, shortId } from '../../app/view-models/format'
+import { dispatchStatus } from '../../app/view-models/plan'
 import { BOARD_LANES, LANE_LABELS, groupTasksByLane, isRetryable } from '../../app/view-models/lanes'
 import type { WorkflowTaskView } from '../../shared/domain'
 import { Empty, ErrorBanner, Loading, NotAvailable, ReasonForm, Section, StatusPill } from '../../components/agents/Common'
@@ -25,6 +26,10 @@ export function BoardScreen({ nav }: { nav: AgentNav }) {
   const detail = useAsyncData(workflowId ? () => forgeClient.getWorkflow(workflowId) : null, workflowId ? `wf:${workflowId}` : null, [
     workflowId ? `workflow:${workflowId}` : null,
   ])
+  const capability = useAsyncData(
+    workflowId && detail.data?.planFingerprint ? () => forgeClient.getPlan(workflowId).then((plan) => plan.dispatchEnabled) : null,
+    workflowId && detail.data?.planFingerprint ? `dispatch:${workflowId}` : null,
+  )
   const assignments = useAsyncData(workflowId ? () => forgeClient.listAssignments(workflowId, true) : null, workflowId ? `asg:${workflowId}` : null, [
     workflowId ? `plan:${workflowId}` : null,
     workflowId ? `workflow:${workflowId}` : null,
@@ -44,6 +49,7 @@ export function BoardScreen({ nav }: { nav: AgentNav }) {
   if (!detail.data) return <Loading label="Loading workflow…" />
 
   const workflow = detail.data.workflow
+  const dispatch = dispatchStatus(capability.data ?? undefined, capability.loading)
   const lanes = groupTasksByLane(tasks)
   const assignmentByTask = new Map((assignments.data ?? []).map((item) => [item.taskId, item]))
   const agentById = new Map((agents.data ?? []).map((agent) => [agent.id, agent]))
@@ -82,8 +88,19 @@ export function BoardScreen({ nav }: { nav: AgentNav }) {
         }
       >
         <div className="ag-row">
-          <StatusPill status={workflow.status} />
+          <StatusPill status={capability.data === false && workflow.status === 'executing' ? 'execution confirmed' : workflow.status} />
           <span title={workflow.objective}>{clip(workflow.objective, 160)}</span>
+        </div>
+        <div className={`ag-notice ag-tone-${dispatch.tone}`}>
+          <span role="status">
+            {dispatch.text}
+            {capability.data === false ? '. Running tasks requires a build with agent dispatch.' : null}
+          </span>
+          {capability.data === false ? (
+            <div className="ag-actions">
+              <button type="button" className="ag-link" onClick={() => nav.go('plan')}>Review plan and assignments</button>
+            </div>
+          ) : null}
         </div>
         {workflow.pauseReason && workflow.status === 'paused' ? <div className="ag-muted ag-small">Paused: {workflow.pauseReason}</div> : null}
         {workflow.failureReason ? <div className="ag-field-error">{workflow.failureReason}</div> : null}

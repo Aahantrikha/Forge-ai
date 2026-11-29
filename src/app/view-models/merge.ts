@@ -1,4 +1,23 @@
 import type { IntegrationView, MergeView } from './contract'
+import { shortHash } from './format'
+
+function hasCommitSha(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value) && /[1-9a-f]/i.test(value)
+}
+
+export function mergeExecutionNotice(value: unknown): { tone: 'good' | 'warn'; text: string } {
+  if (value && typeof value === 'object') {
+    const result = value as Record<string, unknown>
+    if (result.status === 'merged' && hasCommitSha(result.mergeSha)) {
+      return { tone: 'good', text: `Merged at commit ${shortHash(result.mergeSha)}.` }
+    }
+    if (result.status === 'refused') {
+      const reason = typeof result.reason === 'string' ? result.reason.trim() : ''
+      return { tone: 'warn', text: reason ? `Merge refused. ${reason}` : 'Merge refused. Review the current approval.' }
+    }
+  }
+  return { tone: 'warn', text: 'Merge result could not be confirmed. Check the recorded merge commit and target branch.' }
+}
 
 export interface MergeActions {
   label: string
@@ -10,6 +29,7 @@ export interface MergeActions {
   canReject: boolean
   stale: boolean
   explanation: string
+  confirmedMerged?: boolean
 }
 
 /**
@@ -72,17 +92,22 @@ export function mergeActions(integration: IntegrationView | null, merge: MergeVi
           : 'The approved revisions changed. Re-approve the current revisions to continue.',
       }
     case 'consumed':
-    case 'merged':
+    case 'merged': {
+      const confirmedMerged = hasCommitSha(merge.mergeCommitSha)
       return {
-        label: 'Merged',
-        tone: 'good',
+        label: confirmedMerged ? 'Merged' : 'Merge outcome unconfirmed',
+        tone: confirmedMerged ? 'good' : 'warn',
         canApprove: false,
         approveIsReapprove: false,
         canExecute: false,
         canReject: false,
         stale: false,
-        explanation: merge.mergeCommitSha ? `Merge commit ${merge.mergeCommitSha.slice(0, 12)}.` : 'The merge was executed.',
+        confirmedMerged,
+        explanation: confirmedMerged
+          ? `Merge commit ${shortHash(merge.mergeCommitSha)}.`
+          : 'The approval is closed and has no recorded merge commit. Check the target branch to verify the outcome.',
       }
+    }
     case 'rejected':
       return {
         label: 'Merge rejected',

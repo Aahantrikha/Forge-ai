@@ -541,7 +541,6 @@ export function normalizeMerge(value: unknown): MergeView | null {
   // W contract: `stale: true` marks an open (pending / approved) approval that no longer matches live git state.
   const status = value.stale === true && (rawStatus === 'pending' || rawStatus === 'approved') ? 'stale' : rawStatus
   if (!status && !str(binding, 'targetBranch')) return null
-  const result = rec(value.result)
   return {
     id: str(source, 'id'),
     approvalId: str(source, 'approvalId'),
@@ -552,7 +551,8 @@ export function normalizeMerge(value: unknown): MergeView | null {
     targetHeadSha: str(binding, 'targetHeadSha') ?? str(source, 'targetHeadSha'),
     diffHash: str(binding, 'diffHash') ?? str(source, 'diffHash'),
     staleReason: str(source, 'staleReason'),
-    mergeCommitSha: str(source, 'mergeCommitSha') ?? str(result, 'mergeSha'),
+    // The workflow result can refer to an older approval. Only this record supplies its commit.
+    mergeCommitSha: str(source, 'mergeCommitSha'),
     decidedBy: str(source, 'decidedBy'),
     decidedAt: num(source, 'decidedAt'),
     executedAt: num(source, 'executedAt'),

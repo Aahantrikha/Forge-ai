@@ -3,10 +3,13 @@ import { isNotAvailable, type UiError } from '../../app/view-models/errors'
 import {
   DEFAULT_MODEL_FILTER,
   MODEL_PICKER_CAP,
+  MODEL_PRICING_LABELS,
   MODEL_SEARCH_DEBOUNCE_MS,
   buildModelPickerItems,
   filterModelPickerItems,
   type ModelFilter,
+  type ModelKeyFormat,
+  type ModelPricing,
   type ModelPickerItem,
 } from '../../app/view-models/model-picker'
 import type { ModelCatalogEntry } from '../../shared/ipc'
@@ -42,6 +45,11 @@ export function ModelCatalogStatus({ loading, hasData, error, onRetry }: { loadi
   return null
 }
 
+export function ModelPricingBadge({ pricing }: { pricing: ModelPricing }) {
+  const tone = pricing === 'free' ? 'good' : pricing === 'paid' ? 'warn' : 'neutral'
+  return <span className={`ag-pill ag-model-price ag-tone-${tone}`}>{MODEL_PRICING_LABELS[pricing]}</span>
+}
+
 type OptionRow =
   | { kind: 'default'; key: '' }
   | { kind: 'pinned'; key: string; label: string; note: string; item: ModelPickerItem | null }
@@ -51,9 +59,11 @@ export interface ModelPickerProps {
   /** Accessible label for the search box / listbox. */
   label: string
   catalog: readonly ModelCatalogEntry[] | null
-  /** Selected internal key (`provider/modelId`), or '' for none / app default. */
+  /** Selected key in the format the caller's model API expects. */
   value: string
   onChange: (key: string) => void
+  keyFormat?: ModelKeyFormat
+  autoFocus?: boolean
   /** Offer an "App default" option (value ''), used by agent profiles. */
   allowAppDefault?: boolean
   disabled?: boolean
@@ -63,7 +73,7 @@ export interface ModelPickerProps {
  * Searchable, capped model picker (combobox + listbox). Never renders more
  * than MODEL_PICKER_CAP catalog rows, so a 10k-model catalog stays responsive.
  */
-export function ModelPicker({ label, catalog, value, onChange, allowAppDefault = false, disabled = false }: ModelPickerProps) {
+export function ModelPicker({ label, catalog, value, onChange, keyFormat = 'model-config', autoFocus = false, allowAppDefault = false, disabled = false }: ModelPickerProps) {
   const baseId = useId()
   const listId = `${baseId}-list`
   const [query, setQuery] = useState('')
@@ -77,8 +87,11 @@ export function ModelPicker({ label, catalog, value, onChange, allowAppDefault =
     return () => window.clearTimeout(handle)
   }, [query])
 
-  const items = useMemo(() => buildModelPickerItems(catalog), [catalog])
-  const view = useMemo(() => filterModelPickerItems(items, { query: debounced, filter, selectedKey: value, cap: MODEL_PICKER_CAP }), [items, debounced, filter, value])
+  const items = useMemo(() => buildModelPickerItems(catalog, keyFormat), [catalog, keyFormat])
+  const view = useMemo(
+    () => filterModelPickerItems(items, { query: debounced, filter, selectedKey: value, cap: MODEL_PICKER_CAP, keyFormat }),
+    [items, debounced, filter, value, keyFormat],
+  )
 
   const rows = useMemo<OptionRow[]>(() => {
     const next: OptionRow[] = []
@@ -102,14 +115,14 @@ export function ModelPicker({ label, catalog, value, onChange, allowAppDefault =
   }, [active])
 
   const choose = (row: OptionRow | undefined) => {
-    if (!row || disabled) return
+    if (!row || disabled || (row.kind === 'pinned' && !row.item)) return
     onChange(row.key)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault()
-      setActive((current) => Math.min(current + 1, rows.length - 1))
+      setActive((current) => Math.min(current + 1, Math.max(0, rows.length - 1)))
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
       setActive((current) => Math.max(current - 1, 0))
@@ -126,11 +139,12 @@ export function ModelPicker({ label, catalog, value, onChange, allowAppDefault =
     } else if (event.key === 'Escape' && query) {
       event.preventDefault()
       setQuery('')
+      setActive(0)
     }
   }
 
   const optionId = (index: number) => `${baseId}-opt-${index}`
-  const freeCount = useMemo(() => items.reduce((sum, item) => sum + (item.isFree ? 1 : 0), 0), [items])
+  const freeCount = useMemo(() => items.filter((item) => item.pricing === 'free').length, [items])
   const catalogEmpty = catalog !== null && items.length === 0
 
   return (
@@ -139,6 +153,7 @@ export function ModelPicker({ label, catalog, value, onChange, allowAppDefault =
         <input
           className="ag-input ag-model-search"
           type="search"
+          autoFocus={autoFocus}
           role="combobox"
           aria-label={`${label} search`}
           aria-expanded={true}
@@ -184,6 +199,7 @@ export function ModelPicker({ label, catalog, value, onChange, allowAppDefault =
               data-index={index}
               role="option"
               aria-selected={selected}
+              aria-disabled={disabled || (row.kind === 'pinned' && !row.item) || undefined}
               className={className}
               onMouseDown={(event) => event.preventDefault()}
               onMouseEnter={() => setActive(index)}
@@ -195,13 +211,13 @@ export function ModelPicker({ label, catalog, value, onChange, allowAppDefault =
                 <>
                   <span className="ag-model-note">{row.note}</span>
                   <span>{row.label}</span>
-                  {row.item?.isFree ? <span className="ag-pill ag-tone-good">free</span> : null}
+                  {row.item ? <ModelPricingBadge pricing={row.item.pricing} /> : null}
                 </>
               ) : (
                 <>
                   <span>{row.item.name}</span>
                   <span className="ag-mono ag-muted">{row.item.displayId}</span>
-                  {row.item.isFree ? <span className="ag-pill ag-tone-good">free</span> : null}
+                  <ModelPricingBadge pricing={row.item.pricing} />
                 </>
               )}
             </li>
@@ -210,7 +226,7 @@ export function ModelPicker({ label, catalog, value, onChange, allowAppDefault =
       </ul>
       <div className="ag-small ag-muted" aria-live="polite">
         {view.total === 0 && !catalogEmpty && catalog !== null
-          ? 'No models match.'
+          ? filter === 'free' && freeCount === 0 ? 'No models with confirmed free pricing. Select All to browse the catalog.' : 'No models match.'
           : view.hidden > 0
             ? `Showing ${view.matches.length} of ${view.total} — refine your search (${view.hidden} more)`
             : catalog !== null

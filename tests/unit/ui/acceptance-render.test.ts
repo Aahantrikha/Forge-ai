@@ -1,0 +1,123 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentNav } from '../../../src/app/agent-workspace'
+import { ChatView } from '../../../src/views/ChatView'
+import { ApprovalsScreen } from '../../../src/views/agents/ApprovalsScreen'
+import { BoardScreen } from '../../../src/views/agents/BoardScreen'
+import { IntegrationScreen } from '../../../src/views/agents/IntegrationScreen'
+import { PlanReviewScreen } from '../../../src/views/agents/PlanReviewScreen'
+
+const fixture = vi.hoisted(() => new Map<string, unknown>())
+
+vi.mock('../../../src/shared/bridge', () => ({ forgeApi: { agent: {} } }))
+vi.mock('../../../src/app/forge-events', () => ({
+  useActivityFeed: () => [],
+  useAction: () => ({ busy: null, error: null }),
+  useAsyncData: (_loader: unknown, key: string | null) => ({
+    data: key ? fixture.get(key) ?? null : null,
+    error: null,
+    loading: false,
+    reload: () => undefined,
+  }),
+}))
+
+const nav: AgentNav = {
+  selection: { workflowId: 'workflow-1', projectId: 'project-1', taskId: null },
+  go: vi.fn(),
+  selectProject: vi.fn(),
+  selectTask: vi.fn(),
+  selectWorkflow: vi.fn(),
+}
+
+const workflow = { id: 'workflow-1', status: 'executing', objective: 'Prepare a release' }
+
+function chat(modelId: string): string {
+  return renderToStaticMarkup(createElement(ChatView, {
+    selectedAgent: 'opencode',
+    selectedModel: modelId,
+    onSelectAgent: vi.fn(),
+    onSelectModel: vi.fn(),
+    activeSession: null,
+    onActiveSessionChange: vi.fn(),
+    workspace: null,
+    onOpenFolder: vi.fn(),
+  }))
+}
+
+describe('acceptance states rendered by Forge', () => {
+  beforeEach(() => fixture.clear())
+
+  it('keeps a disabled dispatch capability visible on the board', () => {
+    fixture.set('wf:workflow-1', { workflow, tasks: [], planFingerprint: 'plan-fingerprint' })
+    fixture.set('dispatch:workflow-1', false)
+    const markup = renderToStaticMarkup(createElement(BoardScreen, { nav }))
+    expect(markup).toContain('Agent dispatch unavailable in this build')
+    expect(markup).toContain('execution confirmed')
+    expect(markup).toContain('Review plan and assignments')
+    expect(markup).not.toContain('Execution started')
+  })
+
+  it('shows assignment as the next action before the readiness confirmation', () => {
+    fixture.set('plan:workflow-1', {
+      workflow: { ...workflow, status: 'awaiting_approval' },
+      goal: workflow.objective,
+      approved: true,
+      dispatchEnabled: false,
+      tasks: [{ id: 'task-1', title: 'Write release notes', dependencies: [] }],
+      assignments: [],
+      unassignedTaskIds: ['task-1'],
+      dependencyEdges: [],
+    })
+    const markup = renderToStaticMarkup(createElement(PlanReviewScreen, { nav }))
+    expect(markup).toContain('Assign Write release notes')
+    expect(markup).toContain('1 unassigned task')
+    expect(markup).toContain('disabled="">Confirm execution readiness')
+  })
+
+  it('labels execution authorization in approval history without asserting task activity', () => {
+    fixture.set('approvals:workflow-1', [{
+      id: 'approval-1',
+      status: 'consumed',
+      type: 'execution_start',
+      decidedAt: 1,
+      requestedAt: 1,
+      requestedBy: 'user',
+      decidedBy: 'user',
+      summary: null,
+    }])
+    const markup = renderToStaticMarkup(createElement(ApprovalsScreen, { nav }))
+    expect(markup).toContain('Execution authorization')
+    expect(markup).toContain('Approval status')
+    expect(markup).toContain('>used<')
+    expect(markup).not.toContain('Execution started')
+  })
+
+  it('reports an unavailable selection and unknown price without a free badge', () => {
+    fixture.set('chat-models', [{
+      id: 'opencode/some-model',
+      name: 'Some Model',
+      providerId: 'opencode',
+      isFree: true,
+      pricing: 'unknown',
+      cost: { input: 0, output: 0 },
+    }])
+    const selected = chat('opencode/some-model')
+    expect(selected).toContain('Price unknown')
+    expect(selected).not.toContain('>Free<')
+    const unavailable = chat('opencode/retired')
+    expect(unavailable).toContain('opencode/retired')
+    expect(unavailable).toContain('Unavailable')
+    expect(unavailable).toContain('Choose an available model')
+    expect(unavailable).not.toContain('Some Model')
+  })
+
+  it('renders an unconfirmed merge when approval history lacks a merge commit', () => {
+    fixture.set('int:workflow-1', { status: 'merged', overlaps: [], conflicts: [], mergeOrder: [] })
+    fixture.set('merge:workflow-1', { id: 'merge-1', status: 'consumed', mergeCommitSha: null })
+    const markup = renderToStaticMarkup(createElement(IntegrationScreen, { nav }))
+    expect(markup).toContain('Merge outcome unconfirmed')
+    expect(markup).not.toMatch(/>merged[.<]/i)
+  })
+})
+
