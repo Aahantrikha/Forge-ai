@@ -21,6 +21,7 @@ import type { ApprovalService } from '../security/approval-service'
 import { formatCommand } from '../security/approval-service'
 import type { CommandPolicy } from '../security/command-policy'
 import { ProcessOutputRedactor, redactCommandParts, redactCredentialText } from '../security/credential-redaction'
+import { killWindowsProcessTree } from './windows-process-tree'
 
 export interface LocalExecutionServiceOptions {
   repositories: Repositories
@@ -70,7 +71,6 @@ interface ExecutionJob {
 const MAX_TIMEOUT_MS = 60 * 60 * 1000
 const BASE_ENV_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE'] as const
 const COMMAND_ENV_ALLOWLIST = new Set(['NODE_ENV', 'CI', 'TZ', 'LANG', 'LC_ALL', 'TERM'])
-const TASKKILL_TIMEOUT_MS = 5000
 const CHILD_EXIT_TIMEOUT_MS = 2000
 
 function waitForChildClose(child: ChildProcess, timeoutMs: number): Promise<void> {
@@ -84,30 +84,6 @@ function waitForChildClose(child: ChildProcess, timeoutMs: number): Promise<void
       child.removeListener('close', done)
       resolve()
     }
-  })
-}
-
-function killWindowsProcessTree(pid: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (success: boolean) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(success)
-    }
-    const child = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
-      shell: false,
-      windowsHide: true,
-      stdio: 'ignore',
-    })
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      finish(false)
-    }, TASKKILL_TIMEOUT_MS)
-    timer.unref?.()
-    child.once('error', () => finish(false))
-    child.once('close', (code) => finish(code === 0))
   })
 }
 

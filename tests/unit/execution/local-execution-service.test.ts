@@ -17,13 +17,13 @@ async function waitForFile(filePath: string, timeoutMs = 2000): Promise<void> {
   }
 }
 
-function childTreeCommand(fixture: ExecutionFixture): { target: StructuredCommand; pidFile: string; sentinel: string } {
+function childTreeCommand(fixture: ExecutionFixture, markerDelayMs = 1700): { target: StructuredCommand; pidFile: string; sentinel: string } {
   const pidFile = path.join(fixture.base, 'grandchild.pid')
   const sentinel = path.join(fixture.base, 'grandchild-survived.txt')
   const script = [
     "const { spawn } = require('node:child_process')",
     "const fs = require('node:fs')",
-    `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(`setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'late'), 1700)`)}], { windowsHide: true, stdio: 'ignore' })`,
+    `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(`setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'late'), ${markerDelayMs})`)}], { windowsHide: true, stdio: 'ignore' })`,
     `fs.writeFileSync(${JSON.stringify(pidFile)}, String(grandchild.pid))`,
     'setInterval(() => {}, 1000)',
   ].join('\n')
@@ -231,7 +231,7 @@ setTimeout(() => {
 
   it.skipIf(process.platform !== 'win32')('kills grandchild processes before a timed out job settles', async () => {
     await withExecutionFixture(async (fixture) => {
-      const { target, pidFile, sentinel } = childTreeCommand(fixture)
+      const { target, pidFile, sentinel } = childTreeCommand(fixture, 6500)
       const pending = fixture.service.execute(request(fixture, target, {
         approvalId: fixture.approve(target), timeoutMs: 5_000,
       }))
