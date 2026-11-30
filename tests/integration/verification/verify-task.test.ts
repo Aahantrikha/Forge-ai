@@ -374,6 +374,28 @@ describe('review fixes (R9, R10, R11, unscannable content)', () => {
 })
 
 describe('VerificationProfileService', () => {
+  it('keeps the prior approval when a pending verifier disappears before confirmation', async () => {
+    await withFixture(async (f) => {
+      const original = f.approveProfile()
+      const toolsDir = fs.mkdtempSync(path.join(f.base, 'project-verifiers-'))
+      const executable = path.join(toolsDir, process.platform === 'win32' ? 'jest.exe' : 'jest')
+      fs.writeFileSync(executable, '', { mode: 0o700 })
+      vi.stubEnv('PATH', toolsDir + path.delimiter + process.env.PATH)
+      try {
+        const proposal = f.profiles.requestApproval({
+          projectId: f.project.id, workflowId: f.workflow.id,
+          commands: [{ ...CHECK_COMMAND, executable }], requestedBy: 'user',
+        })
+        fs.unlinkSync(executable)
+        expect(() => f.profiles.approve(proposal.id, 'user')).toThrow(/Executable does not exist/)
+        expect(f.context.repositories.verification.getProfile(proposal.id)?.status).toBe('pending_approval')
+        expect(f.profiles.getApproved(f.project.id)?.id).toBe(original.id)
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+  }, 60_000)
+
   it('refuses an unavailable verifier before creating an approval or replacing the approved profile', async () => {
     await withFixture(async (f) => {
       const original = f.approveProfile()
