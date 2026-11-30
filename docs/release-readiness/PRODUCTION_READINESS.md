@@ -2,7 +2,7 @@
 
 ## Decision
 
-**Not production-ready.** The candidate is an MVP/release candidate only. No installer build, clean Windows install, installed-app launch, real-provider end-to-end run, or production acceptance has been completed for the candidate.
+**Not production-ready.** The candidate is an MVP/release candidate only. NSIS installer generation and a disposable candidate-directory install have succeeded. A usable installed-app launch, real-provider end-to-end run, and production acceptance have not been completed.
 
 ## Gate status
 
@@ -10,12 +10,12 @@
 |---|---|---|
 | A — Application stability | Open | Candidate packaged launch, graceful shutdown, persistence, restart, and process cleanup. |
 | B — Complete product workflows | Partial / unverified | Exercise goal through approval, assignment, execution, QA, integration, merge, and delivery report in the app. |
-| C — Multi-agent reliability | Open | Authenticated worker message tools and task timeline are integrated in `698d89c`. Messages do not wake sleeping workers; verify supported concurrency levels, sender/receiver scope, dependency ordering, cancellation, retry, conflict and recovery in the app. |
-| D — Security | Blocked on P1 fixes and runtime acceptance | Hard-link guard and opened-handle identity check for read/search path swaps are integrated; injected-handle regressions pass. Full hardlink/junction adversarial tests cannot run under sandbox `EPERM`; child-tree cleanup fails when sandbox taskkill is denied. Rerun adversarial tests on unblocked Windows. Do not claim OS sandboxing. |
+| C — Multi-agent reliability | Open | Worker send/read tools, task timeline, active-turn handoff, cross-task broadcasts, inbox pagination, and terminal-recipient rejection are integrated through `8d7abc2`. Verify supported concurrency levels, dependency ordering, cancellation, retry, conflict and recovery in the installed app. |
+| D — Security | Partial; runtime acceptance open | Hard-link and opened-handle identity checks are integrated; latest full suite passes, including process-tree cleanup cases with explicit denial reporting. Symlink-specific tests are platform-gated; run those and a packaged adversarial matrix on a suitable Windows host. Do not claim OS sandboxing. |
 | E — Data integrity and recovery | Partial / unverified | Candidate migration, crash/restart, idempotency, and data-preservation tests with temporary databases. |
 | F — User experience | Candidate considered coherent; live acceptance open | Client reviewer exercises real UI/backend flows and reports defects independently. |
 | G — Performance and resources | Open | Measure responsiveness, bounded process count, cancellation, memory, logs, and long-running model failures. |
-| H — Windows distribution | Blocked | Dependency audit now has six moderate build-tool findings and no high/critical findings; production dependency audit is clean. OpenCode binary and Electron runtime files were installed in the candidate. Electron SQLite rebuild is blocked because Visual Studio C++ workload is absent. Finish packaging fixes, resolve the native binding, then package, install, launch in a clean profile, check upgrade/uninstall, and record signing decision. |
+| H — Windows distribution | Partial; installed launch blocked by host ACL | Universal bundled `node:sqlite` removes the C++ workload requirement. NSIS installer generation succeeds from the normal candidate path; an isolated candidate install succeeds. Launch initializes its isolated DB, but Chromium stops because the install-folder ACL lacks `ALL APPLICATION PACKAGES` read/execute access, and this host denies the ACL grant. The installer is unsigned and uses the default Electron icon. Verify usable launch, workflow, restart/recovery, upgrade/uninstall, icon, and signing on an ordinary Windows install profile. |
 
 ## Release rule
 

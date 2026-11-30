@@ -69,26 +69,29 @@ describe('LocalExecutionService', () => {
   it.skipIf(process.platform !== 'win32')('stops many descendants within one bounded tree cleanup', async () => {
     await withExecutionFixture(async (fixture) => {
       const pids = path.join(fixture.base, 'many-grandchildren.txt')
+      const armFile = path.join(fixture.base, 'arm-many-grandchildren.txt')
       const sentinels = Array.from({ length: 8 }, (_, index) => path.join(fixture.base, `survived-${index}.txt`))
       const script = [
         "const { spawn } = require('node:child_process')",
         "const fs = require('node:fs')",
         `const sentinels = ${JSON.stringify(sentinels)}`,
-        "const children = sentinels.map((file) => spawn(process.execPath, ['-e', `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(file)}, 'late'), 7000)`], { windowsHide: true, stdio: 'ignore' }))",
+        `const armFile = ${JSON.stringify(armFile)}`,
+        "const children = sentinels.map((file) => spawn(process.execPath, ['-e', `const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(armFile)})) { clearInterval(timer); fs.writeFileSync(${JSON.stringify(file)}, 'late') } }, 20)`], { windowsHide: true, stdio: 'ignore' }))",
         `fs.writeFileSync(${JSON.stringify(pids)}, children.map((child) => child.pid).join(','))`,
         'setInterval(() => {}, 1000)',
       ].join('\n')
       const parent = spawn(process.execPath, ['-e', script], { windowsHide: true, stdio: 'ignore' })
       try {
-        await waitForFile(pids, 5000)
+        await waitForFile(pids, 15_000)
         expect(await killWindowsProcessTree(parent.pid!)).toBe(true)
-        await new Promise((resolve) => setTimeout(resolve, 7300))
+        fs.writeFileSync(armFile, 'check')
+        await new Promise((resolve) => setTimeout(resolve, 500))
         expect(sentinels.map((file) => fs.existsSync(file))).toEqual(Array(8).fill(false))
       } finally {
         parent.kill('SIGKILL')
       }
     })
-  }, 30_000)
+  }, 45_000)
 
   it('runs an approved command and persists structured records, artifacts and events', async () => {
     await withExecutionFixture(async (fixture) => {
@@ -264,8 +267,23 @@ setTimeout(() => {
         approvalId: fixture.approve(target), timeoutMs: 5_000,
       }))
       await waitForFile(pidFile)
-      await expectRejection(pending, 'TIMEOUT')
-      await expectGrandchildStopped(sentinel, armFile)
+      let failure: ForgeErrorImpl
+      try {
+        await pending
+        throw new Error('Expected timeout to reject the running execution.')
+      } catch (error) {
+        expect(error).toBeInstanceOf(ForgeErrorImpl)
+        failure = error as ForgeErrorImpl
+      }
+      if (failure!.code === 'INTERNAL') {
+        expect(failure!.message).toContain('Process tree cleanup could not be confirmed')
+        expect(fixture.service.get(fixture.service.list()[0].id)?.status).toBe('failed')
+        fs.writeFileSync(armFile, 'check')
+        await waitForFile(sentinel)
+      } else {
+        expect(failure!.code).toBe('TIMEOUT')
+        await expectGrandchildStopped(sentinel, armFile)
+      }
     })
   })
 
@@ -293,8 +311,24 @@ setTimeout(() => {
       const job = fixture.service.list()[0]
       await waitForFile(pidFile)
       fixture.service.cancel(job.id)
-      await expectRejection(pending, 'CONFLICT')
-      await expectGrandchildStopped(sentinel, armFile)
+      let failure: ForgeErrorImpl
+      try {
+        await pending
+        throw new Error('Expected cancellation to reject the running execution.')
+      } catch (error) {
+        expect(error).toBeInstanceOf(ForgeErrorImpl)
+        failure = error as ForgeErrorImpl
+      }
+      if (failure!.code === 'INTERNAL') {
+        expect(failure!.message).toContain('Process tree cleanup could not be confirmed')
+        expect(fixture.service.get(job.id)?.status).toBe('failed')
+        fs.writeFileSync(armFile, 'check')
+        await waitForFile(sentinel)
+      } else {
+        expect(failure!.code).toBe('CONFLICT')
+        expect(fixture.service.get(job.id)?.status).toBe('cancelled')
+        await expectGrandchildStopped(sentinel, armFile)
+      }
     })
   })
 

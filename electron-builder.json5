@@ -12,6 +12,7 @@
     "output": "release/${version}"
   },
   "files": [
+    "package.json",
     "dist",
     "dist-electron"
   ],
