@@ -34,10 +34,10 @@ The installer is written under `release\<version>`. The app requires a configure
 
 1. Open the Agents workspace and register the repository you want Forge to work on.
 2. Enter the engineering goal and create a plan.
-3. Review the generated tasks, dependencies, suggested roles, and acceptance criteria; approve the plan explicitly.
-4. Configure agent profiles and review each task assignment and execution policy.
-5. Start the workflow. Follow task status and activity, then inspect diffs, test output, and independent review results.
-6. Review integration conflicts and the exact proposed changes. Merge approval and merge execution are separate, explicit steps.
+3. Review the tasks, dependencies, file ownership and acceptance criteria. Assign each implementation task a profile whose tools and writable paths cover the change.
+4. Open **Delivery Settings**, select the same project and configure its **Verification profile**. Use a command that checks the project, such as `node` with the argument `check.cjs` if the repository contains that test script. Enter each argument on its own line. Save the profile, choose **Approve commands…**, and review the native confirmation.
+5. Approve the plan and start execution. Follow the tasks and inspect their diffs, command results and independent reviews. If verification reports that a command could not start, correct the profile in Delivery Settings and approve its new version. Forge can verify the existing worker commit.
+6. Review any integration conflicts and the exact proposed changes. Approve the merge, execute it, then open the delivery report.
 
 Keep important repositories committed or backed up before authorizing agent work. Agent worktrees are Git isolation, not an operating-system security boundary.
 
