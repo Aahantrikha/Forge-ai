@@ -1589,10 +1589,20 @@ button, textarea, input { font: inherit; color: inherit; }
 .agent-activity-header.clickable {
   cursor: pointer;
   user-select: none;
+  width: 100%;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
 }
 
 .agent-activity-header.clickable:hover {
   background: #18202b;
+}
+
+.agent-activity-header.clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .activity-icon-wrap {
@@ -1657,6 +1667,10 @@ button, textarea, input { font: inherit; color: inherit; }
   padding: 8px 10px;
   border-top: 1px solid var(--border);
   background: #090c10;
+}
+
+.activity-details[hidden] {
+  display: none;
 }
 
 .activity-code {
