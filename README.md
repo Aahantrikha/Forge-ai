@@ -8,11 +8,11 @@ This branch contains a materially functional supervised MVP: project registratio
 
 Chat is read-only. Planner execution rejects tool attempts. Worker file and command operations use Forge-owned policy checks. Merge approval is bound to the reviewed source and target revisions and diff. These are application-level controls, not an OS sandbox. Credential redaction is pattern-based defense in depth.
 
-The complete multi-agent acceptance bar has not yet been demonstrated: a real-model end-to-end run is opt-in and provider-dependent, and the default UI acceptance tests use mocked data. The independent security and client reviews found no obvious source-level OpenCode bypass and considered this a coherent MVP candidate, while noting those limits.
+The live pipeline test has completed a two-task project through planning, execution, review and merge using OpenCode. Independent acceptance of the installed Windows application is tracked in [the release checkpoint](docs/release-readiness/PRODUCTION_READINESS_CHECKPOINT.md).
 
 ## Run on Windows
 
-Requirements: Node.js and npm, Git, and Visual Studio C++ Build Tools for the `better-sqlite3` Electron rebuild. From a PowerShell prompt in this repository:
+Install a current Node.js release with built-in `node:sqlite`, npm, and Git. The Windows development checks have run with Node.js 26.13.1. Run these commands from a PowerShell prompt in this repository.
 
 ```powershell
 npm ci
