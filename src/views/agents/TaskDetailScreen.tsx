@@ -3,6 +3,7 @@ import type { AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAsyncData, useRefreshTick } from '../../app/forge-events'
 import type { CheckView, ReviewView } from '../../app/view-models/contract'
+import { buildMessageTimelineRows, mergeChronologicalMessages, workflowMessagePageRequest } from '../../app/view-models/messages'
 import type { AgentMessage } from '../../shared/domain'
 import {
   MAX_LOG_ENTRIES,
@@ -52,7 +53,11 @@ export function TaskDetailScreen({ nav }: { nav: AgentNav }) {
         {detail.loading && !view ? <Loading label="Loading task detail…" /> : null}
       </Section>
 
-      <TaskMessagesSection workflowId={workflowId} taskId={taskId} />
+      <TaskMessagesSection
+        key={workflowId ?? 'no-workflow'}
+        workflowId={workflowId}
+        tasks={(workflow.data?.tasks ?? []).map((task) => ({ id: task.id, title: task.title, objective: task.objective }))}
+      />
 
       {view ? (
         <>
@@ -151,54 +156,108 @@ export function TaskDetailScreen({ nav }: { nav: AgentNav }) {
   )
 }
 
-function TaskMessagesSection({ workflowId, taskId }: { workflowId: string | null; taskId: string }) {
+function TaskMessagesSection({
+  workflowId,
+  tasks,
+}: {
+  workflowId: string | null
+  tasks: Array<{ id: string; title: string | null; objective: string }>
+}) {
   const [agents, setAgents] = useState<Array<{ id: string; role: string; assignedTaskId: string | null }>>([])
   const [messages, setMessages] = useState<AgentMessage[]>([])
   const [error, setError] = useState<UiError | null>(null)
   const [loading, setLoading] = useState(false)
-  const tick = useRefreshTick(workflowId ? [`workflow:${workflowId}`, `task:${taskId}`] : [])
+  const [beforeCursor, setBeforeCursor] = useState<number | null>(null)
+  const [hasOlder, setHasOlder] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const tick = useRefreshTick(workflowId ? [`workflow:${workflowId}`] : [])
+  const requestGeneration = useRef(0)
+  const beforeCursorRef = useRef<number | null>(null)
+  const hasOlderRef = useRef(false)
+  const hasLoadedFirstPage = useRef(false)
 
   useEffect(() => {
     if (!workflowId) {
       setAgents([])
       setMessages([])
+      setBeforeCursor(null)
+      setHasOlder(false)
+      beforeCursorRef.current = null
+      hasOlderRef.current = false
+      hasLoadedFirstPage.current = false
       return
     }
     let current = true
+    const requestId = ++requestGeneration.current
     setLoading(true)
     setError(null)
-    void Promise.all([forgeClient.listAgents(workflowId), forgeClient.listMessages({ workflowId, taskId })])
-      .then(([nextAgents, nextMessages]) => {
-        if (!current) return
-        const taskAgents = nextAgents.filter((agent) => agent.assignedTaskId === taskId)
-        setAgents(taskAgents)
-        setMessages(nextMessages)
+    void Promise.all([
+      forgeClient.listAgents(workflowId),
+      forgeClient.listMessagePage(workflowMessagePageRequest(workflowId)),
+    ])
+      .then(([nextAgents, page]) => {
+        if (!current || requestId !== requestGeneration.current) return
+        setAgents(nextAgents)
+        setMessages((previous) => mergeChronologicalMessages(previous, page.messages))
+        if (!hasLoadedFirstPage.current) {
+          hasLoadedFirstPage.current = true
+          beforeCursorRef.current = page.nextCursor
+          hasOlderRef.current = page.hasMore
+          setBeforeCursor(page.nextCursor)
+          setHasOlder(page.hasMore)
+        }
       })
       .catch((caught) => {
-        if (current) setError(toUiError(caught))
+        if (current && requestId === requestGeneration.current) setError(toUiError(caught))
       })
       .finally(() => {
-        if (current) setLoading(false)
+        if (current && requestId === requestGeneration.current) setLoading(false)
       })
     return () => {
       current = false
     }
-  }, [workflowId, taskId, tick])
+  }, [workflowId, tick])
 
-  const agentName = (id: string) => agents.find((agent) => agent.id === id)?.role ?? id
+  const loadOlder = async () => {
+    if (!workflowId || !hasOlderRef.current || beforeCursorRef.current === null || loadingOlder) return
+    setLoadingOlder(true)
+    setError(null)
+    try {
+      const page = await forgeClient.listMessagePage(
+        workflowMessagePageRequest(workflowId, beforeCursorRef.current)
+      )
+      setMessages((current) => mergeChronologicalMessages(page.messages, current))
+      beforeCursorRef.current = page.nextCursor
+      hasOlderRef.current = page.hasMore
+      setBeforeCursor(page.nextCursor)
+      setHasOlder(page.hasMore)
+    } catch (caught) {
+      setError(toUiError(caught))
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
+
+  const rows = buildMessageTimelineRows(messages, agents, tasks)
   return (
-    <Section title={`Agent messages (${messages.length})`}>
+    <Section title={`Workflow agent messages (${messages.length}${hasOlder ? ' shown' : ''})`}>
       <ErrorBanner error={error} />
       {loading && messages.length === 0 ? <Loading label="Loading agent messages…" /> : null}
-      {!loading && messages.length === 0 ? <Empty>No messages recorded for this task.</Empty> : null}
+      {!loading && messages.length === 0 ? <Empty>No messages recorded for this workflow.</Empty> : null}
+      {hasOlder && beforeCursor !== null ? (
+        <button type="button" className="btn btn-sm" onClick={() => void loadOlder()} disabled={loadingOlder}>
+          {loadingOlder ? 'Loading older messages…' : 'Load older messages'}
+        </button>
+      ) : null}
       {messages.length > 0 ? (
         <ol className="ag-timeline">
-          {messages.map((message) => (
+          {rows.map(({ message, senderLabel, receiverLabel, taskLabel }) => (
             <li key={message.id}>
               <div className="ag-row">
-                <span className="ag-strong">{message.senderId === 'user' ? 'Business Owner' : agentName(message.senderId)}</span>
-                <span className="ag-muted">→ {message.receiverId ? agentName(message.receiverId) : 'workflow'}</span>
+                <span className="ag-strong">{senderLabel}</span>
+                <span className="ag-muted">→ {receiverLabel}</span>
                 <span className="ag-pill ag-tone-neutral">{message.type}</span>
+                {taskLabel ? <span className="ag-small ag-muted">task: {taskLabel}</span> : null}
                 <span className="ag-small ag-muted">{formatTimestamp(message.createdAt)}</span>
               </div>
               <div className="ag-small">{message.content}</div>

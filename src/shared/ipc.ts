@@ -40,7 +40,12 @@ import type {
   WorkspaceResult,
 } from './workspace'
 import type { ModelCatalogEntry, ModelUsageSummary } from './model'
-import type { AgentMessage, ListAgentMessagesRequest } from './domain/message'
+import type {
+  AgentMessage,
+  AgentMessagePage,
+  ListAgentMessagePageRequest,
+  ListAgentMessagesRequest,
+} from './domain/message'
 import type {
   AcceptSuggestionRequest,
   Agent,
@@ -238,6 +243,7 @@ export const IpcChannels = {
   workflowCancel: 'forge:workflow:cancel',
   workflowRenewExecutionApproval: 'forge:workflow:renew-execution-approval',
   messageList: 'forge:message:list',
+  messageListPage: 'forge:message:list-page',
 
   // Agent Profile channels (M5.2-H)
   profileList: 'forge:profile:list',
@@ -394,6 +400,7 @@ export interface ForgeApi {
   /** Persisted, workflow-scoped agent communication. Authorization is checked in main. */
   messages: {
     list(request: ListAgentMessagesRequest): Promise<AgentMessage[]>
+    listPage(request: ListAgentMessagePageRequest): Promise<AgentMessagePage>
   }
   profile: {
     list(request?: ProfileListRequest): Promise<AgentProfile[]>

@@ -55,3 +55,18 @@ export const ListAgentMessagesRequestSchema = z.object({
   taskId: TaskIdSchema.optional(),
 }).strict()
 export type ListAgentMessagesRequest = z.infer<typeof ListAgentMessagesRequestSchema>
+
+/** A bounded, newest-first history page; beforeCursor is an opaque SQLite rowid cursor. */
+export const ListAgentMessagePageRequestSchema = z.object({
+  workflowId: WorkflowIdSchema,
+  beforeCursor: z.number().safe().nonnegative().optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+}).strict()
+export type ListAgentMessagePageRequest = z.infer<typeof ListAgentMessagePageRequestSchema>
+
+export const AgentMessagePageSchema = z.object({
+  messages: z.array(AgentMessageSchema),
+  nextCursor: z.number().safe().nonnegative().nullable(),
+  hasMore: z.boolean(),
+})
+export type AgentMessagePage = z.infer<typeof AgentMessagePageSchema>

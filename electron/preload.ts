@@ -182,6 +182,7 @@ const api: ForgeApi = {
   },
   messages: {
     list: (request) => invokeForge(IpcChannels.messageList, request),
+    listPage: (request) => invokeForge(IpcChannels.messageListPage, request),
   },
   profile: {
     list: (request) => invokeForge(IpcChannels.profileList, request),

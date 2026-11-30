@@ -175,6 +175,10 @@ export class PipelineHarness {
     git(this.repo, 'checkout', '-q', '-b', 'main')
     git(this.repo, 'config', 'core.autocrlf', 'false')
     fs.writeFileSync(path.join(this.repo, 'README.md'), '# Demo project\n')
+    // The fixture is an independent project. When OS temp is redirected into
+    // this repository (e.g. sandboxed Windows runs), don't inherit the app's
+    // package.json module type from an ancestor directory.
+    fs.writeFileSync(path.join(this.repo, 'package.json'), JSON.stringify({ private: true, type: 'commonjs' }, null, 2) + '\n')
     fs.writeFileSync(path.join(this.repo, 'check.js'), `${CHECK_SCRIPT}\n`)
     for (const [file, content] of Object.entries(options.files ?? {})) {
       fs.mkdirSync(path.dirname(path.join(this.repo, file)), { recursive: true })

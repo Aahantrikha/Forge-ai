@@ -25,6 +25,15 @@ describe('forgeClient without the Electron bridge', () => {
 })
 
 describe('forgeClient with a B+C-only bridge (no task-W namespaces)', () => {
+  it('forwards bounded workflow message-page requests through the typed bridge', async () => {
+    const page = { messages: [], nextCursor: 12, hasMore: true }
+    const bridge = { messages: { listPage: vi.fn(async () => page) } }
+    const { forgeClient } = await loadClient(bridge)
+
+    await expect(forgeClient.listMessagePage({ workflowId: 'w1', limit: 50 })).resolves.toEqual(page)
+    expect(bridge.messages.listPage).toHaveBeenCalledWith({ workflowId: 'w1', limit: 50 })
+  })
+
   it('routes B+C calls to the bridge with exactly the contract request shapes', async () => {
     const bridge = {
       workflow: {

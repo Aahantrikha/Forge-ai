@@ -36,6 +36,7 @@ export const WORKFLOW_IPC_CHANNELS = [
   IpcChannels.workflowCancel,
   IpcChannels.workflowRenewExecutionApproval,
   IpcChannels.messageList,
+  IpcChannels.messageListPage,
   IpcChannels.profileList,
   IpcChannels.profileGet,
   IpcChannels.profileCreate,
@@ -121,6 +122,12 @@ export function registerWorkflowIpc(ipc: IpcMainLike, deps: WorkflowIpcDependenc
       return repositories.messages.listByTask(request.workflowId, request.taskId)
     }
     return repositories.messages.listByWorkflow(request.workflowId)
+  })
+  route(IpcChannels.messageListPage, IpcArgs.messageListPage, ([request]) => {
+    if (!repositories.workflows.getById(request.workflowId)) {
+      throw new ForgeErrorImpl('NOT_FOUND', 'Workflow does not exist.', { workflowId: request.workflowId })
+    }
+    return repositories.messages.listWorkflowPage(request.workflowId, request.beforeCursor, request.limit)
   })
   route(IpcChannels.workflowApprovePlan, IpcArgs.workflowApprovePlan, ([request]) =>
     services.review.approve(request.workflowId, request.planFingerprint)

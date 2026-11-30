@@ -5,6 +5,7 @@ import { IpcChannels } from '../../../src/shared/ipc'
 import { decodeIpcError, encodeIpcError } from '../../../src/shared/ipc-errors'
 import { ForgeErrorImpl } from '../../../src/shared/errors'
 import type {
+  AgentMessagePage,
   AgentProfile,
   AgentProfileVersionSummary,
   AssignmentCandidate,
@@ -78,7 +79,8 @@ describe('IPC wiring (BC-5)', () => {
     // No generic passthrough was added to the preload.
     expect(preload).not.toMatch(/invoke:\s*\(channel/)
     expect(preload).not.toContain('exposeInMainWorld(\'ipcRenderer\'')
-    expect(WORKFLOW_IPC_CHANNELS).toHaveLength(30)
+    expect(WORKFLOW_IPC_CHANNELS).toHaveLength(31)
+    expect(WORKFLOW_IPC_CHANNELS).toContain('forge:message:list-page')
     for (const name of ['create-plan', 'cancel-planning', 'list', 'get', 'get-plan', 'approve-plan', 'reject-plan', 'start-execution', 'pause', 'resume', 'cancel', 'renew-execution-approval']) {
       expect(WORKFLOW_IPC_CHANNELS).toContain(`forge:workflow:${name}`)
     }
@@ -232,6 +234,33 @@ describe('profiles, assignments and their typed events', () => {
       })
       expect(await h.invoke(IpcChannels.messageList, { workflowId: created.workflowId, taskId: task.id })).toEqual([posted])
       await expectIpcError(h.invoke(IpcChannels.messageList, { workflowId: created.workflowId, taskId: 'task-from-another-workflow' }), 'NOT_FOUND')
+    })
+
+    it('pages workflow messages in stable chronological slices and caps the requested page size', async () => {
+      const taskId = plan.tasks[0].id
+      const persisted = Array.from({ length: 4 }, (_, index) => h.context.repositories.messages.create({
+        workflowId: created.workflowId,
+        taskId,
+        senderId: 'agent-sender',
+        receiverId: null,
+        type: 'status',
+        content: `status-${index}`,
+      }))
+
+      const latest = await h.invoke<AgentMessagePage>(IpcChannels.messageListPage, { workflowId: created.workflowId, limit: 2 })
+      expect(latest.messages.map((message) => message.id)).toEqual(persisted.slice(2).map((message) => message.id))
+      expect(latest.hasMore).toBe(true)
+      expect(latest.nextCursor).not.toBeNull()
+
+      const older = await h.invoke<AgentMessagePage>(IpcChannels.messageListPage, {
+        workflowId: created.workflowId,
+        beforeCursor: latest.nextCursor!,
+        limit: 2,
+      })
+      expect(older.messages.map((message) => message.id)).toEqual(persisted.slice(0, 2).map((message) => message.id))
+      expect(older).toMatchObject({ hasMore: false, nextCursor: null })
+      await expectIpcError(h.invoke(IpcChannels.messageListPage, { workflowId: 'missing-workflow' }), 'NOT_FOUND')
+      await expectIpcError(h.invoke(IpcChannels.messageListPage, { workflowId: created.workflowId, limit: 51 }), 'INVALID_ARGUMENT')
     })
 
     it('suggest / accept-suggestion / assign-manual / revoke / list map onto typed assignment events', async () => {

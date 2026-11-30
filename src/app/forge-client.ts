@@ -9,12 +9,14 @@ import type {
   AssignmentPolicy,
   AutoAssignResult,
   AgentMessage,
+  AgentMessagePage,
   CancelPlanningResult,
   CreatePlanCommandRequest,
   CreatePlanCommandResult,
   ForgeEvent,
   PlanReadModel,
   ListAgentMessagesRequest,
+  ListAgentMessagePageRequest,
   ProfileCreateRequest,
   ProfileDuplicateRequest,
   ProfileUpdateRequest,
@@ -178,6 +180,8 @@ export const forgeClient = {
 
   // ---- agent communication -----------------------------------------------
   listMessages: async (request: ListAgentMessagesRequest): Promise<AgentMessage[]> => requireApi('forge:message:list').messages.list(request),
+  listMessagePage: async (request: ListAgentMessagePageRequest): Promise<AgentMessagePage> =>
+    requireApi('forge:message:list-page').messages.listPage(request),
 
   // ---- profiles -----------------------------------------------------------
   listProfiles: async (includeArchived = true): Promise<AgentProfile[]> =>

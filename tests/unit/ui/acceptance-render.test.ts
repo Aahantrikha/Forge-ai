@@ -120,6 +120,13 @@ describe('acceptance states rendered by Forge', () => {
     expect(markup).toMatch(/<div class="row-name">Gemini<\/div>.*?<span class="badge badge-planned">Milestone 5<\/span>/)
   })
 
+  it('describes local SQLite and workspace persistence without claiming it is future work', () => {
+    const markup = renderToStaticMarkup(createElement(SettingsView))
+    expect(markup).toContain('Chat and workflow data are stored locally in SQLite.')
+    expect(markup).toContain('Recent workspace locations are stored on this device.')
+    expect(markup).not.toContain('Preferences storage arrives with SQLite in Milestone 8')
+  })
+
   it('renders an unconfirmed merge when approval history lacks a merge commit', () => {
     fixture.set('int:workflow-1', { status: 'merged', overlaps: [], conflicts: [], mergeOrder: [] })
     fixture.set('merge:workflow-1', { id: 'merge-1', status: 'consumed', mergeCommitSha: null })

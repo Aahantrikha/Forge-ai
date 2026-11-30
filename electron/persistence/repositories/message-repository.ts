@@ -2,6 +2,7 @@ import {
   AgentMessageSchema,
   newId,
   type AgentMessage,
+  type AgentMessagePage as AgentMessageHistoryPage,
   type CreateMessageInput,
 } from '../../../src/shared/domain'
 import type { ForgeDatabase } from '../database'
@@ -20,7 +21,8 @@ interface MessageRow {
 
 interface CursorMessageRow extends MessageRow { cursor: number }
 
-export interface AgentMessagePage {
+/** Worker inbox cursor moves forward; renderer history pages backward from newest. */
+interface AgentMessageInboxPage {
   messages: AgentMessage[]
   cursor: number
   hasMore: boolean
@@ -90,6 +92,29 @@ export class MessageRepository {
     ).map(map)
   }
 
+  /** Newest bounded workflow page, returned in chronological order with a stable rowid cursor. */
+  listWorkflowPage(workflowId: string, beforeCursor?: number, limit = 50): AgentMessageHistoryPage {
+    const boundedLimit = Math.max(1, Math.min(50, Math.floor(limit)))
+    const rows = beforeCursor === undefined
+      ? this.store.db.prepare(`
+          SELECT rowid AS cursor, * FROM agent_messages
+          WHERE workflow_id = ?
+          ORDER BY rowid DESC LIMIT ?
+        `).all(workflowId, boundedLimit + 1) as CursorMessageRow[]
+      : this.store.db.prepare(`
+          SELECT rowid AS cursor, * FROM agent_messages
+          WHERE workflow_id = ? AND rowid < ?
+          ORDER BY rowid DESC LIMIT ?
+        `).all(workflowId, beforeCursor, boundedLimit + 1) as CursorMessageRow[]
+    const hasMore = rows.length > boundedLimit
+    const page = rows.slice(0, boundedLimit)
+    return {
+      messages: page.map(map).reverse(),
+      nextCursor: hasMore && page.length > 0 ? page[page.length - 1].cursor : null,
+      hasMore,
+    }
+  }
+
   listByTask(workflowId: string, taskId: string): AgentMessage[] {
     return (
       this.store.db
@@ -134,7 +159,7 @@ export class MessageRepository {
   }
 
   /** Chronological inbox page; cursor belongs to this agent and workflow only. */
-  listVisiblePage(agentId: string, workflowId: string, cursor = 0, limit = 50): AgentMessagePage {
+  listVisiblePage(agentId: string, workflowId: string, cursor = 0, limit = 50): AgentMessageInboxPage {
     const boundedLimit = Math.max(1, Math.min(50, Math.floor(limit)))
     const rows = this.store.db.prepare(`
       SELECT rowid AS cursor, * FROM agent_messages

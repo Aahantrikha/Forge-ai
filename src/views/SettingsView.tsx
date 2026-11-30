@@ -38,7 +38,7 @@ export function SettingsView() {
     <section className="view" aria-label="Settings">
       <header className="view-header">
         <h1 className="view-title">Settings</h1>
-        <span className="view-sub">Preferences storage arrives with SQLite in Milestone 8</span>
+        <span className="view-sub">Runtime status, provider availability, security, and local storage</span>
       </header>
       <div className="view-body">
         <div className="settings-grid">
