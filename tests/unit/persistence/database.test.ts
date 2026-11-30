@@ -3,10 +3,30 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createForgeContext, disposeForgeContext } from '../../../electron/context'
+import { ForgeDatabase } from '../../../electron/persistence/database'
+import { createSqliteDatabase } from '../../../electron/persistence/sqlite'
 import { MIGRATIONS, TABLES } from '../../../electron/persistence/schema'
 import { withTempContext } from '../../helpers'
 
 describe('SQLite foundation', () => {
+  it('refuses to migrate a database from a newer release and releases its file handle', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-downgrade-'))
+    const file = path.join(dir, 'forge.db')
+    try {
+      const newer = createSqliteDatabase(file)
+      newer.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)')
+      const next = Math.max(...MIGRATIONS.map(migration => migration.version)) + 1
+      newer.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?)').run(next, 'future', 0)
+      newer.close()
+      const original = fs.readFileSync(file)
+      expect(() => new ForgeDatabase(file)).toThrow('Open it with a newer version of Forge AI')
+      expect(fs.readFileSync(file).equals(original)).toBe(true)
+      expect(fs.readdirSync(dir)).toEqual(['forge.db'])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('creates all domain tables and records the migration', () => {
     withTempContext(({ database }) => {
       const names = (
