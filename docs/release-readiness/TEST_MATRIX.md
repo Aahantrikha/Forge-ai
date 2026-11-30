@@ -6,6 +6,15 @@ This matrix distinguishes checks on `main` from checks on the delivery candidate
 
 | Gate | Scope / command | Result | Evidence / limitation |
 |---|---|---|---|
+| Live three-worker workflow | Isolated Windows OpenCode free-model test, `FORGE_REAL_PIPELINE_TASK_COUNT=3` | Passed | Distinct workers, independent reviews, exact merged bytes, 134.9 seconds. The native confirmations were supplied by the test. |
+| Populated installed restart | Two packaged launches and graceful exits, scripted three-task disposable profile | Passed | SQLite integrity, completed task and attempt IDs, waiting workflow status and integration commit matched before and after both launches. |
+| Installed one-worker acceptance | Windows package at `217b452`, real project picker and native approvals | Rejected | The file and model review passed. The approved verification profile could not run. The app retried the worker and hid the command refusal reason. Client did not approve a merge. |
+| Preserve work after verifier refusal | `full-pipeline.test.ts`, corrected profile approved through IPC | Passed | Two held verification runs and one pass on the same successful worker attempt. The workflow reached integration. |
+| Live two-worker workflow | Isolated Windows `real-pipeline.test.ts`, OpenCode DeepSeek V4.1 Flash Free | Passed, one live case | Two independent file changes passed automated verification and separate model review. Merge produced commit `64c4254` in the disposable repository. Native confirmation responses were scripted. |
+| Branded unpacked package | `7e0de88`, Electron 45.5.0, Windows x64 | Passed | All seven source ICO frame payloads (16–256 px) were found in the executable. The PNG in the renderer ASAR matched the source. |
+| Filesystem links on Linux | Node 24 Debian container, `3f8dacd`, unprivileged UID | Passed, 57/57 | Clean locked install. Forge tools and path guard ran with link support. Windows reparse behavior remains a separate check. |
+| Updated Windows suite | `7e0de88` with fixture generator present but gated | Passed | JSON runner reported 1,230 passed, 20 pending and zero failed before the database downgrade guard. |
+| Database version rollback | `3fb74ce`, six persistence suites | Passed, 27/27 | The older app rejected a newer database before changing its bytes or adding journal files. Existing migration and reopen tests passed. |
 | Corrected candidate full suite | Vitest 4.1.12 after renderer-origin fix | Passed | 97 files passed, 6 skipped; 1,225 passed, 19 skipped (1,247 total), 324.52 seconds. |
 | Renderer-origin guard | `renderer-target` unit tests and installed-package launch | Passed, 7/7 + runtime | With `VITE_DEV_SERVER_URL=http://127.0.0.1:9` and a fresh isolated `FORGE_USER_DATA_DIR`, `electron-debug.log` recorded `Loading file: ...app.asar/dist/index.html` and `did-finish-load`. Independent Security and Client Acceptance review is pending. |
 | Frontend timeline acceptance | Renderer UI suite | Passed, 13 files / 196 tests | Timeline pages workflow messages, keeps DB order, labels cross-task rows, and remounts on workflow changes. |
@@ -59,7 +68,7 @@ This matrix distinguishes checks on `main` from checks on the delivery candidate
 | Workspace recent-path restart persistence | `npx vitest run tests/integration/workspace/workspace.test.ts --reporter=dot` | Passed, 10/10 | A new `WorkspaceService` instance reloads the selected existing directory from `recent-workspaces.json`; this verifies service restart persistence. Installed-app UI restoration after process restart is still under manual acceptance. |
 | Installed workspace restore after restart | Clean ACL NSIS install + isolated profile + disposable workspace | Passed (client acceptance) | Recent Projects showed the saved path after app restart; selecting it restored the active workspace with 1 file. The path is stored in `recent-workspaces.json`, not the SQLite `projects` table. History showed the expected empty state. No provider call was made; populated chat-history restart is unverified. |
 | Restart and recovery | Isolated app/profile | Pending | Confirm workflow recovery and no orphan processes. |
-| Real-model pipeline | Gated `real-pipeline.test.ts` | Pending | Requires provider authorization/credentials and may use quota. |
+| Real-model pipeline | Gated `real-pipeline.test.ts` | Passed on free model | See the Windows two-worker and three-worker results above. |
 | Main baseline typecheck | `npx tsc --noEmit` at `ccecb6a` | Passed | Historical baseline only; not candidate evidence. |
 | Main baseline lint | `npm run lint` at `ccecb6a` | Passed | Historical baseline only; not candidate evidence. |
 | Main baseline focused command-policy test | `tests/unit/security/command-policy.test.ts` | Passed, 11/11 | Short temp path used to avoid Windows sandbox path-length issue. |

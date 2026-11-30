@@ -1,28 +1,16 @@
 # Production readiness decision
 
-## Decision
+**Hold the Windows release.** The installed package at `217b452` has an installer file-ownership defect and failed end-to-end client acceptance. Fixes through `cabfce3` need independent verification together in a new Windows candidate.
 
-**Not production-ready.** The current candidate's NSIS installer installs and renders the bundled UI; Client Acceptance verified key empty states and runtime settings. A provider-free backend end-to-end workflow and restart-recovery test passed, but the equivalent installed-app workflow, upgrade/uninstall, signing, and live-provider acceptance have not been completed.
-
-### 2026-11-30 acceptance delta
-
-The security-fixed candidate was rebuilt from `217b452` as `release/candidate-security-20261130` and installed at `work/candidate-security-installed-20261130`. Independent Security review confirmed packaged main/preload hashes match the current build, packaged renderer selection is locked to the bundled file, and `ALL APPLICATION PACKAGES` has inherited read/execute access. Client Acceptance confirmed the exact installed app loaded `app.asar/dist/index.html` and inspected Settings, Projects, Chat, Task Detail, and Approvals. The initial UI inspection showed a pre-existing Recent Project; a second launch used a fresh profile and `VITE_DEV_SERVER_URL=http://127.0.0.1:9`, loaded the bundled renderer, and passed clean-profile UI inspection. The app and installer are unsigned and use the default Electron icon.
-
-Windows install ACL repair was added to NSIS: reset inherited ACLs under `$INSTDIR`, then grant `ALL APPLICATION PACKAGES` read/execute recursively; abort installation on failure. The fresh NSIS install launches with the Chromium sandbox intact. The isolated app logged renderer `did-finish-load`; Client Acceptance verified the preload-backed security state and confirmed Recent Projects/active workspace restore after process restart (`recent-workspaces.json`). History shows its empty state; populated-session persistence remains unverified because no provider request was made. Stale UI copy was corrected to distinguish local SQLite chat/workflow data from recent workspace file storage. Backend review confirms direct Codex App Server and Gemini/Antigravity adapters are absent; Settings correctly reports OpenCode as Available and the others as planned. Full workflows remain unaccepted. Real-provider use, workflow recovery, multi-agent scenarios, upgrade/uninstall, signing and branding remain open.
-
-## Gate status
-
-| Gate | Status | Required evidence |
+| Gate | Evidence | Still required |
 |---|---|---|
-| A — Application stability | Partial | Packaged UI loads in the security-fixed install; verify hostile-env behavior, graceful shutdown, workflow persistence and recovery. |
-| B — Complete product workflows | Partial | Provider-free backend end-to-end test covers plan through report, including assignment, execution, QA, integration, merge approval, and recovery. Exercise the equivalent installed-app UI workflow; live-provider acceptance is a separate gated decision. |
-| C — Multi-agent reliability | Open | Worker send/read tools, task timeline, active-turn handoff, cross-task broadcasts, inbox pagination, and terminal-recipient rejection are integrated through `8d7abc2`. Verify supported concurrency levels, dependency ordering, cancellation, retry, conflict and recovery in the installed app. |
-| D — Security | Partial; adversarial matrix open | Hard-link and opened-handle identity checks are integrated; latest full suite passes, including process-tree cleanup cases with explicit denial reporting. Packaged origin fix passed independent source/artifact review and hostile-env installed launch. Symlink/reparse-point cases remain. Do not claim OS sandboxing. |
-| E — Data integrity and recovery | Partial | Provider-free restart-mid-execution test confirms interrupted-attempt recovery in the pipeline harness. Packaged workflow recovery and data-preservation acceptance remain open. |
-| F — User experience | Partial | Client Acceptance verified Settings and key empty states on the packaged candidate. Exercise real UI/backend workflows and task history independently. |
-| G — Performance and resources | Open | Measure responsiveness, bounded process count, cancellation, memory, logs, and long-running model failures. |
-| H — Windows distribution | Partial | NSIS packaging, install, bundled renderer launch, and package ACL verification pass. Verify fresh-profile run, workflow, restart/recovery, upgrade/uninstall, icon, and signing. |
+| Application stability | The installed app started with an isolated profile, ignored a hostile dev-server setting and restored the saved project after restart. | Repeat startup, graceful exit and background-process checks on the corrected installation. |
+| Complete workflow | Two-worker and three-worker real OpenCode runs completed through approved Git integration using scripted confirmations. Client Acceptance used the installed UI to reach the actual diff and independent review. | Complete the installed journey with native approval, merge and delivery report. |
+| Multi-agent reliability | Three distinct workers produced three exact file changes. Each had a separate reviewing agent. Automated coverage includes dependent tasks, conflict, cancellation, retries and recovery. | Independent QA review of the integrated candidate, including the incompatible assignment discovered in the installed app. |
+| Security | Packaged renderer origin and preload checks passed on the older build. The mediator rejected two native tool requests in the successful three-worker test. Linux link tests passed 57/57. | Review and exercise Windows installer destination checks, owned-file removal and upgrade handling. Review the combined changes before sign-off. |
+| Integrity and recovery | Automated workflow restart recovery and future database schema refusal passed. A refused verification command can now be corrected without discarding the worker commit. | Inspect populated state across a packaged restart and a versioned upgrade. |
+| User experience | Client Acceptance confirmed the exact file and diff. It rejected a workflow that approved an unusable verifier and later hid the refusal reason. | Retest the corrected verification feedback, permission preflight and report in the installed app. |
+| Performance and resources | The three-worker workflow finished in 134.9 seconds. The installed desktop app had six processes in 24 samples over roughly two minutes. Logging rotation and concurrency bounds have automated coverage. | Inspect longer-running resource use and confirm process cleanup on the final candidate. |
+| Windows distribution | A branded unpacked build passed executable-icon and renderer-asset checks. | Native fresh install, launch, upgrade, retained user data and scoped uninstall of the corrected package. Document signing status in the release decision. |
 
-## Release rule
-
-Do not call the product production-ready or identify a final release commit until all required gates have evidence, P0/P1 issues are closed, QA/security/client acceptance independently accept the candidate, and Windows packaging and isolated installed-app launch succeed. Preserve `main`; merge, push, or publish only after the Business Owner's required approval.
+Internal tests use disposable project repositories and profiles. Public distribution would require the owner's publication decision and signing credentials for a trusted publisher. The lead will record the exact candidate revision and the independent security, QA and client decisions in the [production checkpoint](PRODUCTION_READINESS_CHECKPOINT.md).
