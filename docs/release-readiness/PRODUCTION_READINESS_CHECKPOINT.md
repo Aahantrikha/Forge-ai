@@ -6,7 +6,7 @@ Updated: 2026-11-30
 
 - Candidate branch: `forge/business-owner-delivery-2026-11-29`
 - Candidate worktree: `work/ForgeAI-delivery`
-- Last commit: `217b452 fix: lock packaged renderer to bundled origin`.
+- Current branch HEAD: `b0b824b docs: update Forge AI release readiness evidence`; latest code commit: `217b452 fix: lock packaged renderer to bundled origin` (the reviewed installer was built from this code commit).
 - `main` remains untouched. No merge, push, publication, or provider/API call has occurred.
 - Production readiness: **NOT READY**. A fresh installer exists and the visible app was accepted on the security-fixed package, but adversarial runtime, end-to-end workflow, upgrade/uninstall, signing, and provider acceptance remain open.
 

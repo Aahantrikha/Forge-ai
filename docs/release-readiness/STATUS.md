@@ -3,7 +3,7 @@
 **Status: NOT PRODUCTION READY.** This is an active release candidate, not a completed production release.
 
 - Branch: `forge/business-owner-delivery-2026-11-29`
-- Candidate revision: `217b452`; readiness documents are being reconciled with current package evidence. An untracked `.test-temp/` directory is present and must not be committed.
+- Candidate branch HEAD: `b0b824b` (release-readiness documentation); latest code revision: `217b452`. An untracked `.test-temp/` directory is present and must not be committed.
 - Release objective: complete and independently verify an installable, stable Windows desktop release while preserving `main`.
 - Data safety: test databases use temporary directories; never test against `%APPDATA%\Forge AI\forge.db`.
 - Release/publish policy: no merge to `main`, remote push, public release, paid model use, or irreversible operation without the Business Owner's required approval.
