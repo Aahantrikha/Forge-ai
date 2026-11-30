@@ -31,6 +31,7 @@ import { registerApprovalPrompts } from './ipc/approval-routing'
 import { DefaultModelSettings } from './ipc/default-model-settings'
 import { registerPipelineIpc } from './ipc/pipeline-ipc'
 import { resolveUserDataOverride } from './ipc/user-data'
+import { resolveRendererTarget } from './security/renderer-target'
 import { createPipelineServices } from './orchestration/workflow-services'
 import { OpencodeReviewer, type ReviewerAdapter } from './verification/opencode-reviewer'
 import type { AgentEvent } from '../src/shared/agent'
@@ -75,8 +76,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 //
 process.env.APP_ROOT = path.join(__dirname, '..')
 
-// 🚧 Use ['ENV_NAME'] avoid vite:define plugin - Vite@2.x
-export const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
+// Packaged apps must never load a renderer URL from process environment. The
+// preload bridge has privileged IPC access, so only unpackaged loopback dev
+// servers may be selected here.
+const rendererTarget = resolveRendererTarget(app.isPackaged, process.env['VITE_DEV_SERVER_URL'])
+export const VITE_DEV_SERVER_URL = rendererTarget.kind === 'dev-server' ? rendererTarget.url : undefined
 const isDevelopment = !!VITE_DEV_SERVER_URL
 export const MAIN_DIST = path.join(process.env.APP_ROOT, 'dist-electron')
 export const RENDERER_DIST = path.join(process.env.APP_ROOT, 'dist')
@@ -707,9 +711,9 @@ function createWindow() {
     debugLog(`webContents did-fail-load: ${errorCode} - ${errorDescription}`)
   })
 
-  if (VITE_DEV_SERVER_URL) {
-    debugLog(`Loading dev URL: ${VITE_DEV_SERVER_URL}`)
-    win.loadURL(VITE_DEV_SERVER_URL)
+  if (rendererTarget.kind === 'dev-server') {
+    debugLog(`Loading dev URL: ${rendererTarget.url}`)
+    win.loadURL(rendererTarget.url)
   } else {
     debugLog(`Loading file: ${path.join(RENDERER_DIST, 'index.html')}`)
     win.loadFile(path.join(RENDERER_DIST, 'index.html'))
