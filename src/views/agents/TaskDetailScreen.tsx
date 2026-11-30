@@ -280,7 +280,7 @@ export function ChecksTable({ checks }: { checks: CheckView[] }) {
           <th>Command</th>
           <th>Exit</th>
           <th>Duration</th>
-          <th>Output excerpt</th>
+          <th>Output / details</th>
         </tr>
       </thead>
       <tbody>

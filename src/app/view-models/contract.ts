@@ -266,6 +266,10 @@ function commandText(details: Rec): string | null {
 export function normalizeCheck(value: unknown): CheckView {
   const source = rec(value)
   const details = rec(source.details)
+  const savedDiagnostics = [
+    str(details, 'error') ? `Error: ${str(details, 'error')}` : null,
+    str(details, 'reason') ? `Reason: ${str(details, 'reason')}` : null,
+  ].filter((item): item is string => item !== null)
   return {
     id: str(source, 'id') ?? '',
     kind: str(source, 'kind'),
@@ -274,7 +278,10 @@ export function normalizeCheck(value: unknown): CheckView {
     command: commandText(source) ?? commandText(details),
     exitCode: num(source, 'exitCode'),
     durationMs: num(source, 'durationMs'),
-    outputExcerpt: str(source, 'outputExcerpt', 'output') ?? str(details, 'outputExcerpt', 'excerpt', 'output', 'message'),
+    outputExcerpt:
+      str(source, 'outputExcerpt', 'output') ??
+      str(details, 'outputExcerpt', 'excerpt', 'output', 'message') ??
+      (savedDiagnostics.length > 0 ? savedDiagnostics.join('\n') : null),
   }
 }
 
