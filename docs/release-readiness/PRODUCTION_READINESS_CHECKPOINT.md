@@ -19,7 +19,7 @@ Updated: 2026-11-30
 - Added a concurrent sibling recovery regression.
 - Removed a stale Settings header claim about future SQLite preferences storage.
 - Independent security review found no confirmed paging bypass. Focused security coverage: 77 passed/1 skipped; paging review: 34/34 and IPC validation: 10/10.
-- A later package review found a release-blocking origin flaw: the packaged app could honor `VITE_DEV_SERVER_URL` and load a remote initial page with the privileged preload. Source mitigation now forces packaged builds to the bundled file and permits only credential-free loopback HTTP in unpackaged development. Security Engineer independently reviewed source and the corrected package with no gap found. Seven focused tests, TypeScript, ESLint, diff check, and the corrected full suite passed. The hostile-environment runtime check is still open.
+- A later package review found a release-blocking origin flaw: the packaged app could honor `VITE_DEV_SERVER_URL` and load a remote initial page with the privileged preload. Source mitigation now forces packaged builds to the bundled file and permits only credential-free loopback HTTP in unpackaged development. Security Engineer independently reviewed source, package, and the hostile-environment runtime log with no code gap found. Seven focused tests, TypeScript, ESLint, diff check, and the corrected full suite passed.
 - Client Acceptance previously confirmed the pre-fix candidate launches and identified a stale Settings persistence claim; that copy has since been fixed and a regression added. The separate acceptance evidence for the corrected candidate is below.
 
 ## Latest package and client acceptance — 2026-11-30
@@ -28,7 +28,7 @@ Updated: 2026-11-30
 - Security Engineer confirmed the installed packaged `main.js` and `preload.mjs` hashes match the current build. Packaged startup selects the bundled renderer; Electron sandbox and context isolation are enabled; Node integration is disabled; the preload exposes the typed `forgeAI` bridge. `ALL APPLICATION PACKAGES` has inherited read/execute access on the installed tree and bundled OpenCode executable.
 - Client Acceptance used the actual installed executable and confirmed the renderer loaded from the packaged `resources/app.asar/dist/index.html`. Settings showed the runtime security posture and accurate local persistence copy. Projects, Chat, Task Detail, and Approvals showed clear prerequisites and empty states; no provider was invoked and no workflow was created.
 - `Get-AuthenticodeSignature` reports the app executable `NotSigned`; the installer is unsigned as well. The current installer also uses the default Electron icon.
-- The malicious-environment runtime check (`VITE_DEV_SERVER_URL=http://127.0.0.1:9`) is **not verified**. Artifact/source review and seven helper tests support the mitigation, but there is no launch log proving the packaged process ignored that injected variable. The acceptance launch also showed an existing Recent Project, so treat the UI run as read-only acceptance rather than clean-profile acceptance.
+- The malicious-environment runtime check (`VITE_DEV_SERVER_URL=http://127.0.0.1:9`) passed against the exact installed candidate using a new `FORGE_USER_DATA_DIR` under `fai-temp/candidate-security-hostile-profile-20261130`. `electron-debug.log` records `Loading file: ...app.asar/dist/index.html` and `webContents did-finish-load`; no dev-server URL was loaded. The profile contains a newly initialized isolated `forge.db`. Security independently confirmed the log and profile isolation; Client Acceptance confirmed fresh empty-state rendering with no recent projects or load error.
 - Frontend Engineer review found no additional UI defect; the UI suite passed 13 files / 196 tests. Backend Engineer is continuing its assigned release/backend review.
 
 ## Verification
@@ -44,12 +44,12 @@ Updated: 2026-11-30
 
 - Backend Engineer: full pipeline file passed 11/11 and test fixture isolation is fixed.
 - Frontend Engineer: bounded timeline, Settings copy, and final UI review completed.
-- Security Engineer: independently reviewed the packaged security-fixed artifact; no code gap found. Runtime hostile-environment launch evidence remains open.
+- Security Engineer: independently reviewed the packaged security-fixed artifact and hostile-environment runtime log; no code gap found. Signing/trusted-publisher verification remains open.
 - Client Acceptance: partial acceptance of the exact security-fixed install completed; a disposable end-to-end workflow fixture is still needed.
 
 ## Next exact actions
 
-1. Run the packaged-origin hostile-environment launch in a fresh isolated user-data profile and capture logs showing `loadFile` of bundled `dist/index.html`, even with `VITE_DEV_SERVER_URL=http://127.0.0.1:9` set. Do not use the existing Recent Project.
+1. Complete independent Security review of the clean-profile hostile-environment launch.
 2. Create or prepare a disposable local workflow fixture and verify plan, assignment, execution, timeline, approval, recovery, and integration behavior without contacting a paid/live provider unless its credential and cost are explicitly authorized.
 3. Verify upgrade/uninstall, installer metadata, and code-signing/distribution requirements; the current build is unsigned and uses the default icon.
 4. Continue independent Backend, Security, Frontend, and Client Acceptance review as each gate becomes actionable. Preserve `main`; do not merge or publish without owner approval.
