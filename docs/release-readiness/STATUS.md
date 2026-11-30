@@ -12,7 +12,7 @@
 
 NSIS now runs a `customInstall` ACL repair: reset stale inherited ACLs on the installed tree, then grant `ALL APPLICATION PACKAGES` read/execute recursively. A fresh installer build and isolated silent install passed. Earlier installs with only an additive grant continued to fail; the reset-and-regrant install opened the app with a `Forge AI` window and logged `webContents did-finish-load`. Client Acceptance inspected the renderer and navigated to Settings; the preload bridge populated Electron version, IPC count, and security settings. Context isolation and renderer sandbox were enabled, Node integration disabled, and IPC whitelist enforced.
 
-Interactive acceptance is still incomplete. The client agent reported the visible UI explicitly marks persistence, agent/workspace settings, OpenAI Codex, and Gemini as later/planned capabilities. OpenAI/Gemini provider workflow, core delivery workflow, restart/recovery, upgrade/uninstall, and real provider execution remain unverified. The installer is unsigned and still uses Electron's default app icon. The candidate is not production-ready.
+Interactive acceptance is still incomplete. The UI's stale copy incorrectly described local persistence/history as future work; that copy now reflects implemented SQLite-backed projects, conversations, messages, sessions and settings. OpenAI Codex and Gemini integrations remain planned in the UI and are not implemented. Core delivery workflow, restart/recovery, upgrade/uninstall, and real provider execution remain unverified. The installer is unsigned and still uses Electron's default app icon. The candidate is not production-ready.
 
 ## Current assessment
 

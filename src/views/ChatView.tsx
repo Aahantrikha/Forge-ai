@@ -732,7 +732,7 @@ export function ChatSidebar({ onNewChat, activeSession, newChatDisabled = false 
             icon={<ChatIcon size={26} />}
             title="Session Active"
             body="Sessions are live and stream directly through the OpenCode TypeScript SDK."
-            hint="Multi-session persistence & history list arrive in Milestone 8 (SQLite)."
+            hint="Chats are stored locally and available from History. Additional provider integrations are planned."
           />
         </div>
       </div>

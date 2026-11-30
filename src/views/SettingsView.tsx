@@ -113,9 +113,8 @@ export function SettingsView() {
           <div className="panel">
             <h2 className="settings-section-title">Persistence</h2>
             <div className="callout callout-neutral">
-              <DatabaseIcon size={14} /> SQLite storage for projects, conversations, messages, agent sessions and
-              settings arrives in Milestone 8. No data is stored in this milestone, and no credentials are ever
-              hardcoded.
+              <DatabaseIcon size={14} /> Projects, conversations, messages, agent sessions and settings are stored
+              locally in SQLite. Provider credentials are managed separately and are not shown here.
             </div>
           </div>
         </div>
@@ -168,7 +167,7 @@ function EmptyStateSettings() {
       <div className="empty-icon"><ForgeMark size={26} /></div>
       <h3>Forge AI</h3>
       <p>Local-first, open-source desktop AI coding environment for Windows.</p>
-      <p className="empty-hint">Agent, workspace and persistence settings appear in later milestones.</p>
+      <p className="empty-hint">OpenCode is available. OpenAI Codex and Gemini integrations are planned.</p>
     </div>
   )
 }
