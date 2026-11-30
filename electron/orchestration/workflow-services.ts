@@ -15,7 +15,7 @@ import { VerificationProfileService } from '../verification/verification-profile
 import { VerificationService } from '../verification/verification-service'
 import type { ModelCatalog, ModelRef, ModelSessionLookup, SessionSecurityMonitor, TaskAgentRuntime } from './agent-task-executor'
 import { createAssignmentEventPublisher } from './assignment-event-bridge'
-import { CreatePlanCommand, type PlannerGateway } from './create-plan-command'
+import { CreatePlanCommand, type CreatePlanCommandOptions, type PlannerGateway } from './create-plan-command'
 import { createExecutionServices, type ExecutionServices, type ExecutionWiringDeps } from './execution-wiring'
 import type { HumanConfirmation } from './human-confirmation'
 import { attemptResultSource, PipelineCoordinator } from './pipeline-coordinator'
@@ -30,7 +30,7 @@ export interface WorkflowServicesOptions {
   gateway: PlannerGateway
   /** Main-owned native confirmation (production: Electron dialog on the main window). */
   confirmation: HumanConfirmation
-  plannerModelId?: string
+  plannerModelId?: CreatePlanCommandOptions['plannerModelId']
   planningTimeoutMs?: number
   planningConfig?: PlanningConfig
   approvalTtlMs?: number

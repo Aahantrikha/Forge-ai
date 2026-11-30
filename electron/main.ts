@@ -250,22 +250,21 @@ const pipelineServices = createPipelineServices({
   context: forge,
   gateway: modelGateway,
   confirmation: humanConfirmation,
+  plannerModelId: () => defaultModelSettings.getOpenCodeModelId(),
   runtime: agentRuntime,
   models: modelGateway,
   worktreeManager,
   execution: localExecutionService,
   approvals: approvalService,
   reviewer: {
-    // The reviewer uses the current default model when it is an OpenCode model (read per review).
     review: (request) => {
-      const model = defaultModelSettings.get()
       return new OpencodeReviewer({
         adapter: reviewerAdapter,
         subscribe: (listener) => {
           reviewerListeners.add(listener)
           return () => reviewerListeners.delete(listener)
         },
-        ...(model.providerId === 'opencode' ? { modelId: model.modelId } : {}),
+        modelId: defaultModelSettings.getOpenCodeModelId(),
       }).review(request)
     },
   },

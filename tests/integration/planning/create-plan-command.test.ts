@@ -43,6 +43,17 @@ async function createPlan(projectId: string, goal = GOAL): Promise<CreatePlanCom
 }
 
 describe('workflow:create-plan — renderer supplies only { projectId, goal } (BC-1, BC-5)', () => {
+  it('uses the model selected after startup for the new planner session', async () => {
+    await h.dispose()
+    let selected = 'opencode/initial'
+    h = new Harness({ plannerModelId: () => selected })
+    const projectId = await h.registerProject()
+    selected = 'opencode/selected-for-planning'
+    const result = await createPlan(projectId)
+    const session = h.context.database.db.prepare('SELECT model_id FROM model_sessions WHERE workflow_id = ?').get(result.workflowId)
+    expect(session).toMatchObject({ model_id: selected })
+  })
+
   it('rejects any extra field (path, profile, model, limits, workflowId) before doing anything', async () => {
     const projectId = await h.registerProject()
     const extras: Array<Record<string, unknown>> = [

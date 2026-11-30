@@ -56,6 +56,14 @@ export class DefaultModelSettings {
     return { providerId: model.providerId, modelId: model.modelId }
   }
 
+  getOpenCodeModelId(): string {
+    const selected = this.get()
+    if (selected.providerId !== 'opencode') {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Select an OpenCode model in Delivery Settings for planning and review.')
+    }
+    return selected.modelId
+  }
+
   /** True when the user explicitly chose the default model. */
   get isUserSet(): boolean {
     return this.current !== null

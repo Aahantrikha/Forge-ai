@@ -51,8 +51,8 @@ export interface CreatePlanCommandOptions {
   contextBuilder: Pick<ProjectContextBuilder, 'build'>
   materializer: Pick<PlanMaterializationService, 'materialize'>
   planningConfig?: PlanningConfig
-  /** Main-owned planner model (e.g. "opencode/big-pickle"); defaults to the provider default. */
-  plannerModelId?: string
+  /** Read at session creation so a saved model change applies to the next plan. */
+  plannerModelId?: string | (() => string)
   timeoutMs?: number
   logger?: Pick<StructuredLogger, 'info' | 'warn' | 'error'>
   now?: () => number
@@ -221,13 +221,15 @@ export class CreatePlanCommand {
     try {
       this.throwIfCancelled(run, workflow.id)
       // Step 3: always a NEW planner session (persisted planner sessions are never resumed).
+      const configured = this.options.plannerModelId
+      const modelId = typeof configured === 'function' ? configured() : configured
       const sessionOptions: GatewayCreateSessionOptions = {
         providerId: PLANNER_PROVIDER,
         executionProfile: PLANNER_EXECUTION_PROFILE,
         workspacePath: root,
         workflowId: workflow.id,
         title: `Forge planner ${workflow.id}`,
-        ...(this.options.plannerModelId ? { modelId: this.options.plannerModelId } : {}),
+        ...(modelId ? { modelId } : {}),
       }
       const session = await this.options.gateway.createSession(sessionOptions)
       sessionId = session.id

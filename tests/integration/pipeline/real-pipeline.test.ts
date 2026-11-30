@@ -134,7 +134,7 @@ describe.skipIf(!live)('W-5 REAL pipeline (real OpenCode + real model: planner, 
       context,
       gateway,
       confirmation,
-      plannerModelId: MODEL,
+      plannerModelId: () => settings.getOpenCodeModelId(),
       planningTimeoutMs: 240_000,
       runtime,
       models: gateway,
@@ -190,6 +190,8 @@ describe.skipIf(!live)('W-5 REAL pipeline (real OpenCode + real model: planner, 
       const project = await invoke<ProjectView>(IpcChannels.projectRegister)
       const created = await invoke<CreatePlanCommandResult>(IpcChannels.workflowCreatePlan, { projectId: project.id, goal: GOAL })
       workflowId = created.workflowId
+      const planner = context.database.db.prepare('SELECT model_id FROM model_sessions WHERE workflow_id = ? AND agent_id IS NULL').get(workflowId)
+      expect(planner).toMatchObject({ model_id: MODEL })
       const plan = await invoke<PlanReadModel>(IpcChannels.workflowGetPlan, { workflowId })
       outcome.plan = plan.tasks.map((task) => ({ title: task.title, fileOwnership: task.fileOwnership, dependencies: task.dependencies }))
       const profile = await invoke<AgentProfile>(IpcChannels.profileCreate, {

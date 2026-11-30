@@ -121,7 +121,7 @@ export class Harness {
   responder: Responder | null = null
   pickedDirectory: string | null = null
 
-  constructor(options: { approvalTtlMs?: number; planningTimeoutMs?: number } = {}) {
+  constructor(options: { approvalTtlMs?: number; planningTimeoutMs?: number; plannerModelId?: () => string } = {}) {
     this.base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-bc-')))
     this.repo = path.join(this.base, 'repo')
     this.headCommit = initRepository(this.repo)
@@ -158,6 +158,7 @@ export class Harness {
     this.services = createWorkflowServices({
       context: this.context,
       gateway: this.gateway,
+      plannerModelId: options.plannerModelId,
       confirmation: {
         confirm: async (request) => {
           this.confirmations.push(request)

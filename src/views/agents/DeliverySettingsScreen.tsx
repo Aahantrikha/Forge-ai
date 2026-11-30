@@ -226,7 +226,7 @@ function DefaultModelSection() {
 
   return (
     <Section title="Default model">
-      <p className="ag-muted ag-small">Used by agent profiles set to “App default”. The list comes live from the model gateway.</p>
+      <p className="ag-muted ag-small">Used for new plans, independent reviews, and agent profiles set to “App default”.</p>
       <ErrorBanner error={current.error} />
       <ErrorBanner error={action.error} onDismiss={() => action.setError(null)} />
       {current.data && currentDescription ? (
