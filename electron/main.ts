@@ -85,7 +85,7 @@ const isDevelopment = !!VITE_DEV_SERVER_URL
 export const MAIN_DIST = path.join(process.env.APP_ROOT, 'dist-electron')
 export const RENDERER_DIST = path.join(process.env.APP_ROOT, 'dist')
 
-process.env.VITE_PUBLIC = path.join(process.env.APP_ROOT, 'public')
+process.env.VITE_PUBLIC = isDevelopment ? path.join(process.env.APP_ROOT, 'public') : RENDERER_DIST
 
 /**
  * Security posture (Forge AI spec §9), configured ONCE and reported verbatim
@@ -664,7 +664,7 @@ function setupApplicationMenu() {
 
 function createWindow() {
   debugLog('createWindow called')
-  const iconPath = path.join(process.env.APP_ROOT, 'public', 'forge.svg')
+  const iconPath = path.join(process.env.VITE_PUBLIC, 'forge.png')
 
   // Keep native OS window frame intact — frame: true provides native OS window controls
   win = new BrowserWindow({
