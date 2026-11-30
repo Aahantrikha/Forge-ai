@@ -50,6 +50,30 @@ describe('SQLite foundation', () => {
     })
   })
 
+  it('normalizes deferred foreign-key errors raised by COMMIT and rolls the transaction back', () => {
+    withTempContext(({ database }) => {
+      database.db.exec(`
+        CREATE TABLE transaction_parent_probe (id TEXT PRIMARY KEY);
+        CREATE TABLE transaction_child_probe (
+          parent_id TEXT REFERENCES transaction_parent_probe(id) DEFERRABLE INITIALLY DEFERRED
+        );
+      `)
+
+      let caught: unknown
+      try {
+        database.transaction(() => {
+          database.db.prepare('INSERT INTO transaction_child_probe (parent_id) VALUES (?)').run('missing-parent')
+        })
+      } catch (error) {
+        caught = error
+      }
+
+      expect(caught).toMatchObject({ code: 'SQLITE_CONSTRAINT_FOREIGNKEY', errcode: 787 })
+      expect(database.db.inTransaction).toBe(false)
+      expect(database.db.prepare('SELECT * FROM transaction_child_probe').all()).toEqual([])
+    })
+  })
+
   it('keeps an immediate outer transaction after a nested rollback', () => {
     withTempContext(({ database }) => {
       database.db.exec('CREATE TABLE transaction_probe (value TEXT NOT NULL)')

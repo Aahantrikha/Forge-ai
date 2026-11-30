@@ -8,6 +8,12 @@
 - Data safety: test databases use temporary directories; never test against `%APPDATA%\Forge AI\forge.db`.
 - Release/publish policy: no merge to `main`, remote push, public release, paid model use, or irreversible operation without the Business Owner's required approval.
 
+## Latest acceptance update — 2026-11-30
+
+NSIS now runs a `customInstall` ACL repair: reset stale inherited ACLs on the installed tree, then grant `ALL APPLICATION PACKAGES` read/execute recursively. A fresh installer build and isolated silent install passed. Earlier installs with only an additive grant continued to fail; the reset-and-regrant install opened the app with a `Forge AI` window and logged `webContents did-finish-load`. Client Acceptance inspected the renderer and navigated to Settings; the preload bridge populated Electron version, IPC count, and security settings. Context isolation and renderer sandbox were enabled, Node integration disabled, and IPC whitelist enforced.
+
+Interactive acceptance is still incomplete. The client agent reported the visible UI explicitly marks persistence, agent/workspace settings, OpenAI Codex, and Gemini as later/planned capabilities. OpenAI/Gemini provider workflow, core delivery workflow, restart/recovery, upgrade/uninstall, and real provider execution remain unverified. The installer is unsigned and still uses Electron's default app icon. The candidate is not production-ready.
+
 ## Current assessment
 
 The candidate contains the supervised workflow UI and backend, OpenCode hardening, worktree execution, verification and integration controls. Independent source reviews previously found no obvious OpenCode tool bypass and considered the UI a coherent MVP candidate. They did not establish real-model end-to-end acceptance, three-agent coordination, installed-app behavior, or production packaging.

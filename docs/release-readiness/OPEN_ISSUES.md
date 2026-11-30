@@ -17,3 +17,9 @@ All items remain open until candidate evidence closes them.
 | P1 | Security tests are not clean in the Codex Windows sandbox | Prior runs hit loopback fetch, symlink/junction, temp cleanup, and child-process termination restrictions. Rerun in a suitable test environment and preserve actual side-effect evidence. |
 | P2 | Signing and public distribution readiness unknown | Inspect packaging output and certificate availability. Do not sign, publish, or claim public distribution readiness without credentials and approval. |
 | P2 | Upgrade/uninstall behavior has not been assessed | Test on a disposable Windows profile after packaging; confirm user data is retained and application paths are correct. |
+
+## Latest acceptance evidence — 2026-11-30
+
+The ACL failure was resolved in an isolated installation by resetting the install tree ACLs and granting `ALL APPLICATION PACKAGES` read/execute recursively. The NSIS `customInstall` hook now performs these steps and aborts if either command fails. A clean installer build and isolated install passed; the app opened, the renderer reached `did-finish-load`, and Client Acceptance navigated to Settings and verified the preload-backed runtime/security values. This closes the launch/preload check only.
+
+Client Acceptance still rejects complete product acceptance: the UI marks persistence and agent/workspace settings as later milestones and OpenAI Codex/Gemini as planned. Core workflow, restart/recovery, multi-agent coordination, real-provider execution, upgrade/uninstall, signing, and final branding remain open. The candidate remains NOT PRODUCTION READY.

@@ -54,22 +54,30 @@ export function createSqliteDatabase(filePath: string): SqliteDatabase {
   const db = new DatabaseSync(filePath)
   let transactionDepth = 0
 
+  function execNormalized(sql: string): void {
+    try { db.exec(sql) } catch (error) { normalizeSqliteError(error) }
+  }
+
   function transaction<T>(fn: () => T): SqliteTransaction<T> {
     function execute(mode: 'DEFERRED' | 'IMMEDIATE' | 'EXCLUSIVE'): T {
       const savepoint = `forge_nested_${transactionDepth}`
       const nested = transactionDepth > 0
-      db.exec(nested ? `SAVEPOINT ${savepoint}` : `BEGIN ${mode}`)
+      execNormalized(nested ? `SAVEPOINT ${savepoint}` : `BEGIN ${mode}`)
       transactionDepth += 1
       try {
         const result = fn()
-        db.exec(nested ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT')
+        execNormalized(nested ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT')
         return result
       } catch (error) {
-        if (nested) {
-          db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`)
-          db.exec(`RELEASE SAVEPOINT ${savepoint}`)
-        } else {
-          db.exec('ROLLBACK')
+        try {
+          if (nested) {
+            db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+            db.exec(`RELEASE SAVEPOINT ${savepoint}`)
+          } else {
+            db.exec('ROLLBACK')
+          }
+        } catch {
+          // A failed rollback must not hide the callback or COMMIT failure.
         }
         throw error
       } finally {

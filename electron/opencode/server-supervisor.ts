@@ -63,12 +63,22 @@ export function resolvePackagedOpencodeBinary(resourcesPath: string, platform: N
   const executable = platform === 'win32' ? 'opencode.exe' : 'opencode'
   try {
     const resourcesRoot = fs.realpathSync.native(path.resolve(resourcesPath))
+    if (platform === 'win32') {
+      // Windows x64 distributions use the baseline binary copied by
+      // electron-builder to resources/opencode. This avoids binding the
+      // installed app to AVX2 support on the machine that built the package.
+      const binary = fs.realpathSync.native(path.join(resourcesRoot, 'opencode', executable))
+      if (!isWithin(resourcesRoot, binary) || !fs.statSync(binary).isFile()) {
+        throw new ForgeErrorImpl('PERMISSION_DENIED', 'Packaged OpenCode executable is outside Forge application resources.')
+      }
+      return binary
+    }
+
     const unpackedRoot = fs.realpathSync.native(path.join(resourcesRoot, 'app.asar.unpacked'))
     const packageRoot = fs.realpathSync.native(path.join(unpackedRoot, 'node_modules', 'opencode-ai'))
     if (!isWithin(resourcesRoot, unpackedRoot) || !isWithin(unpackedRoot, packageRoot)) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'Packaged OpenCode path escaped Forge application resources.')
     }
-
     const binary = fs.realpathSync.native(path.join(packageRoot, 'bin', executable))
     if (!isWithin(packageRoot, binary) || !fs.statSync(binary).isFile()) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'Packaged OpenCode executable is outside its trusted package directory.')

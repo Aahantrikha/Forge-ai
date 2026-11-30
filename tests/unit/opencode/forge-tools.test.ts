@@ -571,7 +571,15 @@ describe('worktree confinement (M5.2-G audit regression)', () => {
       fs.writeFileSync(authorized, 'INSIDE')
       fs.writeFileSync(secret, 'OUTSIDE-SECRET')
       const outsideHandle = fs.openSync(secret, 'r')
-      vi.spyOn(fs, 'openSync').mockReturnValueOnce(outsideHandle)
+      const realOpenSync = fs.openSync
+      vi.spyOn(fs, 'openSync').mockImplementation((requestedPath, flags, mode) => {
+        const requested = path.resolve(String(requestedPath))
+        const expected = path.resolve(authorized)
+        if (process.platform === 'win32' ? requested.toLowerCase() === expected.toLowerCase() : requested === expected) {
+          return outsideHandle
+        }
+        return realOpenSync(requestedPath, flags, mode)
+      })
       try {
         await expect(run('read_file', { path: 'src/authorized.txt' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
       } finally {
@@ -592,7 +600,16 @@ describe('worktree confinement (M5.2-G audit regression)', () => {
       const secret = path.join(outside, 'secret.txt')
       fs.writeFileSync(secret, 'OUTSIDE-SECRET')
       const outsideHandle = fs.openSync(secret, 'r')
-      vi.spyOn(fs, 'openSync').mockReturnValueOnce(outsideHandle)
+      const authorized = path.join(root, 'README.md')
+      const realOpenSync = fs.openSync
+      vi.spyOn(fs, 'openSync').mockImplementation((requestedPath, flags, mode) => {
+        const requested = path.resolve(String(requestedPath))
+        const expected = path.resolve(authorized)
+        if (process.platform === 'win32' ? requested.toLowerCase() === expected.toLowerCase() : requested === expected) {
+          return outsideHandle
+        }
+        return realOpenSync(requestedPath, flags, mode)
+      })
       try {
         expect(await run('search_codebase', { query: 'OUTSIDE-SECRET' })).toBe('No matches.')
       } finally {

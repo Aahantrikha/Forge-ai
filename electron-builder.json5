@@ -23,6 +23,20 @@
     "artifactName": "${productName}-Mac-${version}-Installer.${ext}"
   },
   "win": {
+    "files": [
+      "package.json",
+      "dist",
+      "dist-electron",
+      "!node_modules/opencode-ai/bin/opencode.exe",
+      "!node_modules/opencode-windows-x64/**",
+      "!node_modules/opencode-windows-x64-baseline/**"
+    ],
+    "extraResources": [
+      {
+        "from": "node_modules/opencode-windows-x64-baseline/bin/opencode.exe",
+        "to": "opencode/opencode.exe"
+      }
+    ],
     "target": [
       {
         "target": "nsis",
@@ -37,7 +51,8 @@
     "oneClick": false,
     "perMachine": false,
     "allowToChangeInstallationDirectory": true,
-    "deleteAppDataOnUninstall": false
+    "deleteAppDataOnUninstall": false,
+    "include": "build/nsis-installer.nsh"
   },
   "linux": {
     "target": [

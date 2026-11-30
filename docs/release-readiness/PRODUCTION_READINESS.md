@@ -4,6 +4,10 @@
 
 **Not production-ready.** The candidate is an MVP/release candidate only. NSIS installer generation and a disposable candidate-directory install have succeeded. A usable installed-app launch, real-provider end-to-end run, and production acceptance have not been completed.
 
+### 2026-11-30 acceptance delta
+
+Windows install ACL repair was added to NSIS: reset inherited ACLs under `$INSTDIR`, then grant `ALL APPLICATION PACKAGES` read/execute recursively; abort installation on failure. The fresh NSIS install now launches with the Chromium sandbox intact. The isolated app logged renderer `did-finish-load`; Client Acceptance navigated the live UI to Settings and confirmed the preload-backed security state. This closes the Windows startup/preload gate only. Full workflows remain unaccepted; the visible UI itself marks persistence and workspace/agent settings as later milestones, and OpenAI Codex/Gemini as planned. Real-provider use, restart/recovery, multi-agent scenarios, upgrade/uninstall, signing and branding remain open.
+
 ## Gate status
 
 | Gate | Status | Required evidence |

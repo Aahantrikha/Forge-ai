@@ -40,6 +40,8 @@ This matrix distinguishes checks on `main` from checks on the delivery candidate
 | Electron runtime install | `node node_modules/electron/install.js` | Passed | Electron runtime files downloaded into candidate; candidate-local cache used after default cache rename failed with EPERM. |
 | Production package | `npm run build` | Failed at native rebuild | TypeScript and renderer/main/preload bundle passed; electron-builder could not compile better-sqlite3 for Electron 45.5.0 because no Visual Studio C++ workload is installed. |
 | Clean-profile app launch | Packaged app + `FORGE_USER_DATA_DIR` | Pending | Do not use the normal profile. |
+
+| Candidate NSIS install ACL repair | `electron-builder --win nsis`; install to `work/clean-acl-installed`; isolated launch | Passed for installer, launch and renderer loading | `customInstall` resets the install tree ACLs, then grants `ALL APPLICATION PACKAGES` RX recursively. Fresh install exit 0; process remained alive with title `Forge AI`; `electron-debug.log` recorded `BrowserWindow created` and `webContents did-finish-load`; isolated `forge.db`/logs created; no sandbox fatal. Client Acceptance saw the actual workspace shell, navigated to Settings, and verified preload-backed runtime/security details. Full workflows/restart/provider remain pending. |
 | Restart and recovery | Isolated app/profile | Pending | Confirm workflow recovery and no orphan processes. |
 | Real-model pipeline | Gated `real-pipeline.test.ts` | Pending | Requires provider authorization/credentials and may use quota. |
 | Main baseline typecheck | `npx tsc --noEmit` at `ccecb6a` | Passed | Historical baseline only; not candidate evidence. |
