@@ -6,7 +6,7 @@ Updated: 2026-11-30
 
 - Candidate branch: `forge/business-owner-delivery-2026-11-29`
 - Candidate worktree: `work/ForgeAI-delivery`
-- Current branch HEAD: `b0b824b docs: update Forge AI release readiness evidence`; latest code commit: `217b452 fix: lock packaged renderer to bundled origin` (the reviewed installer was built from this code commit).
+- Latest code commit: `217b452 fix: lock packaged renderer to bundled origin`; all later commits on the delivery branch are release-readiness documentation only. The reviewed installer was built from this code commit.
 - `main` remains untouched. No merge, push, publication, or provider/API call has occurred.
 - Production readiness: **NOT READY**. A fresh installer exists and the visible app was accepted on the security-fixed package, but adversarial runtime, end-to-end workflow, upgrade/uninstall, signing, and provider acceptance remain open.
 
@@ -49,14 +49,13 @@ Updated: 2026-11-30
 
 ## Next exact actions
 
-1. Complete independent Security review of the clean-profile hostile-environment launch.
-2. Create or prepare a disposable local workflow fixture and verify plan, assignment, execution, timeline, approval, recovery, and integration behavior without contacting a paid/live provider unless its credential and cost are explicitly authorized.
-3. Verify upgrade/uninstall, installer metadata, and code-signing/distribution requirements; the current build is unsigned and uses the default icon.
-4. Continue independent Backend, Security, Frontend, and Client Acceptance review as each gate becomes actionable. Preserve `main`; do not merge or publish without owner approval.
-5. Update the checkpoint with each verified result and keep production readiness marked **NOT READY** until all required gates pass.
+1. Evaluate a safe provider-free test path through the installed UI, using the backend fake-runtime coverage as the reference behavior; do not contact paid/live providers.
+2. Verify upgrade/uninstall and user-data retention on a disposable install/profile, plus installer metadata and signing/distribution requirements.
+3. Continue independent Backend, Security, Frontend, and Client Acceptance review as each gate becomes actionable. Preserve `main`; do not merge or publish without owner approval.
+4. Update the checkpoint with each verified result and keep production readiness marked **NOT READY** until all required gates pass.
 
 ## Remaining production gaps
 
 - Direct Codex App Server and Gemini Antigravity provider/auth adapters are not implemented; OpenCode is the only available provider integration.
-- Full end-to-end workflow, multi-agent execution, and live provider run were not exercised; credential availability/cost approval is not assumed.
+- Provider-free backend end-to-end workflow and restart recovery passed selected acceptance tests with fakes; installed UI workflow and live provider run were not exercised. Credential availability/cost approval is not assumed.
 - Signing, upgrade/uninstall behavior, distribution validation, and broader release operations still require verification.

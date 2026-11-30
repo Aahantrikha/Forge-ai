@@ -3,14 +3,14 @@
 **Status: NOT PRODUCTION READY.** This is an active release candidate, not a completed production release.
 
 - Branch: `forge/business-owner-delivery-2026-11-29`
-- Candidate branch HEAD: `b0b824b` (release-readiness documentation); latest code revision: `217b452`. An untracked `.test-temp/` directory is present and must not be committed.
+- Latest code revision: `217b452`; subsequent branch commits are release-readiness documentation only. An untracked `.test-temp/` directory is present and must not be committed.
 - Release objective: complete and independently verify an installable, stable Windows desktop release while preserving `main`.
 - Data safety: test databases use temporary directories; never test against `%APPDATA%\Forge AI\forge.db`.
 - Release/publish policy: no merge to `main`, remote push, public release, paid model use, or irreversible operation without the Business Owner's required approval.
 
 ## Latest acceptance update — 2026-11-30
 
-The current security-fixed installer was built from `217b452` as `release/candidate-security-20261130`, installed at `work/candidate-security-installed-20261130`, and inspected by Security Engineer and Client Acceptance. The packaged main/preload match the build; the renderer loaded from `app.asar/dist/index.html`; Settings and Projects, Chat, Task Detail, and Approvals empty states were accepted. `ALL APPLICATION PACKAGES` has inherited read/execute access. A separate hostile-environment launch using a fresh `FORGE_USER_DATA_DIR` and `VITE_DEV_SERVER_URL=http://127.0.0.1:9` logged the bundled file load and `did-finish-load`; Security verified the isolated database and log, and Client Acceptance confirmed no Recent Projects and no error state. The app and installer are unsigned, and the default Electron icon remains.
+The current security-fixed installer was built from `217b452` as `release/candidate-security-20261130`, installed at `work/candidate-security-installed-20261130`, and inspected by Security Engineer and Client Acceptance. The packaged main/preload match the build; the renderer loaded from `app.asar/dist/index.html`; Settings and Projects, Chat, Task Detail, and Approvals empty states were accepted. `ALL APPLICATION PACKAGES` has inherited read/execute access. A hostile-environment launch using a fresh `FORGE_USER_DATA_DIR` logged the bundled file load and `did-finish-load`; Security verified the isolated database and log, and Client Acceptance confirmed no Recent Projects and no error state. Backend's provider-free workflow and restart-recovery acceptance tests passed 2 selected cases. The app and installer are unsigned, and the default Electron icon remains; installed-app workflow is still unverified.
 
 NSIS now runs a `customInstall` ACL repair: reset stale inherited ACLs on the installed tree, then grant `ALL APPLICATION PACKAGES` read/execute recursively. A fresh installer build and isolated silent install passed. Earlier installs with only an additive grant continued to fail; the reset-and-regrant install opened the app with a `Forge AI` window and logged `webContents did-finish-load`. Client Acceptance inspected the renderer and navigated to Settings; the preload bridge populated Electron version, IPC count, and security settings. Context isolation and renderer sandbox were enabled, Node integration disabled, and IPC whitelist enforced.
 
@@ -31,7 +31,7 @@ Latest full-suite evidence is recorded in `TEST_MATRIX.md`. The process cleanup 
 1. Dependency remediation is integrated; current audit result is six moderate build-tooling findings and zero production dependency findings.
 2. Run installed-app and adversarial link/reparse-point checks in a Windows environment with ordinary package ACL and link permissions; latest full suite has zero failures, but two symlink-specific tests are platform-gated.
 3. Candidate typecheck, lint, clean install, full suite, persistence, pipeline, IPC, and unpacked package checks pass.
-4. Exercise workflow, restart/recovery, upgrade, and uninstall. The candidate installer is unsigned and currently uses the default Electron icon.
+4. Exercise the provider-free workflow in the installed app where feasible, plus upgrade and uninstall. The candidate installer is unsigned and currently uses the default Electron icon.
 5. Package and exercise the app with an isolated user-data directory and disposable repository; do not touch the real app database.
 6. Structured agent send/read tools, task timeline, active-turn follow-up, workflow broadcasts, inbox pagination, and terminal receiver checks are integrated through `8d7abc2`. Completed attempts are not resumed by later broadcasts; repeat client acceptance after installed-app and coordination verification.
 

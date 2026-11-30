@@ -4,7 +4,7 @@ All items remain open until candidate evidence closes them.
 
 | Priority | Issue | Evidence / next action |
 |---|---|---|
-| P1 | Full acceptance remains open | Corrected candidate full suite passed: 97 files passed, 6 skipped; 1,225 passed, 19 skipped (1,247 total). Typecheck, lint, build, NSIS package/install, and clean-profile hostile-env UI smoke on the security-fixed install are evidenced below. End-to-end workflow, restart/recovery, and final distribution acceptance remain open. |
+| P1 | Full acceptance remains open | Corrected candidate full suite passed: 97 files passed, 6 skipped; 1,225 passed, 19 skipped (1,247 total). Typecheck, lint, build, NSIS package/install, clean-profile hostile-env UI smoke, and provider-free backend E2E/restart recovery are evidenced below. Installed-app workflow, live-provider acceptance, upgrade/uninstall, and final distribution acceptance remain open. |
 | P1 | Known vulnerable dependency tree | Dependency remediation is committed as `745a231`; current audit has six moderate build-tooling findings, no high/critical, and zero production dependency findings. |
 | P1 | Hard-link and path-swap read/search security acceptance | Hard-link guard is integrated as `6e09c99`; opened-handle identity verification is in `993bdd4`. Targeted regressions and the latest full suite pass; symlink-specific cases are platform-gated and need a host that permits them. |
 | P1 | Installed GUI workflow and final Windows distribution acceptance | The security-fixed NSIS package installs and renders its bundled UI; Client Acceptance verified Settings and key empty states. Full workflow, restart/recovery, upgrade, and uninstall remain open. Installer/app are unsigned and use Electron's default icon. |
