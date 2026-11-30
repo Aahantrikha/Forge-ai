@@ -63,6 +63,28 @@ function findNode(tree: ReturnType<WorkspaceService['getTree']>, name: string) {
 }
 
 describe('WorkspaceService filesystem integration', () => {
+  it('restores recent workspace locations in a fresh service instance', () => {
+    const { root, userData, service } = makeHarness()
+    const canonicalRoot = fs.realpathSync.native(root)
+    expect(service.getRecentPaths()).toEqual([canonicalRoot])
+    service.dispose()
+
+    const reopened = new WorkspaceService({
+      userDataPath: userData,
+      getWindow: () => ({ webContents: { send: vi.fn() } } as never),
+      dialogs: {
+        showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
+        showMessageBox: vi.fn(async () => ({ response: 0 })),
+      },
+    })
+    try {
+      expect(reopened.getWorkspaceInfo()).toBeNull()
+      expect(reopened.getRecentPaths()).toEqual([canonicalRoot])
+    } finally {
+      reopened.dispose()
+    }
+  })
+
   it('opens a real directory, indexes it, and reads original bytes', () => {
     const { root, service } = makeHarness()
     const file = path.join(root, 'src', 'hello.ts')
