@@ -313,6 +313,13 @@ export class VerificationService {
       return { kind: 'hold', status: 'error', failureClass: 'subject_mismatch', reason: `worktree HEAD moved to ${headAfter} while verifying` }
     }
 
+    const refused = results.find(result => result.status === 'error')
+    if (refused) {
+      const reason = `Verification could not run ${refused.command.name}: ${refused.error ?? 'command unavailable'}. Review the project verification profile and approve a corrected version.`
+      repo.addCheck({ runId, kind: 'review', name: 'independent review', status: 'skipped', details: { reason: 'verification command could not start' } })
+      return { kind: 'hold', status: 'blocked', failureClass: 'command_failed', reason }
+    }
+
     // (e) independent, read-only review of the ACTUAL diff + command results.
     const review = await this.review(subject, task, runId, facts, publishedDiff, results, staticResult)
 

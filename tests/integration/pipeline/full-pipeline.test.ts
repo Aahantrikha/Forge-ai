@@ -654,7 +654,7 @@ describe('W-4 full pipeline (always on)', () => {
     expect(exhausted.details).toMatchObject({ reason: 'not_failed' })
   }, 240_000)
 
-  it('verification held for a missing profile proceeds automatically once the profile is approved', async () => {
+  it('keeps the worker commit through a missing profile and a refused command, then verifies it on corrected approval', async () => {
     const h = await harness()
     const setup = await setupWorkflow(h, [{ id: 'solo', title: 'Solo task', fileOwnership: ['src/solo/**'] }], { approveVerification: false })
     const solo = setup.taskId('solo')
@@ -663,8 +663,17 @@ describe('W-4 full pipeline (always on)', () => {
     await waitFor(() => h.repos.verification.listRunsByTask(solo).some((run) => run.failureClass === 'profile_not_approved'), 60_000, 'held')
     await h.stack.services.coordinator.whenIdle()
     expect(h.repos.tasks.getById(solo)?.status).toBe('review')
+    const refused = await h.invoke<VerificationProfileView>(IpcChannels.verificationSaveProfile, {
+      projectId: setup.projectId,
+      commands: [{ command: 'node', args: [h.base], timeoutMs: 30_000 }],
+    })
+    await h.invoke(IpcChannels.verificationApproveProfile, { projectId: setup.projectId, version: refused.version })
+    await waitFor(() => h.repos.verification.listRunsByTask(solo).some(run => run.status === 'blocked' && run.failureClass === 'command_failed'), 60_000, 'command refused')
+    await h.stack.services.coordinator.whenIdle()
+    expect(h.repos.tasks.getById(solo)?.status).toBe('review')
     await approveVerificationProfile(h, setup.projectId)
     await waitFor(() => h.workflowStatus(setup.workflowId) === 'awaiting_merge_approval', 120_000, 'verified after approval')
-    expect(h.repos.verification.listRunsByTask(solo).map((run) => run.status).sort()).toEqual(['blocked', 'passed'])
+    expect(h.repos.verification.listRunsByTask(solo).map((run) => run.status).sort()).toEqual(['blocked', 'blocked', 'passed'])
+    expect(h.repos.dispatch.listByTask(solo)).toHaveLength(1)
   }, 180_000)
 })

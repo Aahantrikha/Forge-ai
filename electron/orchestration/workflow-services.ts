@@ -8,6 +8,7 @@ import { MergeApprovalService } from '../integration/merge-approval-service'
 import { ProjectContextBuilder } from '../planning/project-context-builder'
 import type { PlanningConfig } from '../planning/planning-config'
 import type { ApprovalService } from '../security/approval-service'
+import type { CommandPolicy } from '../security/command-policy'
 import { VerificationArtifactStore } from '../verification/artifact-store'
 import { VerificationCommandRunner } from '../verification/command-runner'
 import type { AttemptResultSource, ReviewerPort } from '../verification/ports'
@@ -140,6 +141,7 @@ export interface PipelineServicesOptions extends Omit<WorkflowServicesOptions, '
   worktreeManager: WorktreeManagerLike
   /** Runs verification commands (CommandPolicy-authorized, no shells). */
   execution: Pick<LocalExecutionService, 'execute'>
+  commandPolicy: Pick<CommandPolicy, 'resolveExecutable'>
   approvals: ApprovalService
   reviewer: ReviewerPort
   /** Model for profiles whose snapshot names none (DefaultModelSettings.liveRef()). */
@@ -249,7 +251,7 @@ export function createPipelineServices(options: PipelineServicesOptions): Pipeli
   const scheduler = workflow.control.scheduler
 
   const artifacts = new VerificationArtifactStore(repositories, options.artifactDirectory)
-  const verificationProfiles = new VerificationProfileService({ database, repositories, approvals: options.approvals })
+  const verificationProfiles = new VerificationProfileService({ database, repositories, approvals: options.approvals, commandPolicy: options.commandPolicy })
   const runner = new VerificationCommandRunner({ repositories, approvals: options.approvals, execution: options.execution })
   const attemptResults = attemptResultSource(repositories)
   const verification = new VerificationService({

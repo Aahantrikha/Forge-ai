@@ -309,6 +309,7 @@ export class PipelineHarness {
       models: gateway,
       worktreeManager,
       execution,
+      commandPolicy: policy,
       approvals,
       reviewer: this.reviewer,
       defaultModel: settings.liveRef(),

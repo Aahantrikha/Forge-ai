@@ -435,7 +435,7 @@ describe('PipelineCoordinator', () => {
       events: { on: (_type, listener) => (listeners.push(listener), () => undefined), emit: (draft) => (emitted.push(draft.type), {} as ForgeEvent) },
       verification: { verifyAttempt },
       integration: { integrate: vi.fn(), reintegrate: vi.fn() },
-      profiles: { getApproved: () => ({}) },
+      profiles: { getApproved: () => ({ id: 'test-profile' }) },
     })
     coordinator.start() // redrive: schedules the task in review once
     const review = { type: 'task:updated', workflowId: 'w1', taskId: 't1', payload: { status: 'review' } } as unknown as ForgeEvent

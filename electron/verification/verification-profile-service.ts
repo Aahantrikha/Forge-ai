@@ -11,6 +11,7 @@ import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
 import type { ApprovalService } from '../security/approval-service'
+import type { CommandPolicy } from '../security/command-policy'
 import { redactCredentialText } from '../security/credential-redaction'
 import { formatCommand } from '../security/approval-service'
 
@@ -148,6 +149,7 @@ function validateCommands(commands: unknown): VerificationCommand[] {
 }
 
 export interface VerificationProfileServiceOptions {
+  commandPolicy: Pick<CommandPolicy, 'resolveExecutable'>
   database: ForgeDatabase
   repositories: Pick<Repositories, 'verification' | 'approvals' | 'projects' | 'workflows'>
   approvals: ApprovalService
@@ -179,6 +181,7 @@ export class VerificationProfileService {
       throw new ForgeErrorImpl('INVALID_ARGUMENT', 'The anchoring workflow must belong to the project.', { workflowId: input.workflowId })
     }
     const commands = validateCommands(input.commands)
+    this.checkExecutables(commands, project.path)
     const hash = hashVerificationCommands(project.id, commands)
     return this.options.database.transaction(() => {
       const version = this.repo.latestProfileVersion(project.id) + 1
@@ -209,6 +212,10 @@ export class VerificationProfileService {
     if (expected !== profile.commandsHash) {
       throw new ForgeErrorImpl('CONFLICT', 'Verification profile content does not match its approved hash.', { profileId })
     }
+    // Pending profiles can outlive a tool installation or a Forge upgrade.
+    const project = this.options.repositories.projects.getById(profile.projectId)
+    if (!project) throw new ForgeErrorImpl('NOT_FOUND', 'Project not found.', { projectId: profile.projectId })
+    this.checkExecutables(validateCommands(profile.commands), project.path)
     // R10: the shared approval decision and the profile row change in ONE transaction;
     // approval:completed reaches listeners only after it commits.
     return this.options.approvals.withDeferredEvents(() => this.options.database.transaction(() => {
@@ -251,6 +258,12 @@ export class VerificationProfileService {
     const approval = this.options.repositories.approvals.getById(profile.approvalId)
     if (!approval || approval.decidedBy !== USER_ACTOR) return null
     return profile
+  }
+
+  private checkExecutables(commands: VerificationCommand[], projectPath: string): void {
+    for (const command of commands) {
+      this.options.commandPolicy.resolveExecutable(command.executable, [projectPath])
+    }
   }
 
   private requireProfile(profileId: string): VerificationProfile {

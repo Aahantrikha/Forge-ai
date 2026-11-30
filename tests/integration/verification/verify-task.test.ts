@@ -246,7 +246,7 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       f.approveProfile([{ ...CHECK_COMMAND, name: 'escape', args: [outside] }])
       const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
       const outcome = await f.verification.verifyTask(prepared.subject)
-      expect(outcome).toMatchObject({ passed: false, failureClass: 'command_failed' })
+      expect(outcome).toMatchObject({ passed: false, failureClass: 'command_failed', status: 'blocked', taskStatus: 'review', retryScheduled: false })
       const command = f.context.repositories.verification.listChecks(outcome.runId).find((check) => check.kind === 'command')!
       expect(command.status).toBe('error')
       expect(String(command.details.error)).toContain('PERMISSION_DENIED')
@@ -374,6 +374,21 @@ describe('review fixes (R9, R10, R11, unscannable content)', () => {
 })
 
 describe('VerificationProfileService', () => {
+  it('refuses an unavailable verifier before creating an approval or replacing the approved profile', async () => {
+    await withFixture(async (f) => {
+      const original = f.approveProfile()
+      const commands = [{ ...CHECK_COMMAND, executable: 'forge-missing-test-runner' }]
+      expect(() => f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands, requestedBy: 'user' }))
+        .toThrow(/forge-missing-test-runner.*was not found/)
+      const unlisted = path.join(f.base, 'unlisted-verifier')
+      fs.writeFileSync(unlisted, '')
+      expect(() => f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [{ ...CHECK_COMMAND, executable: unlisted }], requestedBy: 'user' }))
+        .toThrow(/unlisted-verifier.*is not allowed/)
+      expect(f.context.repositories.verification.listProfiles(f.project.id)).toHaveLength(1)
+      expect(f.profiles.getApproved(f.project.id)?.id).toBe(original.id)
+    })
+  }, 60_000)
+
   it('requires a user approval bound to the exact command list; an edit requires re-approval; agents cannot approve', async () => {
     await withFixture(async (f) => {
       const v1 = f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [CHECK_COMMAND], requestedBy: 'detector' })

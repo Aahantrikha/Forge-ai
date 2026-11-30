@@ -38,7 +38,7 @@ export interface PipelineCoordinatorOptions {
     integrate(workflowId: string): Promise<IntegrationOutcome>
     reintegrate(workflowId: string, actor: string): Promise<IntegrationOutcome>
   }
-  profiles: { getApproved(projectId: string): unknown }
+  profiles: { getApproved(projectId: string): { id: string } | null }
   /**
    * Automatic verification runs per attempt that ended in a retryable hold
    * (`error`: reviewer / internal failure) before a human must act. Default 3.
@@ -179,9 +179,10 @@ export class PipelineCoordinator {
     // A 'running' run outside this process is a crash leftover (VerificationService
     // refuses a concurrent run in-process), so only a re-drive picks it up.
     if (latest.status === 'running') return trigger === 'redrive' ? attempt : null
-    if (latest.status === 'blocked' && latest.failureClass === 'profile_not_approved') {
+    if (latest.status === 'blocked' && (latest.failureClass === 'profile_not_approved' || latest.failureClass === 'command_failed')) {
       const workflow = this.repos.workflows.getById(task.workflowId)
-      return workflow && this.options.profiles.getApproved(workflow.projectId) ? attempt : null
+      const approved = workflow && this.options.profiles.getApproved(workflow.projectId)
+      return approved && approved.id !== latest.profileId ? attempt : null
     }
     // Reviewer / internal errors are retried automatically (bounded); every other hold needs a human.
     if (latest.status === 'error' && latest.failureClass !== 'subject_mismatch' && runs.length < this.maxAutoRuns && trigger === 'redrive') return attempt

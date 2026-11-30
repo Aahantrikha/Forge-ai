@@ -255,6 +255,7 @@ const pipelineServices = createPipelineServices({
   models: modelGateway,
   worktreeManager,
   execution: localExecutionService,
+  commandPolicy,
   approvals: approvalService,
   reviewer: {
     review: (request) => {

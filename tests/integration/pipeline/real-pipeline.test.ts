@@ -5,7 +5,8 @@
  *
  * Run with FORGE_OPENCODE_INTEGRATION=1 FORGE_OPENCODE_MODEL=1
  * (FORGE_MODEL_ID overrides opencode/deepseek-v4.1-flash-free). Free models
- * are flaky: the outcome is printed verbatim and a failure is reported as a
+ * Set FORGE_REAL_PIPELINE_TASK_COUNT to 1, 2 (default), or 3 to select the
+ * number of independent workers. The outcome is printed verbatim and a failure is reported as a
  * failure, never retried into a pass.
  */
 import { execFileSync } from 'node:child_process'
@@ -43,10 +44,17 @@ import { removeDirectoryWithRetry } from '../git-worktrees/git-fixture'
 
 const live = process.env.FORGE_OPENCODE_INTEGRATION === '1' && process.env.FORGE_OPENCODE_MODEL === '1'
 const MODEL = process.env.FORGE_MODEL_ID ?? 'opencode/deepseek-v4.1-flash-free'
-const GOAL =
-  'Create exactly two independent tasks. Task 1: create the file docs/hello.md whose entire content is the single word HELLO. ' +
-  'Task 2: create the file docs/world.md whose entire content is the single word WORLD. ' +
-  'Each task may only write its own file (fileOwnership "docs/hello.md" and "docs/world.md" respectively). No other files.'
+const workerCount = Number(process.env.FORGE_REAL_PIPELINE_TASK_COUNT ?? 2)
+if (![1, 2, 3].includes(workerCount)) throw new Error('Expected one, two or three workers in the live test.')
+const outputs = [
+  { file: 'docs/hello.md', word: 'HELLO' },
+  { file: 'docs/world.md', word: 'WORLD' },
+  { file: 'docs/forge.md', word: 'FORGE' },
+].slice(0, workerCount)
+const GOAL = [
+  'Create exactly ' + workerCount + ' independent implementation tasks. Do not add QA or coordination tasks.',
+  ...outputs.map(({ file, word }) => 'Create ' + file + ' containing exactly ' + word + ' with no newline. Assign that task fileOwnership of only ' + file + '.'),
+].join(' ')
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.email=forge@test.invalid', '-c', 'user.name=Forge Test', '-c', 'core.autocrlf=false', ...args], {
@@ -89,7 +97,15 @@ describe.skipIf(!live)('W-5 REAL pipeline (real OpenCode + real model: planner, 
     git(repo, 'checkout', '-q', '-b', 'main')
     fs.writeFileSync(path.join(repo, 'README.md'), '# Tiny demo\n\nDocs live in docs/.\n')
     fs.writeFileSync(path.join(repo, 'docs', 'index.md'), '# Docs\n')
-    fs.writeFileSync(path.join(repo, 'check.js'), "const fs=require('fs');for(const f of ['docs/hello.md','docs/world.md']){if(fs.existsSync(f)&&!/^(HELLO|WORLD)\\s*$/.test(fs.readFileSync(f,'utf8'))){console.error('bad '+f);process.exit(1)}}console.log('ok')\n")
+    fs.writeFileSync(path.join(repo, 'check.cjs'), [
+      "const fs = require('node:fs')",
+      "const assert = require('node:assert/strict')",
+      'const outputs = ' + JSON.stringify(outputs),
+      'const present = outputs.filter(({ file }) => fs.existsSync(file))',
+      "assert.ok(present.length > 0, 'No requested file was created')",
+      "for (const { file, word } of present) assert.equal(fs.readFileSync(file, 'utf8'), word, file)",
+      '',
+    ].join('\n'))
     git(repo, 'add', '-A')
     git(repo, 'commit', '-q', '-m', 'init')
 
@@ -140,6 +156,7 @@ describe.skipIf(!live)('W-5 REAL pipeline (real OpenCode + real model: planner, 
       models: gateway,
       worktreeManager,
       execution,
+      commandPolicy: policy,
       approvals,
       reviewer: new OpencodeReviewer({
         adapter: reviewerAdapter,
@@ -180,7 +197,7 @@ describe.skipIf(!live)('W-5 REAL pipeline (real OpenCode + real model: planner, 
     if (base) await removeDirectoryWithRetry(base)
   }, 120_000)
 
-  it('plans, dispatches, verifies, integrates and merges a 2-task goal with a real model', async () => {
+  it('plans, dispatches, verifies, integrates and merges ' + workerCount + ' tasks with a real model', async () => {
     const started = Date.now()
     const repos = context.repositories
     const outcome: Record<string, unknown> = { model: MODEL }
@@ -194,6 +211,7 @@ describe.skipIf(!live)('W-5 REAL pipeline (real OpenCode + real model: planner, 
       expect(planner).toMatchObject({ model_id: MODEL })
       const plan = await invoke<PlanReadModel>(IpcChannels.workflowGetPlan, { workflowId })
       outcome.plan = plan.tasks.map((task) => ({ title: task.title, fileOwnership: task.fileOwnership, dependencies: task.dependencies }))
+      expect(plan.tasks.map(task => task.fileOwnership).sort()).toEqual(outputs.map(({ file }) => [file]).sort())
       const profile = await invoke<AgentProfile>(IpcChannels.profileCreate, {
         definition: {
           name: 'Real docs writer',
@@ -210,7 +228,7 @@ describe.skipIf(!live)('W-5 REAL pipeline (real OpenCode + real model: planner, 
       })
       await invoke(IpcChannels.assignmentSetPolicy, { workflowId, policy: { mode: 'automatic', allowedProfileIds: [profile.id], requireRoleMatch: false, maxAutoAssignmentsPerProfile: 10 } })
       await invoke(IpcChannels.assignmentAutoAssign, { workflowId })
-      const saved = await invoke<VerificationProfileView>(IpcChannels.verificationSaveProfile, { projectId: project.id, commands: [{ command: 'node', args: ['check.js'], timeoutMs: 60_000 }] })
+      const saved = await invoke<VerificationProfileView>(IpcChannels.verificationSaveProfile, { projectId: project.id, commands: [{ command: 'node', args: ['check.cjs'], timeoutMs: 60_000 }] })
       await invoke(IpcChannels.verificationApproveProfile, { projectId: project.id, version: saved.version })
       await invoke(IpcChannels.workflowApprovePlan, { workflowId, planFingerprint: plan.planFingerprint })
       outcome.start = await invoke(IpcChannels.workflowStartExecution, { workflowId })
@@ -262,7 +280,20 @@ describe.skipIf(!live)('W-5 REAL pipeline (real OpenCode + real model: planner, 
 
     expect(outcome.error).toBeUndefined()
     expect(repos.workflows.getById(workflowId)?.status).toBe('completed')
-    expect(git(repo, 'show', 'main:docs/hello.md').trim()).toBe('HELLO')
-    expect(git(repo, 'show', 'main:docs/world.md').trim()).toBe('WORLD')
+    const workerIds = new Set<string>()
+    for (const task of repos.tasks.listByWorkflow(workflowId)) {
+      const attempt = repos.dispatch.listByTask(task.id).findLast(entry => entry.state === 'succeeded')
+      const worker = attempt && repos.dispatch.getAttemptResult(attempt.id)?.agentId
+      expect(worker).toBeTruthy()
+      workerIds.add(worker!)
+      const run = repos.verification.latestPassedTaskRun(task.id)
+      expect(run).toBeTruthy()
+      const reviews = repos.verification.listReviews(run!.id)
+      expect(reviews.some(review => review.reviewerAgentId && review.reviewerAgentId !== worker && review.overall === 'pass')).toBe(true)
+    }
+    expect(workerIds.size).toBe(workerCount)
+    for (const { file, word } of outputs) {
+      expect(execFileSync('git', ['show', 'main:' + file], { cwd: repo })).toEqual(Buffer.from(word))
+    }
   }, 20 * 60_000)
 })
