@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentNav } from '../../../src/app/agent-workspace'
 import { ChatView } from '../../../src/views/ChatView'
+import { SettingsView } from '../../../src/views/SettingsView'
 import { ApprovalsScreen } from '../../../src/views/agents/ApprovalsScreen'
 import { BoardScreen } from '../../../src/views/agents/BoardScreen'
 import { IntegrationScreen } from '../../../src/views/agents/IntegrationScreen'
@@ -110,6 +111,13 @@ describe('acceptance states rendered by Forge', () => {
     expect(unavailable).toContain('Unavailable')
     expect(unavailable).toContain('Choose an available model')
     expect(unavailable).not.toContain('Some Model')
+  })
+
+  it('shows OpenCode as available while Codex and Gemini integrations remain planned', () => {
+    const markup = renderToStaticMarkup(createElement(SettingsView))
+    expect(markup).toMatch(/<div class="row-name">OpenCode<\/div>.*?<span class="badge badge-primary">Available<\/span>/)
+    expect(markup).toMatch(/<div class="row-name">OpenAI Codex<\/div>.*?<span class="badge badge-planned">Milestone 4<\/span>/)
+    expect(markup).toMatch(/<div class="row-name">Gemini<\/div>.*?<span class="badge badge-planned">Milestone 5<\/span>/)
   })
 
   it('renders an unconfirmed merge when approval history lacks a merge commit', () => {

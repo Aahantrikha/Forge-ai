@@ -6,7 +6,7 @@
 
 ### 2026-11-30 acceptance delta
 
-Windows install ACL repair was added to NSIS: reset inherited ACLs under `$INSTDIR`, then grant `ALL APPLICATION PACKAGES` read/execute recursively; abort installation on failure. The fresh NSIS install now launches with the Chromium sandbox intact. The isolated app logged renderer `did-finish-load`; Client Acceptance navigated the live UI to Settings and confirmed the preload-backed security state. Stale UI copy that said local persistence/history was future work was corrected to match the implemented SQLite-backed features. OpenAI Codex/Gemini remain planned and unavailable. Full workflows remain unaccepted. Real-provider use, restart/recovery, multi-agent scenarios, upgrade/uninstall, signing and branding remain open.
+Windows install ACL repair was added to NSIS: reset inherited ACLs under `$INSTDIR`, then grant `ALL APPLICATION PACKAGES` read/execute recursively; abort installation on failure. The fresh NSIS install now launches with the Chromium sandbox intact. The isolated app logged renderer `did-finish-load`; Client Acceptance navigated the live UI to Settings and confirmed the preload-backed security state. Stale UI copy that said local chat/history persistence was future work was corrected; chat/workflow data use SQLite while recent workspace paths use a separate local file. Backend review confirms direct Codex App Server and Gemini/Antigravity adapters are absent; Settings now correctly reports OpenCode as Available and the others as planned. Full workflows remain unaccepted. Real-provider use, restart/recovery, multi-agent scenarios, upgrade/uninstall, signing and branding remain open.
 
 ## Gate status
 

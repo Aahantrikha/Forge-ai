@@ -105,7 +105,11 @@ export function SettingsView() {
                 key={agent.id}
                 name={agent.name}
                 detail={`${agent.integration} — ${agent.notes}`}
-                check={<span className="badge badge-planned">{agent.plannedMilestone}</span>}
+                check={(
+                  <span className={`badge ${agent.status === 'available' ? 'badge-primary' : 'badge-planned'}`}>
+                    {agent.status === 'available' ? 'Available' : agent.plannedMilestone}
+                  </span>
+                )}
               />
             ))}
           </div>
@@ -113,8 +117,8 @@ export function SettingsView() {
           <div className="panel">
             <h2 className="settings-section-title">Persistence</h2>
             <div className="callout callout-neutral">
-              <DatabaseIcon size={14} /> Projects, conversations, messages, agent sessions and settings are stored
-              locally in SQLite. Provider credentials are managed separately and are not shown here.
+              <DatabaseIcon size={14} /> Chat and workflow data are stored locally in SQLite. Recent workspace
+              locations are stored on this device. Provider credentials are managed separately.
             </div>
           </div>
         </div>
