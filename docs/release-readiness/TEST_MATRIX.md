@@ -2,6 +2,19 @@
 
 This matrix distinguishes checks on `main` from checks on the delivery candidate. A result on `main` is not candidate acceptance.
 
+## Current candidate update — 2026-11-30
+
+| Gate | Scope / command | Result | Evidence / limitation |
+|---|---|---|---|
+| Corrected candidate full suite | Vitest 4.1.12 after renderer-origin fix | Passed | 97 files passed, 6 skipped; 1,225 passed, 19 skipped (1,247 total), 324.52 seconds. |
+| Renderer-origin guard | `renderer-target` unit tests | Passed, 7/7 | Packaged mode always selects bundled file; dev mode accepts only credential-free loopback HTTP. Packaged artifact review confirmed the compiled branch. Runtime with a hostile `VITE_DEV_SERVER_URL` remains unverified. |
+| Frontend timeline acceptance | Renderer UI suite | Passed, 13 files / 196 tests | Timeline pages workflow messages, keeps DB order, labels cross-task rows, and remounts on workflow changes. |
+| Corrected NSIS package and install | `release/candidate-security-20261130`; installed at `work/candidate-security-installed-20261130` | Passed | Setup executable is 184,846,083 bytes; installed ASAR is 12,638,819 bytes. App and uninstaller are unsigned; default Electron icon remains. |
+| Packaged main/preload review | Installed `resources/app.asar` | Passed, independent security review | Packaged main/preload hashes match the current build; sandbox and context isolation are enabled; Node integration is disabled; preload exposes typed `forgeAI`; ALL APPLICATION PACKAGES has inherited read/execute access. |
+| Installed client empty-state acceptance | Exact `candidate-security-installed-20261130` executable | Partial pass | Client confirmed the renderer URL resolves to bundled `app.asar/dist/index.html`, Settings security/persistence, and Projects/Chat/Task Detail/Approvals empty states. No workflow was created and no provider invoked. Existing Recent Project was visible, so this was not clean-profile evidence. |
+| Real workflow and recovery | Disposable packaged workflow | Pending | Exercise plan through integration, assignment, timeline/logs/diffs, approvals, restart recovery, shutdown, and data retention. No paid/live provider call is authorized by this evidence. |
+| Upgrade/uninstall and distribution | Disposable Windows profile | Pending | Confirm upgrade/uninstall behavior, retained user data, signing, and branding. |
+
 | Gate | Scope / command | Result | Evidence / limitation |
 |---|---|---|---|
 | Candidate dependency install | `npm ci --ignore-scripts` after refresh | Passed, scripts skipped | 490 packages added, 491 audited. `npm audit` reports 6 moderate build-tool findings; production dependency audit reports 0. |

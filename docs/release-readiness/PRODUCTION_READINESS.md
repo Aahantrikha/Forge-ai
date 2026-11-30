@@ -2,9 +2,11 @@
 
 ## Decision
 
-**Not production-ready.** The candidate is an MVP/release candidate only. NSIS installer generation and a disposable candidate-directory install have succeeded. A usable installed-app launch, real-provider end-to-end run, and production acceptance have not been completed.
+**Not production-ready.** The current candidate's NSIS installer installs and renders the bundled UI; Client Acceptance verified key empty states and runtime settings. End-to-end workflow, hostile-environment startup, restart/recovery, upgrade/uninstall, signing, and real-provider acceptance have not been completed.
 
 ### 2026-11-30 acceptance delta
+
+The security-fixed candidate was rebuilt from `217b452` as `release/candidate-security-20261130` and installed at `work/candidate-security-installed-20261130`. Independent Security review confirmed packaged main/preload hashes match the current build, packaged renderer selection is locked to the bundled file, and `ALL APPLICATION PACKAGES` has inherited read/execute access. Client Acceptance confirmed the exact installed app loaded `app.asar/dist/index.html` and inspected Settings, Projects, Chat, Task Detail, and Approvals. This was partial empty-state acceptance, not a workflow run; an existing Recent Project was visible. The app and installer are unsigned and use the default Electron icon. Hostile `VITE_DEV_SERVER_URL` runtime behavior remains open.
 
 Windows install ACL repair was added to NSIS: reset inherited ACLs under `$INSTDIR`, then grant `ALL APPLICATION PACKAGES` read/execute recursively; abort installation on failure. The fresh NSIS install launches with the Chromium sandbox intact. The isolated app logged renderer `did-finish-load`; Client Acceptance verified the preload-backed security state and confirmed Recent Projects/active workspace restore after process restart (`recent-workspaces.json`). History shows its empty state; populated-session persistence remains unverified because no provider request was made. Stale UI copy was corrected to distinguish local SQLite chat/workflow data from recent workspace file storage. Backend review confirms direct Codex App Server and Gemini/Antigravity adapters are absent; Settings correctly reports OpenCode as Available and the others as planned. Full workflows remain unaccepted. Real-provider use, workflow recovery, multi-agent scenarios, upgrade/uninstall, signing and branding remain open.
 
@@ -12,14 +14,14 @@ Windows install ACL repair was added to NSIS: reset inherited ACLs under `$INSTD
 
 | Gate | Status | Required evidence |
 |---|---|---|
-| A — Application stability | Open | Candidate packaged launch, graceful shutdown, persistence, restart, and process cleanup. |
+| A — Application stability | Partial | Packaged UI loads in the security-fixed install; verify hostile-env behavior, graceful shutdown, workflow persistence and recovery. |
 | B — Complete product workflows | Partial / unverified | Exercise goal through approval, assignment, execution, QA, integration, merge, and delivery report in the app. |
 | C — Multi-agent reliability | Open | Worker send/read tools, task timeline, active-turn handoff, cross-task broadcasts, inbox pagination, and terminal-recipient rejection are integrated through `8d7abc2`. Verify supported concurrency levels, dependency ordering, cancellation, retry, conflict and recovery in the installed app. |
-| D — Security | Partial; runtime acceptance open | Hard-link and opened-handle identity checks are integrated; latest full suite passes, including process-tree cleanup cases with explicit denial reporting. Symlink-specific tests are platform-gated; run those and a packaged adversarial matrix on a suitable Windows host. Do not claim OS sandboxing. |
+| D — Security | Partial; adversarial runtime acceptance open | Hard-link and opened-handle identity checks are integrated; latest full suite passes, including process-tree cleanup cases with explicit denial reporting. Packaged origin fix passed independent source/artifact review; hostile-env launch and symlink/reparse-point cases remain. Do not claim OS sandboxing. |
 | E — Data integrity and recovery | Partial / unverified | Candidate migration, crash/restart, idempotency, and data-preservation tests with temporary databases. |
-| F — User experience | Candidate considered coherent; live acceptance open | Client reviewer exercises real UI/backend flows and reports defects independently. |
+| F — User experience | Partial | Client Acceptance verified Settings and key empty states on the packaged candidate. Exercise real UI/backend workflows and task history independently. |
 | G — Performance and resources | Open | Measure responsiveness, bounded process count, cancellation, memory, logs, and long-running model failures. |
-| H — Windows distribution | Partial; installed launch blocked by host ACL | Universal bundled `node:sqlite` removes the C++ workload requirement. NSIS installer generation succeeds from the normal candidate path; an isolated candidate install succeeds. Launch initializes its isolated DB, but Chromium stops because the install-folder ACL lacks `ALL APPLICATION PACKAGES` read/execute access, and this host denies the ACL grant. The installer is unsigned and uses the default Electron icon. Verify usable launch, workflow, restart/recovery, upgrade/uninstall, icon, and signing on an ordinary Windows install profile. |
+| H — Windows distribution | Partial | NSIS packaging, install, bundled renderer launch, and package ACL verification pass. Verify fresh-profile run, workflow, restart/recovery, upgrade/uninstall, icon, and signing. |
 
 ## Release rule
 

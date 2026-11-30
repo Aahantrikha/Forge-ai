@@ -6,9 +6,9 @@ Updated: 2026-11-30
 
 - Candidate branch: `forge/business-owner-delivery-2026-11-29`
 - Candidate worktree: `work/ForgeAI-delivery`
-- Last commit: `902586e fix: bound workflow message history and recovery fixtures` (renderer-origin security fix and this checkpoint update are currently uncommitted).
+- Last commit: `217b452 fix: lock packaged renderer to bundled origin`.
 - `main` remains untouched. No merge, push, publication, or provider/API call has occurred.
-- Production readiness: **NOT READY**. Final package rebuild/acceptance and broader release gates are still outstanding.
+- Production readiness: **NOT READY**. A fresh installer exists and the visible app was accepted on the security-fixed package, but adversarial runtime, end-to-end workflow, upgrade/uninstall, signing, and provider acceptance remain open.
 
 ## Completed in the current pass
 
@@ -19,8 +19,17 @@ Updated: 2026-11-30
 - Added a concurrent sibling recovery regression.
 - Removed a stale Settings header claim about future SQLite preferences storage.
 - Independent security review found no confirmed paging bypass. Focused security coverage: 77 passed/1 skipped; paging review: 34/34 and IPC validation: 10/10.
-- A later package review found a release-blocking origin flaw: the packaged app could honor `VITE_DEV_SERVER_URL` and load a remote initial page with the privileged preload. Source mitigation now forces packaged builds to the bundled file and permits only credential-free loopback HTTP in unpackaged development. Security Engineer independently reviewed the source fix with no gap found. Seven focused tests, TypeScript, ESLint, and diff check pass; the corrected full suite passed **97 files, 6 skipped; 1,225 tests passed, 19 skipped (1,247 total)** in 324.52 seconds. The fix still needs fresh-package and malicious-env launch verification.
-- Client Acceptance confirmed the installed pre-rebuild candidate launches and reaches `did-finish-load`; Projects, Settings runtime/security, Chat prerequisite, and Approvals empty states were inspected. No provider call or workflow creation was made. The Settings copy discrepancy found then has since been fixed in source and its regression added.
+- A later package review found a release-blocking origin flaw: the packaged app could honor `VITE_DEV_SERVER_URL` and load a remote initial page with the privileged preload. Source mitigation now forces packaged builds to the bundled file and permits only credential-free loopback HTTP in unpackaged development. Security Engineer independently reviewed source and the corrected package with no gap found. Seven focused tests, TypeScript, ESLint, diff check, and the corrected full suite passed. The hostile-environment runtime check is still open.
+- Client Acceptance previously confirmed the pre-fix candidate launches and identified a stale Settings persistence claim; that copy has since been fixed and a regression added. The separate acceptance evidence for the corrected candidate is below.
+
+## Latest package and client acceptance — 2026-11-30
+
+- Rebuilt from `217b452` as `release/candidate-security-20261130` and installed to `work/candidate-security-installed-20261130`. NSIS installer: `Forge AI-Windows-0.1.0-Setup.exe` (184,846,083 bytes); installed `resources/app.asar` is 12,638,819 bytes.
+- Security Engineer confirmed the installed packaged `main.js` and `preload.mjs` hashes match the current build. Packaged startup selects the bundled renderer; Electron sandbox and context isolation are enabled; Node integration is disabled; the preload exposes the typed `forgeAI` bridge. `ALL APPLICATION PACKAGES` has inherited read/execute access on the installed tree and bundled OpenCode executable.
+- Client Acceptance used the actual installed executable and confirmed the renderer loaded from the packaged `resources/app.asar/dist/index.html`. Settings showed the runtime security posture and accurate local persistence copy. Projects, Chat, Task Detail, and Approvals showed clear prerequisites and empty states; no provider was invoked and no workflow was created.
+- `Get-AuthenticodeSignature` reports the app executable `NotSigned`; the installer is unsigned as well. The current installer also uses the default Electron icon.
+- The malicious-environment runtime check (`VITE_DEV_SERVER_URL=http://127.0.0.1:9`) is **not verified**. Artifact/source review and seven helper tests support the mitigation, but there is no launch log proving the packaged process ignored that injected variable. The acceptance launch also showed an existing Recent Project, so treat the UI run as read-only acceptance rather than clean-profile acceptance.
+- Frontend Engineer review found no additional UI defect; the UI suite passed 13 files / 196 tests. Backend Engineer is continuing its assigned release/backend review.
 
 ## Verification
 
@@ -29,22 +38,22 @@ Updated: 2026-11-30
 - Full suite previously reported 95 files passed, 6 skipped; 1 failure (1,217 passed, 19 skipped, 1 failed). The failure was the pipeline restart recovery test under workspace-local temp: the fixture `check.js` inherited the app's `type: module` package scope while using CommonJS `require`.
 - Backend added a minimal `type: commonjs` package.json to the independent temporary pipeline repository. The exact restart test passed in 29 seconds; execution/recovery tests passed 9/9; the complete `tests/integration/pipeline/full-pipeline.test.ts` file passed 11/11 in 260.57 seconds.
 - The corrected full suite passed: **96 files passed, 6 skipped; 1,218 tests passed, 19 skipped (1,240 total)** in 274.69 seconds.
-- `release/candidate-20261130` installed and launched before the renderer-origin fix. It is not the current security candidate and must not be distributed.
+- `release/candidate-20261130` was built before the renderer-origin fix and must not be distributed. The corrected installer is `release/candidate-security-20261130`.
 
 ## Active specialist work
 
 - Backend Engineer: full pipeline file passed 11/11 and test fixture isolation is fixed.
-- Frontend Engineer: bounded timeline, Settings copy, and UI checks completed.
-- Security Engineer: reported and independently reviewed the renderer-origin flaw fix; final package review is pending after rebuild.
-- Client Acceptance: conditional empty-state acceptance passed; repeat on the rebuilt security-fixed candidate.
+- Frontend Engineer: bounded timeline, Settings copy, and final UI review completed.
+- Security Engineer: independently reviewed the packaged security-fixed artifact; no code gap found. Runtime hostile-environment launch evidence remains open.
+- Client Acceptance: partial acceptance of the exact security-fixed install completed; a disposable end-to-end workflow fixture is still needed.
 
 ## Next exact actions
 
-1. Review the complete security fix diff and commit it with this checkpoint on the delivery branch only.
-2. Build a new NSIS candidate from the corrected commit.
-3. Install into a fresh isolated directory/profile; launch with `VITE_DEV_SERVER_URL=http://127.0.0.1:9` and prove it still loads the packaged file, then verify ACL and renderer startup.
-4. Ask Client Acceptance and Security Engineer for final review of that exact package. Preserve `main`; do not merge or publish without owner approval.
-5. Continue the genuine workflow, multi-agent, data-recovery, and distribution gates; update this checkpoint after each meaningful result.
+1. Run the packaged-origin hostile-environment launch in a fresh isolated user-data profile and capture logs showing `loadFile` of bundled `dist/index.html`, even with `VITE_DEV_SERVER_URL=http://127.0.0.1:9` set. Do not use the existing Recent Project.
+2. Create or prepare a disposable local workflow fixture and verify plan, assignment, execution, timeline, approval, recovery, and integration behavior without contacting a paid/live provider unless its credential and cost are explicitly authorized.
+3. Verify upgrade/uninstall, installer metadata, and code-signing/distribution requirements; the current build is unsigned and uses the default icon.
+4. Continue independent Backend, Security, Frontend, and Client Acceptance review as each gate becomes actionable. Preserve `main`; do not merge or publish without owner approval.
+5. Update the checkpoint with each verified result and keep production readiness marked **NOT READY** until all required gates pass.
 
 ## Remaining production gaps
 
