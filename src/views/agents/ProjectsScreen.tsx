@@ -194,13 +194,22 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
                       <td title={wf.objective}>
                         {clip(wf.objective, 90)}
                         {wf.failureReason ? <div className="ag-small ag-field-error">{clip(wf.failureReason, 160)}</div> : null}
+                        {!wf.planArtifactId && wf.status !== 'planning' ? (
+                          <div className="ag-small ag-muted">No plan was created. Create a new plan above to try again.</div>
+                        ) : null}
                       </td>
                       <td>
                         <StatusPill status={wf.status} />
                       </td>
                       <td className="ag-small">{formatTimestamp(wf.createdAt)}</td>
                       <td className="ag-actions">
-                        <button type="button" className="btn btn-sm" onClick={() => nav.selectWorkflow(wf.id, 'plan')} disabled={wf.status === 'planning'}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => nav.selectWorkflow(wf.id, 'plan')}
+                          disabled={wf.status === 'planning' || !wf.planArtifactId}
+                          title={!wf.planArtifactId ? 'This workflow does not have a plan.' : undefined}
+                        >
                           Plan
                         </button>
                         <button type="button" className="btn btn-sm" onClick={() => nav.selectWorkflow(wf.id, 'board')}>

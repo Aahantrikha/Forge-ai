@@ -91,6 +91,30 @@ describe('acceptance states rendered by Forge', () => {
     expect(markup).not.toContain('private-token')
   })
 
+  it('guides failed planning workflows without a plan back to New plan', () => {
+    fixture.set('projects', [{ id: 'project-1', name: 'Demo', defaultBranch: 'main', repoRemote: null }])
+    fixture.set('workflows:project-1', [{
+      id: 'workflow-no-plan',
+      projectId: 'project-1',
+      objective: 'Add a feature',
+      status: 'failed',
+      planArtifactId: null,
+      baseCommit: 'abc123',
+      baseBranch: 'main',
+      failureReason: "The model provider's free usage limit has been reached.",
+      metadata: null,
+      createdAt: 1,
+      updatedAt: 2,
+      startedAt: 1,
+      completedAt: 2,
+    }])
+
+    const markup = renderToStaticMarkup(createElement(ProjectsScreen, { nav }))
+
+    expect(markup).toContain('No plan was created. Create a new plan above to try again.')
+    expect(markup).toMatch(/<button[^>]*disabled=""[^>]*title="This workflow does not have a plan."[^>]*>Plan<\/button>/)
+  })
+
   it('keeps a disabled dispatch capability visible on the board', () => {
     fixture.set('wf:workflow-1', { workflow, tasks: [], planFingerprint: 'plan-fingerprint' })
     fixture.set('dispatch:workflow-1', false)
