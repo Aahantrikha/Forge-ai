@@ -80,6 +80,24 @@ afterEach(async () => {
 })
 
 describe('WorktreeManager integration', () => {
+  it('does not run configured repository hooks while creating a worktree', async () => {
+    const harness = await makeHarness()
+    const { manager, source, sourceGit, worktreeRoot } = harness
+    const hookDirectory = path.join(harness.base, 'repository-hooks')
+    const marker = path.join(hookDirectory, 'post-checkout-ran')
+    fs.mkdirSync(hookDirectory, { recursive: true })
+    const quoteShell = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
+    const hookPath = path.join(hookDirectory, 'post-checkout')
+    fs.writeFileSync(hookPath, `#!/bin/sh\nprintf ran > ${quoteShell(marker.replace(/\\/g, '/'))}\n`, 'utf8')
+    if (process.platform !== 'win32') fs.chmodSync(hookPath, 0o755)
+    await sourceGit.git('config', 'core.hooksPath', hookDirectory)
+
+    const worktree = await manager.create({ sourceRepository: source, branch: 'feature/no-hook' })
+
+    expect(worktree.path.startsWith(`${worktreeRoot}${path.sep}`)).toBe(true)
+    expect(fs.existsSync(marker)).toBe(false)
+  })
+
   it('creates a real git worktree, persists it, and emits worktree:created', async () => {
     const harness = await makeHarness()
     const { manager, source, worktreeRoot, workflowId } = harness

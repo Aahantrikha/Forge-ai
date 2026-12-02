@@ -285,8 +285,8 @@ describe('AgentTaskExecutor: main-process permission narrowing', () => {
     expect(outcomes).toEqual({ 'src/api/handler.ts': true, 'src/ui/view.ts': false, 'docs/new.md': false })
     const facts = h.context.repositories.dispatch.getAttemptResult(input.attemptId)!
     expect(facts.changedFiles).toEqual(['src/api/handler.ts'])
-    // Review M-2: the intersection is persisted on the agent record (enforced without the registry).
-    expect(h.context.repositories.agents.getById(facts.agentId!)?.filesystemPermissions.writableOwnership).toEqual(['src/api/**'])
+    // The task scope is persisted on the agent; main-process narrowing intersects it with profile scope.
+    expect(h.context.repositories.agents.getById(facts.agentId!)?.filesystemPermissions.writableOwnership).toEqual(['src/**'])
   }, 60_000)
 
   it('uses the immutable assignment snapshot, not the live profile head, after a profile edit', async () => {

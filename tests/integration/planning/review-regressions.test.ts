@@ -37,7 +37,7 @@ async function plan(projectId: string): Promise<CreatePlanCommandResult> {
 async function assignAll(workflowId: string): Promise<void> {
   const model = await h.invoke<PlanReadModel>(IpcChannels.workflowGetPlan, { workflowId })
   for (const task of model.tasks) {
-    await h.invoke(IpcChannels.assignmentAssignManual, { taskId: task.id, profileId: 'builtin:backend' })
+    await h.invoke(IpcChannels.assignmentAssignManual, { taskId: task.id, profileId: `builtin:${task.suggestedRole}` })
   }
 }
 

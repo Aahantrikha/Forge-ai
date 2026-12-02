@@ -21,6 +21,7 @@ import { scrubText } from '../security/public-text'
 import { boundedReason, systemClock, type Clock, type EventPublisher } from '../orchestration/ports'
 import { EventOutbox, runInTransaction, TaskStateMachine } from '../orchestration/task-state-machine'
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
+import { releaseDependencyContextRefs, resolveTaskWorktreeBase } from '../orchestration/dependency-worktree-base'
 import type { VerificationArtifactStore } from './artifact-store'
 import type { CommandRunResult, VerificationCommandRunner } from './command-runner'
 import { checkScope, computeDiffFacts, type DiffFacts } from './diff-facts'
@@ -207,8 +208,36 @@ export class VerificationService {
 
     // (0) subject: the worktree really is at the reported head, clean, base is an ancestor.
     // After reintegrate() the workflow base moves; tasks verified on an earlier integration base remain valid subjects.
-    const allowedBases = [workflow.baseCommit, ...this.repos.integration.listRuns(workflow.id).map((run) => run.baseCommit)].filter((base): base is string => Boolean(base))
-    const mismatch = await this.subjectProblem(subject, allowedBases)
+    const allowedBases = [
+      workflow.baseCommit,
+      ...this.repos.integration.listRuns(workflow.id)
+        .filter((run) => run.status === 'ready' || run.status === 'merged')
+        .map((run) => run.baseCommit),
+    ].filter((base): base is string => Boolean(base))
+    let expectedBase: string | null = null
+    let temporaryContextRefs: Awaited<ReturnType<typeof resolveTaskWorktreeBase>>['contextRefs'] = []
+    try {
+      const resolvedBase = await resolveTaskWorktreeBase(
+        this.repos,
+        workflow,
+        task.id,
+        project.path,
+        allowedBases,
+        subject.baseCommit
+      )
+      expectedBase = resolvedBase.baseCommit
+      temporaryContextRefs = resolvedBase.contextRefs
+    } catch {
+      // The durable attempt result is the subject, but dependency ancestry is
+      // independently reconstructed here before it is trusted for verification.
+    } finally {
+      if (temporaryContextRefs.length > 0) {
+        await releaseDependencyContextRefs(project.path, temporaryContextRefs).catch(() => undefined)
+      }
+    }
+    const mismatch = expectedBase === subject.baseCommit
+      ? await this.subjectProblem(subject, [expectedBase])
+      : 'base commit is not derived from the workflow base and passed dependency ancestry'
     if (mismatch) {
       repo.addCheck({ runId, kind: 'subject', name: 'subject', status: 'error', details: { problem: mismatch } })
       return { kind: 'hold', status: 'error', failureClass: 'subject_mismatch', reason: mismatch }

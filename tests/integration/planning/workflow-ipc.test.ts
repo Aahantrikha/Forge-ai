@@ -275,19 +275,21 @@ describe('profiles, assignments and their typed events', () => {
         version: suggestions[0].version,
       })
       expect(accepted).toMatchObject({ mode: 'assisted', source: 'ai_suggestion_accepted', actor: 'user', suggestedRole: 'backend' })
+      const apiScopedQa = h.services.profiles.duplicate('builtin:qa', { name: 'QA' })
+      h.services.profiles.update(apiScopedQa.id, { filesystem: { writableGlobs: ['electron/api/**'], readOnly: false } })
       await expectIpcError(
-        h.invoke(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: 'builtin:qa', actor: 'policy' }),
+        h.invoke(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: apiScopedQa.id, actor: 'policy' }),
         'INVALID_ARGUMENT'
       )
-      const manual = await h.invoke<TaskAssignment>(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: 'builtin:qa', rationale: 'qa first' })
-      expect(manual).toMatchObject({ mode: 'manual', actor: 'user', profileId: 'builtin:qa' })
+      const manual = await h.invoke<TaskAssignment>(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: apiScopedQa.id, rationale: 'qa first' })
+      expect(manual).toMatchObject({ mode: 'manual', actor: 'user', profileId: apiScopedQa.id })
 
       const created = forgeEvents.filter((event) => event.type === 'assignment:created')
       expect(created).toHaveLength(2)
       expect(created[1]).toMatchObject({
         workflowId: plan.workflow.id,
         taskId: api.id,
-        payload: { assignmentId: manual.id, profileId: 'builtin:qa', profileVersion: 1, mode: 'manual', source: 'user', supersededAssignmentId: accepted.id },
+        payload: { assignmentId: manual.id, profileId: apiScopedQa.id, profileVersion: 2, mode: 'manual', source: 'user', supersededAssignmentId: accepted.id },
       })
 
       const revoked = await h.invoke<TaskAssignment>(IpcChannels.assignmentRevoke, { taskId: api.id, reason: 'wrong profile' })

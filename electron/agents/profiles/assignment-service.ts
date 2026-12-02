@@ -23,6 +23,7 @@ import {
   type WorkflowStatus,
 } from '../../../src/shared/domain'
 import { ForgeErrorImpl } from '../../../src/shared/errors'
+import { computeEffectivePermissions } from './effective-permissions'
 import type { ForgeDatabase } from '../../persistence/database'
 import type { Repositories, TaskAssignmentRepository } from '../../persistence/repositories'
 import {
@@ -168,6 +169,7 @@ export class AssignmentService {
     const validated = ranked.filter((candidate) => {
       const profile = known.get(candidate.profileId)
       if (!profile || profile.version !== candidate.version || seen.has(candidate.profileId)) return false
+      if (computeEffectivePermissions(profile, task).writableScopeConflict) return false
       seen.add(candidate.profileId)
       return true
     })
@@ -279,19 +281,28 @@ export class AssignmentService {
           allowedProfiles,
           automaticCounts,
         })
-        if (evaluation.eligible.length === 0) {
-          result.unassigned.push(this.unassigned(task.id, evaluation.reasons))
+        const compatibleProfiles = evaluation.eligible.filter(
+          (profile) => computeEffectivePermissions(profile, task).writableScopeConflict === null
+        )
+        if (compatibleProfiles.length === 0) {
+          const scopeReasons = evaluation.eligible
+            .map((profile) => {
+              const conflict = computeEffectivePermissions(profile, task).writableScopeConflict
+              return conflict ? `Profile "${profile.name}" writable scope does not overlap task ownership: ${conflict}.` : null
+            })
+            .filter((reason): reason is string => reason !== null)
+          result.unassigned.push(this.unassigned(task.id, [...evaluation.reasons, ...scopeReasons]))
           continue
         }
         const ranked = this.ranker
           .rank({
             task,
             suggestedRole,
-            profiles: evaluation.eligible,
-            activeAssignments: this.activeCounts(id, evaluation.eligible),
+            profiles: compatibleProfiles,
+            activeAssignments: this.activeCounts(id, compatibleProfiles),
           })
           .filter((candidate) =>
-            evaluation.eligible.some(
+            compatibleProfiles.some(
               (profile) => profile.id === candidate.profileId && profile.version === candidate.version
             )
           )
@@ -418,6 +429,14 @@ export class AssignmentService {
     }
     if (profile.status !== 'active') {
       throw new ForgeErrorImpl('CONFLICT', 'Archived profiles cannot be assigned.', { profileId: profile.id })
+    }
+    const scopeConflict = computeEffectivePermissions(profile, task).writableScopeConflict
+    if (scopeConflict) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Profile writable scope does not overlap task file ownership.', {
+        taskId: task.id,
+        profileId: profile.id,
+        scopeConflict,
+      })
     }
 
     const active = this.repos.taskAssignments.getActiveByTask(task.id)

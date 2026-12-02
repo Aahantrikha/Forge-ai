@@ -29,7 +29,7 @@ export function NotAvailable({ what }: { what: string }) {
 }
 
 export function Loading({ label = 'Loading…' }: { label?: string }) {
-  return <div className="ag-muted">{label}</div>
+  return <div className="ag-muted" role="status" aria-live="polite">{label}</div>
 }
 
 export function Empty({ children }: { children: ReactNode }) {

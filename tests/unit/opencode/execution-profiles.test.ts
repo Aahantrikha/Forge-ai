@@ -111,6 +111,24 @@ describe('version pinning', () => {
       dependencies: Record<string, string>
     }
     expect(pkg.dependencies['opencode-ai']).toBe(PINNED_OPENCODE_VERSION)
-    expect(pkg.dependencies['@opencode-ai/sdk']).toBe(PINNED_OPENCODE_VERSION)
+    // Forge uses its own bounded HTTP client and launches the pinned CLI
+    // executable directly; the SDK is unused and pulls a separate process
+    // launcher into the production dependency tree.
+    expect(pkg.dependencies).not.toHaveProperty('@opencode-ai/sdk')
+  })
+
+  it('locks patched process and archive tooling with the required Node version', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+      overrides: Record<string, string>
+      engines: { node: string }
+    }
+    const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8')) as {
+      packages: Record<string, { version?: string }>
+    }
+    expect(pkg.overrides['cross-spawn']).toBe('7.1.0')
+    expect(lock.packages['node_modules/cross-spawn']?.version).toBe('7.1.0')
+    expect(pkg.overrides.tar).toBe('8.0.4')
+    expect(pkg.engines.node).toBe('>=22')
+    expect(lock.packages['node_modules/tar']?.version).toBe('8.0.4')
   })
 })

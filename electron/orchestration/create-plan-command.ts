@@ -11,14 +11,18 @@ import type { GatewayCreateSessionOptions, ModelGateway } from '../models/model-
 import type { StructuredLogger } from '../observability/logger'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
-import { PlanningEngine, PlanningEngineError } from '../planning/planning-engine'
+import {
+  PlanningEngine,
+  PlanningEngineError,
+  PLANNER_USAGE_LIMIT_CODE,
+  PLANNER_USAGE_LIMIT_MESSAGE,
+} from '../planning/planning-engine'
 import type { PlanningConfig } from '../planning/planning-config'
 import { dependencyIssueCodes } from '../planning/planner-io'
 import type { ProjectContextBuilder } from '../planning/project-context-builder'
 import { readRepositoryHead } from './git-repository'
 import { planFingerprint, type PlanMaterializationService } from './plan-materialization-service'
 import { validatePlanArtifact } from './plan-validator'
-import { boundedReason } from './ports'
 import type { ProjectRegistry } from './project-registry'
 
 /**
@@ -104,11 +108,11 @@ export function safePlanningCodes(error: PlanningEngineError): string[] {
 function failureReason(error: unknown): { reason: string; stage: string | null; issues: string[] } {
   if (error instanceof PlanningEngineError) {
     const issues = safePlanningCodes(error)
+    if (issues.includes(PLANNER_USAGE_LIMIT_CODE)) {
+      return { reason: PLANNER_USAGE_LIMIT_MESSAGE, stage: error.stage, issues }
+    }
     const reason = `Planning failed during ${error.stage}${issues.length ? `: ${issues.slice(0, 3).join('; ')}` : '.'}`
     return { reason, stage: error.stage, issues }
-  }
-  if (error instanceof ForgeErrorImpl) {
-    return { reason: boundedReason(`Planning failed: ${error.message}`), stage: null, issues: [] }
   }
   return { reason: 'Planning failed: internal error.', stage: null, issues: [] }
 }
@@ -281,13 +285,17 @@ export class CreatePlanCommand {
       if (cancelled) throw new PlanningCancelledError(workflow.id)
       if (error instanceof PlanningEngineError) {
         // Re-thrown without the engine's free-text issues: only stage + safe codes cross to IPC.
-        throw new ForgeErrorImpl(error.code, `Planning failed during ${error.stage}.`, {
+        const publicMessage = error.codes.includes(PLANNER_USAGE_LIMIT_CODE)
+          ? PLANNER_USAGE_LIMIT_MESSAGE
+          : `Planning failed during ${error.stage}.`
+        throw new ForgeErrorImpl(error.code, publicMessage, {
           workflowId: workflow.id,
           stage: error.stage,
           issues: safePlanningCodes(error),
         })
       }
-      throw error
+      const code = error instanceof ForgeErrorImpl ? error.code : 'INTERNAL'
+      throw new ForgeErrorImpl(code, 'Planning failed. Review the workflow status and retry.', { workflowId: workflow.id })
     } finally {
       if (sessionId) await this.closeSession(sessionId)
     }

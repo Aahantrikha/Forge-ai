@@ -143,7 +143,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
           )}
           {planningGoal || planningWorkflows.length > 0 ? (
             <div className="ag-progress">
-              <div className="ag-strong">Planning in progress</div>
+              <div className="ag-strong" role="status">Planning in progress</div>
               {planningGoal ? <div className="ag-muted ag-small">{clip(planningGoal, 200)}</div> : null}
               {planningWorkflows.map((wf) => (
                 <div key={wf.id} className="ag-row">

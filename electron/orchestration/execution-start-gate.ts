@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Approval, TaskAssignment } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
+import { computeEffectivePermissions } from '../agents/profiles/effective-permissions'
 import type { Repositories } from '../persistence/repositories'
 import { HUMAN_ACTOR, recordConfirmedApproval, revokeApprovedApprovals, type ConfirmedApprovalDeps } from './confirmed-approvals'
 import type { PlanReviewService } from './plan-review-service'
@@ -35,7 +36,7 @@ export function executionStartHash(planFingerprint: string, assignments: Readonl
 }
 
 export interface ExecutionStartApprovalsOptions extends ConfirmedApprovalDeps {
-  repositories: Pick<Repositories, 'approvals' | 'events' | 'taskAssignments'>
+  repositories: Pick<Repositories, 'approvals' | 'events' | 'taskAssignments' | 'tasks'>
   review: Pick<PlanReviewService, 'loadCurrentPlan'>
   now?: () => number
 }
@@ -51,6 +52,20 @@ export class ExecutionStartApprovals implements ExecutionStartGate {
   currentBinding(workflowId: string): ExecutionBinding {
     const current = this.options.review.loadCurrentPlan(workflowId)
     const assignments = this.options.repositories.taskAssignments.listByWorkflow(workflowId, { activeOnly: true })
+    for (const assignment of assignments) {
+      const task = this.options.repositories.tasks.getById(assignment.taskId)
+      const scopeConflict = task
+        ? computeEffectivePermissions(assignment.profileSnapshot.profile, task).writableScopeConflict
+        : `task ${assignment.taskId} no longer exists`
+      if (scopeConflict) {
+        throw new ForgeErrorImpl('CONFLICT', 'Execution cannot be approved because an assigned profile cannot write within task ownership.', {
+          workflowId,
+          taskId: assignment.taskId,
+          profileId: assignment.profileId,
+          scopeConflict,
+        })
+      }
+    }
     return {
       workflowId,
       planFingerprint: current.fingerprint,

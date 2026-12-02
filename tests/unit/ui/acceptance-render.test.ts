@@ -8,13 +8,21 @@ import { ApprovalsScreen } from '../../../src/views/agents/ApprovalsScreen'
 import { BoardScreen } from '../../../src/views/agents/BoardScreen'
 import { IntegrationScreen } from '../../../src/views/agents/IntegrationScreen'
 import { PlanReviewScreen } from '../../../src/views/agents/PlanReviewScreen'
+import { ProjectsScreen } from '../../../src/views/agents/ProjectsScreen'
 
 const fixture = vi.hoisted(() => new Map<string, unknown>())
+const actionState = vi.hoisted(() => ({ calls: 0, planError: null as unknown }))
 
 vi.mock('../../../src/shared/bridge', () => ({ forgeApi: { agent: {} } }))
 vi.mock('../../../src/app/forge-events', () => ({
   useActivityFeed: () => [],
-  useAction: () => ({ busy: null, error: null }),
+  useAction: () => ({
+    busy: null,
+    error: ++actionState.calls === 2 ? actionState.planError : null,
+    setError: vi.fn(),
+    run: vi.fn(),
+  }),
+  useRecentEvents: () => [],
   useAsyncData: (_loader: unknown, key: string | null) => ({
     data: key ? fixture.get(key) ?? null : null,
     error: null,
@@ -47,7 +55,41 @@ function chat(modelId: string): string {
 }
 
 describe('acceptance states rendered by Forge', () => {
-  beforeEach(() => fixture.clear())
+  beforeEach(() => {
+    fixture.clear()
+    actionState.calls = 0
+    actionState.planError = null
+  })
+
+  it('shows the safe actionable provider usage-limit guidance in the planning error alert', () => {
+    const guidance = "The model provider's free usage limit has been reached. Subscribe to Go or switch to a model with available usage, then retry planning."
+    fixture.set('projects', [{ id: 'project-1', name: 'Demo', defaultBranch: 'main', repoRemote: null }])
+    fixture.set('workflows:project-1', [])
+    actionState.planError = { code: 'PROVIDER_ERROR', message: guidance, fieldErrors: {} }
+
+    const markup = renderToStaticMarkup(createElement(ProjectsScreen, { nav }))
+
+    expect(markup).toContain('role="alert"')
+    expect(markup).toContain(guidance.replaceAll("'", '&#x27;'))
+    expect(markup).toContain('PROVIDER_ERROR')
+  })
+
+  it('keeps unrelated provider failures generic in the planning error alert', () => {
+    const rawProviderError = 'provider request_token=private-token'
+    fixture.set('projects', [{ id: 'project-1', name: 'Demo', defaultBranch: 'main', repoRemote: null }])
+    fixture.set('workflows:project-1', [])
+    actionState.planError = {
+      code: 'PROVIDER_ERROR',
+      message: 'Planning failed during generation_failed.',
+      fieldErrors: {},
+    }
+
+    const markup = renderToStaticMarkup(createElement(ProjectsScreen, { nav }))
+
+    expect(markup).toContain('Planning failed during generation_failed.')
+    expect(markup).not.toContain(rawProviderError)
+    expect(markup).not.toContain('private-token')
+  })
 
   it('keeps a disabled dispatch capability visible on the board', () => {
     fixture.set('wf:workflow-1', { workflow, tasks: [], planFingerprint: 'plan-fingerprint' })

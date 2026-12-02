@@ -37,6 +37,14 @@ const MAX_BRANCH_LENGTH = 200
 const SAFE_REF_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const COMMIT_HASH = /^[0-9a-fA-F]{40,64}$/
 
+let worktreeHooksDirectory: string | null = null
+
+function emptyWorktreeHooksDirectory(): string {
+  if (worktreeHooksDirectory && fs.existsSync(worktreeHooksDirectory)) return worktreeHooksDirectory
+  worktreeHooksDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-worktree-nohooks-'))
+  return worktreeHooksDirectory
+}
+
 interface GitResult {
   stdout: string
   stderr: string
@@ -664,7 +672,8 @@ export class WorktreeManager {
   }
 
   private async git(args: string[], cwd?: string): Promise<GitResult> {
-    const command = cwd ? ['-C', cwd, ...args] : args
+    const hardening = ['-c', `core.hooksPath=${emptyWorktreeHooksDirectory()}`]
+    const command = cwd ? ['-C', cwd, ...hardening, ...args] : [...hardening, ...args]
     try {
       return await execFileAsync('git', command, {
         encoding: 'utf8',

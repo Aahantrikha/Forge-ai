@@ -59,8 +59,10 @@ describe('computeEffectivePermissions: worker ceiling ∩ snapshot, task ownersh
     expect(isWritableUnderNarrowing(path, result.narrowing)).toBe(writable)
   })
 
-  it('agent-record ownership is the valid task ownership, or nothing for a read-only profile', () => {
-    expect(computeEffectivePermissions(profile(ALL, ['src/**']), { fileOwnership: ['src/**', '.git/**'] }).writableOwnership).toEqual(['src/**'])
+  it('agent-record ownership is task ownership while separate narrowing sets enforce profile scope', () => {
+    const scoped = computeEffectivePermissions(profile(ALL, ['src/api/**']), { fileOwnership: ['src/**', '.git/**'] })
+    expect(scoped.writableOwnership).toEqual(['src/**'])
+    expect(scoped.narrowing.writableGlobSets).toEqual([['src/**'], ['src/api/**']])
     expect(computeEffectivePermissions(profile(['read_file'], [], true), { fileOwnership: ['src/**'] }).writableOwnership).toEqual([])
   })
 })
@@ -118,10 +120,32 @@ describe('review M-2: sound glob intersection persisted on the agent record', ()
     expect(computeEffectivePermissions(profile(['read_file'], [], true), { fileOwnership: ['src/**'] }).writableScopeConflict).toBeNull()
   })
 
-  it('the record ownership and the narrowing are the same list', () => {
+  it('fails closed for a malformed non-empty profile scope while preserving genuinely empty-scope semantics', () => {
+    const malformed = computeEffectivePermissions(profile(ALL, ['../outside/**']) as never, { fileOwnership: ['src/**'] })
+    expect(malformed.writableOwnership).toEqual([])
+    expect(malformed.writableScopeConflict).toContain('invalid writable globs')
+
+    const unrestricted = computeEffectivePermissions(profile(ALL, []), { fileOwnership: ['src/**'] })
+    expect(unrestricted.writableOwnership).toEqual(['src/**'])
+    expect(unrestricted.writableScopeConflict).toBeNull()
+  })
+
+  it('keeps real overlap that cannot be represented by one intersected glob and enforces both constraints at runtime', () => {
+    const permissions = computeEffectivePermissions(profile(ALL, ['**/*.ts']), { fileOwnership: ['src/*'] })
+    expect(permissions.writableScopeConflict).toBeNull()
+    expect(permissions.writableOwnership).toEqual(['src/*'])
+    expect(permissions.narrowing.writableGlobSets).toEqual([['src/*'], ['**/*.ts']])
+    expect(isWritableUnderNarrowing('src/a.ts', permissions.narrowing)).toBe(true)
+    expect(isWritableUnderNarrowing('src/a.js', permissions.narrowing)).toBe(false)
+    expect(isWritableUnderNarrowing('src/nested/a.ts', permissions.narrowing)).toBe(false)
+  })
+
+  it('the record keeps task ownership while narrowing separately enforces the profile limit', () => {
     const result = computeEffectivePermissions(profile(ALL, ['src/api/**']), { fileOwnership: ['src/**'] })
-    expect(result.writableOwnership).toEqual(['src/api/**'])
-    expect(result.narrowing.writableGlobSets).toEqual([['src/api/**']])
+    expect(result.writableOwnership).toEqual(['src/**'])
+    expect(result.narrowing.writableGlobSets).toEqual([['src/**'], ['src/api/**']])
+    expect(isWritableUnderNarrowing('src/api/file.ts', result.narrowing)).toBe(true)
+    expect(isWritableUnderNarrowing('src/ui/file.ts', result.narrowing)).toBe(false)
   })
 })
 

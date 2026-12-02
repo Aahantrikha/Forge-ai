@@ -4,21 +4,17 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   clampProfileBudgets,
-  PROFILE_WRITE_TOOLS,
-  writableGlobIssue,
   type AgentProfile,
   type Approval,
   type ExecutionLimits,
   type Task,
-  type ToolName,
 } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ModelCatalogEntry } from '../../src/shared/model'
 import type { AgentRuntime, ApprovalRequiredNotice, CommandFailedNotice } from '../agents/agent-runtime'
 import type { StructuredLogger } from '../observability/logger'
-import { EXECUTION_PROFILES, type ForgeToolName } from '../opencode/execution-profiles'
+import { computeEffectivePermissions, type EffectivePermissions } from '../agents/profiles/effective-permissions'
 import {
-  intersectGlobLists,
   isWritableUnderNarrowing,
   sharedAgentToolNarrowing,
   toolRefusals,
@@ -41,6 +37,9 @@ import {
   type TaskExecutor,
 } from './ports'
 import { EventOutbox, TaskStateMachine } from './task-state-machine'
+
+export { computeEffectivePermissions } from '../agents/profiles/effective-permissions'
+export type { EffectivePermissions } from '../agents/profiles/effective-permissions'
 
 // ---------------------------------------------------------------------------
 // Ports
@@ -134,74 +133,6 @@ export interface AgentTaskExecutorOptions {
 // ---------------------------------------------------------------------------
 // Pure policy
 // ---------------------------------------------------------------------------
-
-const FORGE_TO_AGENT_TOOL: Record<ForgeToolName, ToolName> = {
-  read_file: 'read_file',
-  list_directory: 'list_directory',
-  search_codebase: 'search_codebase',
-  write_file: 'write_file',
-  edit_file: 'edit_file',
-  run_command: 'execute_command',
-  send_message: 'send_message',
-  read_messages: 'read_messages',
-}
-
-export interface EffectivePermissions {
-  /** worker ceiling ∩ snapshot.toolPermissions (minus write tools for readOnly). */
-  forgeTools: ForgeToolName[]
-  /** The same set in agent-record tool names (ToolRegistry / CommandPolicy). */
-  agentTools: ToolName[]
-  readOnly: boolean
-  /** Agent-record ownership: the task's (valid) file ownership, or [] when readOnly. */
-  writableOwnership: string[]
-  /** Main-process narrowing enforced by ForgeToolExecutor and re-checked at commit. */
-  narrowing: AgentToolNarrowing
-  /** Non-null when profile globs provably do not overlap task ownership (fails the attempt as configuration). */
-  writableScopeConflict: string | null
-}
-
-/**
- * Effective permissions of a task attempt:
- *  - tools = worker execution-profile ceiling ∩ snapshot.toolPermissions;
- *    a readOnly profile additionally loses write_file, edit_file and
- *    run_command (a shell can mutate the worktree);
- *  - writable scope = task.fileOwnership ∩ snapshot.filesystem.writableGlobs
- *    (empty writableGlobs and not readOnly => task.fileOwnership only;
- *    readOnly => nothing). Task globs that fail the profile glob rules
- *    (absolute, "..", targeting .git, …) are dropped (fail closed). .git and
- *    secret files are never writable (isProtectedPath).
- */
-export function computeEffectivePermissions(
-  profile: Pick<AgentProfile, 'toolPermissions' | 'filesystem'>,
-  task: Pick<Task, 'fileOwnership'>
-): EffectivePermissions {
-  const readOnly = profile.filesystem.readOnly
-  const ceiling = EXECUTION_PROFILES.worker.forgeTools
-  const forgeTools = ceiling.filter(
-    (tool) => profile.toolPermissions.includes(tool) && !(readOnly && PROFILE_WRITE_TOOLS.includes(tool))
-  )
-  const taskGlobs = [...new Set(task.fileOwnership.filter((glob) => writableGlobIssue(glob) === null))]
-  const profileGlobs = profile.filesystem.writableGlobs.filter((glob) => writableGlobIssue(glob) === null)
-  // One list, persisted on the agent record AND used as the narrowing, so the
-  // ToolRegistry ownership check enforces the profile globs even when no
-  // narrowing entry exists (fail closed). It is provably ⊆ task ∩ profile.
-  const writable = readOnly ? [] : profileGlobs.length > 0 ? intersectGlobLists(taskGlobs, profileGlobs) : taskGlobs
-  // Review R-1: a profile that declares writable globs which provably do not
-  // overlap the (non-empty) task ownership is a misconfiguration, not a
-  // silent no-op. Reported before any agent is spawned.
-  const writableScopeConflict =
-    !readOnly && profileGlobs.length > 0 && taskGlobs.length > 0 && writable.length === 0
-      ? `task [${taskGlobs.slice(0, 5).join(', ')}] vs profile [${profileGlobs.slice(0, 5).join(', ')}]`
-      : null
-  return {
-    forgeTools: [...forgeTools],
-    agentTools: forgeTools.map((tool) => FORGE_TO_AGENT_TOOL[tool]),
-    readOnly,
-    writableOwnership: [...writable],
-    narrowing: { allowedTools: [...forgeTools], readOnly, writableGlobSets: [[...writable]] },
-    writableScopeConflict,
-  }
-}
 
 /**
  * Review R-6: a provider quota / billing refusal is a hard wall, not a

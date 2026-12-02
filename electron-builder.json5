@@ -8,6 +8,7 @@
     "node_modules/opencode-ai/bin/**/*"
   ],
   "productName": "Forge AI",
+  "afterPack": "build/nsis-owned-files.mjs",
   "directories": {
     "output": "release/${version}"
   },

@@ -8,6 +8,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createAssignmentLookup } from '../../../electron/agents/profiles/assignment-service'
 import { DispatchLedger } from '../../../electron/orchestration/dispatch-ledger'
+import { WorktreeManagerProvisioner } from '../../../electron/orchestration/ports'
 import { createE2Harness, waitUntil, type E2Harness } from './e2-harness'
 import { runGit } from '../git-worktrees/git-fixture'
 
@@ -145,6 +146,28 @@ describe('E2 execution pipeline (scheduler -> executor -> worktree -> commit)', 
     await services.scheduler.tick(h.workflowId)
     expect(h.context.repositories.dispatch.listByTask('dep-b')).toEqual([])
 
+    const worktreeCount = h.context.repositories.worktrees.listActive().length
+    const provisioner = WorktreeManagerProvisioner.fromRepositories(h.worktreeManager, h.context.repositories)
+    await expect(provisioner.provision(h.workflowId, 'dep-b', 'coding')).rejects.toMatchObject({ code: 'CONFLICT' })
+    expect(h.context.repositories.worktrees.listActive()).toHaveLength(worktreeCount)
+
+    // This scheduler-only test doesn't install the full verification pipeline;
+    // seed the durable passed-verification record it requires before the
+    // dependent can consume dep-a's output.
+    const [attemptA] = h.context.repositories.dispatch.listByTask('dep-a')
+    const resultA = h.context.repositories.dispatch.getAttemptResult(attemptA.id)!
+    const verification = h.context.repositories.verification.startRun({
+      workflowId: h.workflowId,
+      taskId: 'dep-a',
+      attemptId: attemptA.id,
+      integrationRunId: null,
+      scope: 'task',
+      worktreePath: attemptA.worktreePath!,
+      baseCommit: resultA.baseCommit!,
+      headCommit: resultA.headCommit!,
+      implementerAgentId: resultA.agentId,
+    })
+    h.context.repositories.verification.updateRun(verification.id, { status: 'passed', finishedAt: Date.now() })
     services.scheduler.tasks.completeReview('dep-a')
     const next = await services.scheduler.tick(h.workflowId)
     expect(next.dispatched.map((attempt) => attempt.taskId)).toEqual(['dep-b'])

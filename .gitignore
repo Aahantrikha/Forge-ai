@@ -19,6 +19,8 @@ release
 !/docs/
 !/docs/release-readiness/
 !/docs/release-readiness/*.md
+!/docs/architecture/git-merge-policy.md
+!/docs/architecture/git-ref-lifecycle.md
 
 # Third-party agent/editor tooling staged inside the project
 .antigravity/

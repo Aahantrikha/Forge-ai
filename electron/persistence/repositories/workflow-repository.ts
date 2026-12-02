@@ -207,6 +207,20 @@ export class WorkflowRepository {
     return this.getById(id)
   }
 
+  /** Pins a legacy workflow's missing base exactly once; concurrent callers reuse the winner. */
+  pinBaseCommitIfMissing(id: string, baseCommit: string): string {
+    if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(baseCommit)) {
+      throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Workflow base must be a full commit SHA.', { workflowId: id })
+    }
+    this.store.db
+      .prepare('UPDATE workflows SET base_commit = ?, updated_at = ? WHERE id = ? AND base_commit IS NULL')
+      .run(baseCommit, now(), id)
+    const workflow = this.getById(id)
+    if (!workflow) throw new ForgeErrorImpl('NOT_FOUND', 'Workflow not found.', { workflowId: id })
+    if (!workflow.baseCommit) throw new ForgeErrorImpl('CONFLICT', 'Workflow base could not be pinned.', { workflowId: id })
+    return workflow.baseCommit
+  }
+
   delete(id: string): void {
     this.store.db.prepare('DELETE FROM workflows WHERE id = ?').run(id)
   }

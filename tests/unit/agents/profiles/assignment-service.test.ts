@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { TaskAssignmentSchema, canonicalJson, type AssignmentPolicy } from '../../../../src/shared/domain'
 import { canonicalSha256, hashProfileSnapshot } from '../../../../electron/persistence/repositories'
 import { AssignmentService, createAssignmentLookup } from '../../../../electron/agents/profiles/assignment-service'
+import { computeEffectivePermissions } from '../../../../electron/agents/profiles/effective-permissions'
+import { isWritableUnderNarrowing } from '../../../../electron/opencode/forge-tools'
+import { ExecutionStartApprovals } from '../../../../electron/orchestration/execution-start-gate'
 import { withTempContext } from '../../../helpers'
 import { definition, expectForgeError, harness, type Harness } from './helpers'
 
@@ -196,6 +199,144 @@ describe('AssignmentService — manual', () => {
       expect(h.assignments.getHistory(task.id)).toHaveLength(1)
       expectForgeError(() => h.assignments.revoke(task.id, 'again'), 'NOT_FOUND')
       expect(h.events).toContainEqual(expect.objectContaining({ type: 'assignment:revoked', assignmentId: assignment.id }))
+    })
+  })
+})
+
+describe('AssignmentService — writable scope preflight', () => {
+  it('accepts compatible and unrestricted scopes without broadening task ownership', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const compatible = h.profiles.create(definition({ filesystem: { writableGlobs: ['src/backend/**'], readOnly: false } }))
+      const unrestricted = h.profiles.create(definition({ name: 'Unrestricted writer', filesystem: { writableGlobs: [], readOnly: false } }))
+      const task = h.task('Implement the docs page', { fileOwnership: ['docs/**'] })
+      const compatibleTask = h.task('Implement backend handler', { fileOwnership: ['src/backend/**'] })
+
+      const compatibleAssignment = h.assignments.assignManual(compatibleTask.id, compatible.id)
+      const unrestrictedAssignment = h.assignments.assignManual(task.id, unrestricted.id)
+      expect(computeEffectivePermissions(compatibleAssignment.profileSnapshot.profile, compatibleTask).writableOwnership).toEqual([
+        'src/backend/**',
+      ])
+      expect(computeEffectivePermissions(unrestrictedAssignment.profileSnapshot.profile, task).writableOwnership).toEqual(['docs/**'])
+    })
+  })
+
+  it('accepts a real but unrepresentable glob overlap and leaves both runtime constraints intact', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const profile = h.profiles.create(definition({ filesystem: { writableGlobs: ['electron/api/**'], readOnly: false } }))
+      const task = h.task('Implement typed Electron handlers', { fileOwnership: ['electron/**/*.ts'] })
+
+      const assignment = h.assignments.assignManual(task.id, profile.id)
+      const permissions = computeEffectivePermissions(assignment.profileSnapshot.profile, task)
+      expect(permissions.writableScopeConflict).toBeNull()
+      expect(permissions.writableOwnership).toEqual(['electron/**/*.ts'])
+      expect(permissions.narrowing.writableGlobSets).toEqual([['electron/**/*.ts'], ['electron/api/**']])
+      expect(isWritableUnderNarrowing('electron/api/handler.ts', permissions.narrowing)).toBe(true)
+      expect(isWritableUnderNarrowing('electron/auth/handler.ts', permissions.narrowing)).toBe(false)
+    })
+  })
+
+  it('rejects disjoint scoped assignments before writing assignment history or emitting events', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const profile = h.profiles.create(definition({ filesystem: { writableGlobs: ['electron/**'], readOnly: false } }))
+      const task = h.task('Implement the docs page', { fileOwnership: ['docs/**'] })
+
+      const error = expectForgeError(() => h.assignments.assignManual(task.id, profile.id), 'INVALID_ARGUMENT')
+      expect(error.details).toMatchObject({ taskId: task.id, profileId: profile.id })
+      expect(h.assignments.getHistory(task.id)).toEqual([])
+      expect(h.events.some((event) => event.type === 'assignment:created' && event.taskId === task.id)).toBe(false)
+    })
+  })
+
+  it('rejects a malformed-only nonempty profile scope before assignment persistence', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const profile = h.profiles.create(definition())
+      const malformed = { ...profile, filesystem: { ...profile.filesystem, writableGlobs: ['../outside/**'] } }
+      const repository = context.repositories.agentProfiles
+      const getById = repository.getById.bind(repository)
+      repository.getById = (profileId) => (profileId === profile.id ? malformed : getById(profileId))
+      const task = h.task('Implement the docs page', { fileOwnership: ['docs/**'] })
+
+      const error = expectForgeError(() => h.assignments.assignManual(task.id, profile.id), 'INVALID_ARGUMENT')
+      expect(error.details?.scopeConflict).toContain('invalid writable globs')
+      expect(h.assignments.getHistory(task.id)).toEqual([])
+      expect(h.events.some((event) => event.type === 'assignment:created' && event.taskId === task.id)).toBe(false)
+    })
+  })
+
+  it('keeps read-only assignments non-writable and does not invent a writable intersection', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const profile = h.profiles.create(definition({
+        toolPermissions: ['read_file'],
+        filesystem: { writableGlobs: [], readOnly: true },
+      }))
+      const task = h.task('Review the docs page', { taskType: 'review', fileOwnership: ['docs/**'] })
+
+      const assignment = h.assignments.assignManual(task.id, profile.id)
+      const permissions = computeEffectivePermissions(assignment.profileSnapshot.profile, task)
+      expect(permissions.readOnly).toBe(true)
+      expect(permissions.writableOwnership).toEqual([])
+      expect(permissions.forgeTools).not.toContain('write_file')
+      expect(permissions.writableScopeConflict).toBeNull()
+    })
+  })
+
+  it('blocks a legacy incompatible assignment before execution-start approval', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      const profile = h.profiles.create(definition({ filesystem: { writableGlobs: ['electron/**'], readOnly: false } }))
+      const task = h.task('Implement the docs page', { fileOwnership: ['docs/**'] })
+      context.repositories.taskAssignments.insert({
+        id: 'legacy-incompatible-assignment',
+        workflowId: h.workflowId,
+        taskId: task.id,
+        profile,
+        mode: 'manual',
+        source: 'user',
+        actor: 'user',
+        rationale: 'Preflight regression fixture.',
+        suggestedRole: 'backend',
+      })
+      const approvals = new ExecutionStartApprovals({
+        database: context.database,
+        repositories: context.repositories,
+        events: context.events,
+        review: {
+          loadCurrentPlan: () => ({ workflow: {} as never, artifact: {} as never, plan: {} as never, fingerprint: 'fingerprint' }),
+        },
+      })
+
+      const error = expectForgeError(() => approvals.currentBinding(h.workflowId), 'CONFLICT')
+      expect(error.details).toMatchObject({ taskId: task.id, profileId: profile.id })
+      expect(approvals.isApproved(h.workflowId)).toBe(false)
+      expect(context.repositories.approvals.listByWorkflow(h.workflowId)).toEqual([])
+    })
+  })
+
+  it('removes incompatible candidates from suggestions and automatic assignment', () => {
+    withTempContext((context) => {
+      const h = harness(context)
+      h.profiles.seedBuiltIns()
+      const compatible = h.profiles.create(definition({
+        name: 'Docs writer',
+        filesystem: { writableGlobs: ['docs/**'], readOnly: false },
+      }))
+      const incompatible = h.profiles.create(definition({
+        name: 'Electron writer',
+        filesystem: { writableGlobs: ['electron/**'], readOnly: false },
+      }))
+      const task = h.task('Implement docs/hello.md', { role: 'backend', fileOwnership: ['docs/**'] })
+
+      const suggestions = h.assignments.suggest(task.id).map((candidate) => candidate.profileId)
+      expect(suggestions).toContain(compatible.id)
+      expect(suggestions).not.toContain(incompatible.id)
+      const result = auto(h, automatic({ allowedProfileIds: [incompatible.id, compatible.id] }))
+      expect(result.assigned.map((assignment) => assignment.profileId)).toEqual([compatible.id])
+      expect(result.unassigned).toEqual([])
     })
   })
 })

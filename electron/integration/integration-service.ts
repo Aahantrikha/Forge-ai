@@ -20,7 +20,7 @@ import type { VerificationArtifactStore } from '../verification/artifact-store'
 import type { CommandRunResult, VerificationCommandRunner } from '../verification/command-runner'
 import { computeDiffFacts, isNonRegularChange } from '../verification/diff-facts'
 import { inspectCommittedDiff, safeDiffPath } from '../verification/diff-publication'
-import { COMMIT_SHA, resolveCommit, runGit, statusEntries } from '../verification/git'
+import { assertNoConfiguredMergeDrivers, COMMIT_SHA, resolveCommit, runGit, statusEntries } from '../verification/git'
 import { assertUserActor, type VerificationProfileService } from '../verification/verification-profile-service'
 
 export const INTEGRATION_ACTOR = 'forge-integration'
@@ -241,10 +241,15 @@ export class IntegrationService {
     }
 
     try {
+      await assertNoConfiguredMergeDrivers(repoPath)
       // (b) merge each verified head in dependency order.
       for (const task of order) {
         const passed = verified.get(task.id)!
         const message = `Forge: integrate task ${task.id}\n\n${task.objective.slice(0, 200)}\nVerified head ${passed.headCommit} (verification run ${passed.id})`
+        // extensions.worktreeConfig can add merge drivers visible only from
+        // this linked worktree, so recheck its effective config immediately
+        // before each merge as well as the source repository above.
+        await assertNoConfiguredMergeDrivers(worktree.path)
         // Writes the integration worktree: normal attribute handling (eol/filters) so commands run on what the user will get.
         const merge = await runGit(worktree.path, ['merge', '--no-ff', '--no-edit', '--no-verify', '-m', message, passed.headCommit], {
           identity: true,

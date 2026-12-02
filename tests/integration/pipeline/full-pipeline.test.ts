@@ -246,6 +246,10 @@ describe('W-4 full pipeline (always on)', () => {
     // gamma runs a command that needs a human approval: it must go through main's native approval prompt.
     const command = { executable: 'node', args: ['-e', "require('fs').mkdirSync('src/gamma',{recursive:true});require('fs').writeFileSync('src/gamma/generated.txt','generated')"] }
     h.script(gamma, async (ctx) => {
+      const alphaOutput = await ctx.tool('read_file', { path: 'src/alpha/index.ts' })
+      const betaOutput = await ctx.tool('read_file', { path: 'src/beta/index.ts' })
+      if (alphaOutput.isError || !alphaOutput.text.includes('alpha = 1')) throw new Error(`alpha dependency output is missing: ${alphaOutput.text}`)
+      if (betaOutput.isError || !betaOutput.text.includes('beta = 1')) throw new Error(`beta dependency output is missing: ${betaOutput.text}`)
       if (ctx.round === 0) {
         const write = await ctx.tool('write_file', { path: 'src/gamma/wire.ts', content: "import './../alpha'\n" })
         if (write.isError) throw new Error(write.text)
@@ -302,6 +306,8 @@ describe('W-4 full pipeline (always on)', () => {
       const attempt = h.repos.dispatch.latestForTask(merged.taskId)!
       expect(merged.headCommit).toBe(h.repos.dispatch.getAttemptResult(attempt.id)!.headCommit)
     }
+    expect(git(h.repo, 'show', `${run.headCommit}:src/alpha/index.ts`)).toContain('alpha = 1')
+    expect(git(h.repo, 'show', `${run.headCommit}:src/beta/index.ts`)).toContain('beta = 1')
     expect(git(h.repo, 'show', `${run.headCommit}:src/gamma/generated.txt`)).toBe('generated')
 
     // Events: attempts, verification, integration, worker activity (bounded, redacted).
@@ -378,6 +384,165 @@ describe('W-4 full pipeline (always on)', () => {
     expect(history.find((entry) => entry.actionType === 'git_merge')).toMatchObject({ status: 'consumed', decidedBy: 'user' })
     expect(await h.invoke<ApprovalHistoryEntry[]>(IpcChannels.approvalHistory, {})).toHaveLength(history.length)
     expect(fs.readdirSync(path.join(h.userData, 'artifacts', 'verification')).length).toBeGreaterThan(0)
+  }, 240_000)
+
+  it('fails closed when verified sibling dependencies have conflicting outputs', async () => {
+    const h = await harness()
+    const setup = await setupWorkflow(h, [
+      { id: 'a-left', title: 'Write left value', fileOwnership: ['docs/**'] },
+      { id: 'b-right', title: 'Write right value', fileOwnership: ['docs/**'] },
+      { id: 'c-conflict', title: 'Write conflicting value', fileOwnership: ['docs/**'] },
+      { id: 'join', title: 'Join sibling values', fileOwnership: ['docs/**'], dependencies: ['a-left', 'b-right', 'c-conflict'] },
+    ])
+    const left = setup.taskId('a-left')
+    const right = setup.taskId('b-right')
+    const conflict = setup.taskId('c-conflict')
+    const join = setup.taskId('join')
+    for (const [taskId, file, value] of [
+      [left, 'docs/shared.md', 'LEFT'],
+      [right, 'docs/other.md', 'RIGHT'],
+      [conflict, 'docs/shared.md', 'CONFLICT'],
+    ] as const) {
+      h.script(taskId, async (ctx) => {
+        const write = await ctx.tool('write_file', { path: file, content: `${value}\n` })
+        if (write.isError) throw new Error(write.text)
+        return `wrote ${value}`
+      })
+    }
+    h.script(join, async (ctx) => {
+      const write = await ctx.tool('write_file', { path: 'docs/joined.md', content: 'SHOULD NOT RUN\n' })
+      if (write.isError) throw new Error(write.text)
+      return 'unexpectedly ran'
+    })
+
+    await h.invoke(IpcChannels.workflowStartExecution, { workflowId: setup.workflowId })
+    await waitFor(() => h.repos.tasks.getById(join)?.status === 'failed', 120_000, 'conflicting dependency context rejection')
+
+    for (const sibling of [left, right, conflict]) expect(h.repos.tasks.getById(sibling)?.status).toBe('completed')
+    const joinAttempt = h.repos.dispatch.latestForTask(join)!
+    expect(joinAttempt).toMatchObject({ state: 'failed', failureClass: 'provisioning_failed', worktreeId: null })
+    expect(joinAttempt.failureReason).toContain('cannot be combined without conflicts')
+    expect(h.repos.dispatch.getAttemptResult(joinAttempt.id)?.headCommit).toBeNull()
+    expect(git(h.repo, 'ls-tree', '-r', '--name-only', 'main').split('\n')).not.toContain('docs/shared.md')
+    expect(git(h.repo, 'rev-parse', 'main')).toBe(h.baseCommit)
+    expect(git(h.repo, 'for-each-ref', '--format=%(refname)', 'refs/forge/dependency-contexts')).toBe('')
+  }, 240_000)
+
+  it('uses pinned context attributes even when the source checkout has a conflicting merge policy', async () => {
+    const h = await harness({ files: {
+      '.gitattributes': 'docs/shared.txt merge=union\n',
+      'docs/shared.txt': 'BASE\n',
+    } })
+    const setup = await setupWorkflow(h, [
+      { id: 'left', title: 'Add left line', fileOwnership: ['docs/**'] },
+      { id: 'right', title: 'Add right line', fileOwnership: ['docs/**'] },
+      { id: 'join', title: 'Read merged lines', fileOwnership: ['docs/**'], dependencies: ['left', 'right'] },
+    ])
+    const left = setup.taskId('left')
+    const right = setup.taskId('right')
+    const join = setup.taskId('join')
+    h.script(left, async (ctx) => {
+      const write = await ctx.tool('write_file', { path: 'docs/shared.txt', content: 'BASE\nLEFT\n', overwrite: true })
+      if (write.isError) throw new Error(write.text)
+      return 'added left line'
+    })
+    h.script(right, async (ctx) => {
+      const write = await ctx.tool('write_file', { path: 'docs/shared.txt', content: 'BASE\nRIGHT\n', overwrite: true })
+      if (write.isError) throw new Error(write.text)
+      return 'added right line'
+    })
+    h.script(join, async (ctx) => {
+      const merged = await ctx.tool('read_file', { path: 'docs/shared.txt' })
+      if (merged.isError || !merged.text.includes('LEFT') || !merged.text.includes('RIGHT')) {
+        throw new Error(`repository merge attributes were not applied to dependency context: ${merged.text}`)
+      }
+      const write = await ctx.tool('write_file', { path: 'docs/joined.md', content: 'READ BOTH\n' })
+      if (write.isError) throw new Error(write.text)
+      return 'read both merged lines'
+    })
+
+    // The workflow is pinned to h.baseCommit with merge=union. Move the source
+    // checkout onto another branch whose attributes would reject the same
+    // sibling edits if merge-tree read attributes from the active checkout.
+    git(h.repo, 'checkout', '-b', 'user-attribute-drift')
+    fs.writeFileSync(path.join(h.repo, '.gitattributes'), 'docs/shared.txt merge=binary\n')
+    git(h.repo, 'add', '.gitattributes')
+    git(h.repo, 'commit', '-m', 'change source checkout merge policy')
+    const sourceCheckoutHead = git(h.repo, 'rev-parse', 'HEAD')
+
+    await h.invoke(IpcChannels.workflowStartExecution, { workflowId: setup.workflowId })
+    await waitFor(() => h.workflowStatus(setup.workflowId) === 'awaiting_merge_approval', 120_000, 'attribute-aware dependency integration')
+    await h.stack.services.coordinator.whenIdle()
+
+    const integrated = h.repos.integration.latestRun(setup.workflowId)!
+    expect(integrated.status).toBe('ready')
+    const finalFile = git(h.repo, 'show', `${integrated.headCommit}:docs/shared.txt`)
+    expect(finalFile).toContain('LEFT')
+    expect(finalFile).toContain('RIGHT')
+    expect(git(h.repo, 'rev-parse', 'main')).toBe(h.baseCommit)
+    expect(git(h.repo, 'rev-parse', 'HEAD')).toBe(sourceCheckoutHead)
+    expect(git(h.repo, 'branch', '--show-current')).toBe('user-attribute-drift')
+    expect(git(h.repo, 'for-each-ref', '--format=%(refname)', 'refs/forge/dependency-contexts')).toBe('')
+  }, 240_000)
+
+  it('passes verified outputs through transitive dependencies and keeps retry bases immutable', async () => {
+    const h = await harness()
+    const setup = await setupWorkflow(h, [
+      { id: 'writer', title: 'Write greeting', fileOwnership: ['docs/**'] },
+      { id: 'validator', title: 'Validate greeting', fileOwnership: ['docs/**'], dependencies: ['writer'] },
+      { id: 'consumer', title: 'Consume validated greeting', fileOwnership: ['docs/**'], dependencies: ['validator'] },
+    ])
+    const writer = setup.taskId('writer')
+    const validator = setup.taskId('validator')
+    const consumer = setup.taskId('consumer')
+    h.script(writer, async (ctx) => {
+      const write = await ctx.tool('write_file', { path: 'docs/hello.md', content: 'HELLO\n' })
+      if (write.isError) throw new Error(write.text)
+      return 'wrote greeting'
+    })
+    let validatorRuns = 0
+    h.script(validator, async (ctx) => {
+      validatorRuns += 1
+      if (validatorRuns === 1) throw new Error('exercise a fresh retry worktree')
+      const input = await ctx.tool('read_file', { path: 'docs/hello.md' })
+      if (input.isError || !input.text.endsWith('\nHELLO\n')) throw new Error(`writer output is unavailable: ${input.text}`)
+      const write = await ctx.tool('write_file', { path: 'docs/validated.md', content: 'VALIDATED\n' })
+      if (write.isError) throw new Error(write.text)
+      return 'validated greeting'
+    })
+    h.script(consumer, async (ctx) => {
+      for (const [file, output] of [['docs/hello.md', 'HELLO'], ['docs/validated.md', 'VALIDATED']] as const) {
+        const input = await ctx.tool('read_file', { path: file })
+        if (input.isError || !input.text.endsWith(`\n${output}\n`)) throw new Error(`transitive dependency output is unavailable at ${file}: ${input.text}`)
+      }
+      const write = await ctx.tool('write_file', { path: 'docs/final.md', content: 'READY\n' })
+      if (write.isError) throw new Error(write.text)
+      return 'consumed dependency outputs'
+    })
+
+    await h.invoke(IpcChannels.workflowStartExecution, { workflowId: setup.workflowId })
+    await waitFor(() => h.workflowStatus(setup.workflowId) === 'awaiting_merge_approval', 120_000, 'dependency workflow integration')
+    await h.stack.services.coordinator.whenIdle()
+
+    const validatorAttempts = h.repos.dispatch.listByTask(validator)
+    expect(validatorAttempts.map((attempt) => attempt.state)).toEqual(['failed', 'succeeded'])
+    const validatorBases = validatorAttempts.map((attempt) => h.repos.worktrees.getById(attempt.worktreeId!)!.baseCommit)
+    expect(validatorBases[0]).not.toBe(h.baseCommit)
+    expect(validatorBases[1]).toBe(validatorBases[0])
+    const [writerAttempt] = h.repos.dispatch.listByTask(writer)
+    const [consumerAttempt] = h.repos.dispatch.listByTask(consumer)
+    expect(h.repos.worktrees.getById(writerAttempt.worktreeId!)!.baseCommit).toBe(h.baseCommit)
+    expect(h.repos.worktrees.getById(consumerAttempt.worktreeId!)!.baseCommit).not.toBe(h.baseCommit)
+    expect(h.repos.verification.latestPassedTaskRun(writer)?.status).toBe('passed')
+    expect(h.repos.verification.latestPassedTaskRun(validator)?.status).toBe('passed')
+    expect(h.repos.verification.latestPassedTaskRun(consumer)?.status).toBe('passed')
+
+    const integrated = h.repos.integration.latestRun(setup.workflowId)!
+    expect(integrated.status).toBe('ready')
+    expect(git(h.repo, 'show', `${integrated.headCommit}:docs/hello.md`)).toBe('HELLO')
+    expect(git(h.repo, 'show', `${integrated.headCommit}:docs/validated.md`)).toBe('VALIDATED')
+    expect(git(h.repo, 'show', `${integrated.headCommit}:docs/final.md`)).toBe('READY')
+    expect(git(h.repo, 'rev-parse', 'main')).toBe(h.baseCommit)
   }, 240_000)
 
   it('restart mid-execution: dispose + recreate on the same DB recovers the interrupted attempt and finishes', async () => {

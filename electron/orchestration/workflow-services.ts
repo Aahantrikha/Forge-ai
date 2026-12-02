@@ -301,6 +301,7 @@ export function createPipelineServices(options: PipelineServicesOptions): Pipeli
     async start() {
       if (started || disposing) return
       started = true
+      await core.provisioner.initialize?.()
       await merges.recoverInterrupted((error) => onError(error, 'merge-recovery'))
       if (disposing) return
       scheduler.startMonitor(options.monitorIntervalMs)

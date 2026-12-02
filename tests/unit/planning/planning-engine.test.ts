@@ -305,6 +305,28 @@ describe('PlanningEngine', () => {
     expect(cancelledError.stage).toBe('generation_failed')
   })
 
+  it('classifies the known free-usage refusal without retaining provider text or secrets', async () => {
+    const quota = createHarness()
+    quota.gateway.generateText.mockRejectedValueOnce(
+      new ForgeErrorImpl('PROVIDER_ERROR', 'Free usage exceeded, subscribe to Go. request_token=private-token')
+    )
+    const quotaError = await expectEngineFailure(quota.engine.plan(quota.request))
+
+    expect(quotaError.code).toBe('PROVIDER_ERROR')
+    expect(quotaError.stage).toBe('generation_failed')
+    expect(quotaError.codes).toContain('generation_failed: usage_limit_exceeded')
+    expect(JSON.stringify(quotaError)).not.toContain('Free usage exceeded')
+    expect(JSON.stringify(quotaError)).not.toContain('private-token')
+
+    const unrelated = createHarness()
+    unrelated.gateway.generateText.mockRejectedValueOnce(
+      new ForgeErrorImpl('PROVIDER_ERROR', 'provider secret=private-token')
+    )
+    const unrelatedError = await expectEngineFailure(unrelated.engine.plan(unrelated.request))
+    expect(unrelatedError.codes).not.toContain('generation_failed: usage_limit_exceeded')
+    expect(JSON.stringify(unrelatedError)).not.toContain('private-token')
+  })
+
   it('rejects an invalid generation result with a structured internal error', async () => {
     const { engine, gateway, request } = createHarness()
     gateway.generateText.mockResolvedValueOnce(undefined as unknown as GenerateTextResult)

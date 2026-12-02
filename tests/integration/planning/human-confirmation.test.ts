@@ -51,6 +51,12 @@ const approvalsOf = (type: string) => h.context.repositories.approvals.listByWor
 const approve = () => h.invoke<ApprovePlanResult>(IpcChannels.workflowApprovePlan, { workflowId: wf(), planFingerprint: created.planFingerprint })
 const start = () => h.invoke<WorkflowStartExecutionResult>(IpcChannels.workflowStartExecution, { workflowId: wf() })
 
+function databaseProfileForApiTask(): string {
+  const profile = h.services.profiles.duplicate('builtin:database', { name: 'Database' })
+  h.services.profiles.update(profile.id, { filesystem: { writableGlobs: ['electron/api/**'], readOnly: false } })
+  return profile.id
+}
+
 async function assign(profiles = ['builtin:backend', 'builtin:frontend', 'builtin:qa']): Promise<void> {
   const plan = await getPlan()
   for (const [index, task] of plan.tasks.entries()) {
@@ -162,8 +168,9 @@ describe('workflow:start-execution requires a native confirmation of the exact a
 
   it('assignments changed while the start dialog was open: refused, nothing recorded', async () => {
     const plan = await getPlan()
+    const databaseProfileId = databaseProfileForApiTask()
     h.confirmAnswer = async () => {
-      h.services.assignments.assignManual(plan.tasks[0].id, 'builtin:database', 'user')
+      h.services.assignments.assignManual(plan.tasks[0].id, databaseProfileId, 'user')
       return true
     }
     await expectIpcError(start(), 'CONFLICT')
@@ -180,9 +187,10 @@ describe('workflow:start-execution requires a native confirmation of the exact a
     it('declining the change applies nothing', async () => {
       const plan = await getPlan()
       const before = h.context.repositories.taskAssignments.getActiveByTask(plan.tasks[0].id)!.id
+      const databaseProfileId = databaseProfileForApiTask()
       h.confirmAnswer = false
       const error = await expectIpcError(
-        h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: 'builtin:database' }),
+        h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: databaseProfileId }),
         'PERMISSION_DENIED'
       )
       expect(error.details).toMatchObject({ reason: 'user_declined' })
@@ -193,11 +201,12 @@ describe('workflow:start-execution requires a native confirmation of the exact a
 
     it('a confirmed change closes the gate until the new set is confirmed (renewal)', async () => {
       const plan = await getPlan()
+      const databaseProfileId = databaseProfileForApiTask()
       // Confirm the change, decline the immediate renewal.
       h.confirmAnswer = (request) => request.kind === 'assignment_change'
-      await h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: 'builtin:database' })
+      await h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: databaseProfileId })
       expect(h.confirmations.map((request) => request.kind)).toEqual(['assignment_change', 'renew_execution'])
-      expect(h.confirmations[1].detail).toMatch(/"Build the API" -> "Database"@v1/)
+      expect(h.confirmations[1].detail).toMatch(/"Build the API" -> "Database"@v2/)
       expect(h.services.control.executionApprovals.isApproved(wf())).toBe(false)
       expect((await getPlan()).executionApproved).toBe(false)
 
