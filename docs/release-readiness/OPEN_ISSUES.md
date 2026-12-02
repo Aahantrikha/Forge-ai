@@ -6,7 +6,7 @@
 
 | Priority | Open item | Next action |
 |---|---|---|
-| P1 | Installed GUI workflow has not executed | Await action-time owner confirmation for the exact verifier `node check.cjs` allowlist (600-second limit), then finish writer → dependent verifier, inspect review/diff/report, and confirm the disposable demo `main` stays untouched. No merge approval. |
+| P1 | Installed GUI workflow has not executed | The writer is assigned to the saved file-only profile. A verifier profile with `run_command`, no file-write tools and a 600-second timeout is drafted but unsaved. Await action-time owner confirmation before saving it or approving the exact `node check.cjs` verification profile; then finish writer → dependent verifier, inspect review/diff/report, and confirm demo `main` stays untouched. No merge approval. |
 | P1 | Final independent sign-off | Security must review final installer source/package and lifecycle; QA and Client Acceptance must review the exact package and completed GUI flow. Specialist agent credits were unavailable at this checkpoint, so no final sign-off is claimed. |
 | P1 | Distribution posture | No code-signing credential was found in the checked Windows stores. Owner choice remains pending: trusted signed public distribution or explicitly unsigned internal-only evaluation. |
 | P2 | Original v3 status-2 installer incident | Nonreproduced after registered install; later exact-argv v3 and v4/final lifecycles passed. New hook diagnostics are present, but original operation/root cause is unknown. Retain as an anomaly for release review. |
