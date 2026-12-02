@@ -96,7 +96,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
                 <span className="ag-strong">{project.name}</span>
                 <span className="ag-muted ag-small">
                   {project.defaultBranch ? `branch ${project.defaultBranch}` : 'no default branch'}
-                  {project.repoRemote ? ` · ${project.repoRemote}` : ''}
+                  {project.repoRemote ? ` · Git remote: ${project.repoRemote}` : ''}
                 </span>
               </button>
             </li>
