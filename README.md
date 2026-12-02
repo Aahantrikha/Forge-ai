@@ -16,9 +16,12 @@ Install a current Node.js release with built-in `node:sqlite`, npm, and Git. The
 
 ```powershell
 npm ci
+node node_modules/electron/install.js
 $env:FORGE_USER_DATA_DIR = Join-Path $env:TEMP 'forge-ai-profile'
 npm run dev
 ```
+
+Electron 45.5's npm package does not populate its desktop runtime during `npm ci`; the explicit install command downloads the matching runtime for development. The Windows package build can also fetch its own Electron distribution.
 
 `FORGE_USER_DATA_DIR` must be an absolute path. It keeps a development or smoke-test run's database, logs, artifacts, worktrees, and OpenCode state in an isolated profile. Leave it unset only when you intentionally want to use the normal Forge AI profile under `%APPDATA%\Forge AI`.
 
