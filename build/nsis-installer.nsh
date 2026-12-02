@@ -8,6 +8,9 @@ Var ForgePathOffset
 Var ForgePathChar
 Var ForgePathAttributes
 !ifndef BUILD_UNINSTALLER
+Var ForgeFailureStage
+Var ForgeFailurePath
+Var ForgeFailureCode
 Var ForgeTargetHasEntries
 Var ForgeScanDirectory
 Var ForgeScanHandle
@@ -17,6 +20,48 @@ Var ForgeScanAttributes
 Var ForgeScanOwned
 Var ForgeHasRegisteredInstall
 !endif
+
+; NSIS FindFirst/FindNext expose an error flag but not the Win32 error code.
+; Reprobe only failed calls through System's ?e option, which captures
+; GetLastError before the plug-in can disturb it. WIN32_FIND_DATAW is 592 bytes.
+!macro ForgeProbeFindFirstError DIRECTORY OUT_ERROR
+  Push $R8
+  Push $R9
+  System::Alloc 592
+  Pop $R8
+  ${If} $R8 == 0
+    StrCpy ${OUT_ERROR} -1
+  ${Else}
+    System::Call 'Kernel32::FindFirstFileW(w "${DIRECTORY}\\*", p $R8) p .R9 ?e'
+    Pop ${OUT_ERROR}
+    ${If} $R9 != -1
+      System::Call 'Kernel32::FindClose(p $R9)'
+      StrCpy ${OUT_ERROR} 0
+    ${EndIf}
+    System::Free $R8
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+!macroend
+
+!macro ForgeProbeFindNextError HANDLE OUT_ERROR
+  Push $R8
+  Push $R9
+  System::Alloc 592
+  Pop $R8
+  ${If} $R8 == 0
+    StrCpy ${OUT_ERROR} -1
+  ${Else}
+    System::Call 'Kernel32::FindNextFileW(p ${HANDLE}, p $R8) i .R9 ?e'
+    Pop ${OUT_ERROR}
+    ${If} $R9 != 0
+      StrCpy ${OUT_ERROR} 0
+    ${EndIf}
+    System::Free $R8
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+!macroend
 
 !macro ForgeValidateRegisteredUninstaller ROOT
   ReadRegStr $3 ${ROOT} "${UNINSTALL_REGISTRY_KEY}" UninstallString
@@ -62,9 +107,9 @@ Function ${PREFIX}ForgeCheckHardLinkCount
   Push $R3
   Push $R4
 
-  System::Call 'Kernel32::GetFileAttributesW(w "$ForgePathPrefix") i .R0'
+  System::Call 'Kernel32::GetFileAttributesW(w "$ForgePathPrefix") i .R0 ?e'
+  Pop $R1
   ${If} $R0 == -1
-    System::Call 'Kernel32::GetLastError() i .R1'
     ${If} $R1 == 2
     ${OrIf} $R1 == 3
       Goto forge_hardlink_return
@@ -131,6 +176,14 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Post-registration ACL failures leave the install identity in place so a
+; support engineer can identify the exact operation without capturing raw
+; command output or writing outside Forge's own registry key.
+!macro ForgeAclFailure
+  WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "ForgeLastInstallFailure" "$ForgeFailureStage | $ForgeFailurePath | $ForgeFailureCode | $ForgeValidationError"
+  !insertmacro ForgeInstallerFailure
+!macroend
+
 !macro preInit
   ; electron-builder calls this before multi-user and /D resolution. The
   ; effective target is validated in customInit after those values are final.
@@ -142,6 +195,8 @@ FunctionEnd
   ${If} $ForgeValidationError != ""
     !insertmacro ForgeInstallerFailure
   ${EndIf}
+  DeleteRegValue SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "ForgeLastInstallFailure"
+  ClearErrors
 !macroend
 
 ; Recheck the directory selected in the assisted UI. Abort skips this
@@ -202,17 +257,57 @@ Function ForgeValidateInstallTarget
   ${EndIf}
 
   StrCpy $ForgeTargetHasEntries "0"
+  ClearErrors
   FindFirst $ForgeScanHandle $ForgeScanName "$INSTDIR\*"
-  ${If} $ForgeScanName != ""
+  ${IfNot} ${Errors}
     ${Do}
       ${If} $ForgeScanName != "."
       ${AndIf} $ForgeScanName != ".."
         StrCpy $ForgeTargetHasEntries "1"
         ${ExitDo}
       ${EndIf}
+      ClearErrors
       FindNext $ForgeScanHandle $ForgeScanName
+      ${If} ${Errors}
+        !insertmacro ForgeProbeFindNextError $ForgeScanHandle $0
+        ${If} $0 != 18
+          StrCpy $ForgeValidationError "Could not safely inspect the destination folder. No files were changed."
+        ${EndIf}
+        StrCpy $ForgeScanName ""
+      ${EndIf}
     ${LoopWhile} $ForgeScanName != ""
     FindClose $ForgeScanHandle
+  ${Else}
+    ; FindFirst reports ERROR_FILE_NOT_FOUND for an empty directory as well
+    ; as a missing one. Distinguish that safe case from access and I/O errors.
+    !insertmacro ForgeProbeFindFirstError "$INSTDIR" $0
+    ${If} $0 == 2
+    ${OrIf} $0 == 3
+      StrCpy $3 $0
+      System::Call 'Kernel32::GetFileAttributesW(w "$INSTDIR") i .r1 ?e'
+      Pop $2
+      ${If} $1 == -1
+        ${If} $2 != 2
+        ${AndIf} $2 != 3
+          StrCpy $ForgeValidationError "Could not safely inspect the destination folder. No files were changed."
+        ${EndIf}
+      ${Else}
+        ${If} $3 != 2
+          StrCpy $ForgeValidationError "Could not safely inspect the destination folder. No files were changed."
+        ${Else}
+          IntOp $1 $1 & 0x10
+          ${If} $1 == 0
+            StrCpy $ForgeValidationError "The destination path is not a folder. Choose a normal local folder."
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${Else}
+      StrCpy $ForgeValidationError "Could not safely inspect the destination folder. No files were changed."
+    ${EndIf}
+  ${EndIf}
+
+  ${If} $ForgeValidationError != ""
+    Return
   ${EndIf}
 
   ${If} $ForgeTargetHasEntries == "1"
@@ -345,9 +440,18 @@ Function ${PREFIX}ForgeCheckPathComponent
       Return
     ${EndIf}
   ${EndIf}
-  System::Call 'kernel32::GetFileAttributesW(w "$ForgePathPrefix") i .r0'
+  System::Call 'kernel32::GetFileAttributesW(w "$ForgePathPrefix") i .r0 ?e'
+  Pop $1
   StrCpy $ForgePathAttributes $0
-  ${If} $ForgePathAttributes != -1
+  ${If} $ForgePathAttributes == -1
+    ; Only genuinely absent path components may be created by the installer.
+    ; Access denied and all other lookup failures must not bypass path checks.
+    ${If} $1 != 2
+    ${AndIf} $1 != 3
+      StrCpy $ForgeValidationError "Could not safely inspect a destination path component. Choose a folder you can access."
+      Return
+    ${EndIf}
+  ${Else}
     IntOp $0 $ForgePathAttributes & 0x400
     ${If} $0 != 0
       StrCpy $ForgeValidationError "The destination path contains a symbolic link or reparse point. Choose a normal local folder."
@@ -377,8 +481,9 @@ Function ${PREFIX}ForgeScanDirectory
   Push $ForgeScanAttributes
   Push $ForgeScanOwned
 
+  ClearErrors
   FindFirst $ForgeScanHandle $ForgeScanName "$ForgeScanDirectory\*"
-  ${If} $ForgeScanName != ""
+  ${IfNot} ${Errors}
     ${Do}
       ${If} $ForgeScanName != "."
       ${AndIf} $ForgeScanName != ".."
@@ -412,11 +517,44 @@ Function ${PREFIX}ForgeScanDirectory
           ${EndIf}
         ${EndIf}
       ${EndIf}
+      ClearErrors
       FindNext $ForgeScanHandle $ForgeScanName
+      ${If} ${Errors}
+        !insertmacro ForgeProbeFindNextError $ForgeScanHandle $0
+        ${If} $0 != 18
+          StrCpy $ForgeValidationError "Could not safely inspect the installed file tree. No files were removed."
+          Goto forge_scan_finished
+        ${EndIf}
+        StrCpy $ForgeScanName ""
+      ${EndIf}
     ${LoopWhile} $ForgeScanName != ""
+    ClearErrors
+    FindClose $ForgeScanHandle
+    Goto forge_scan_restore
+  ${Else}
+    ; A genuinely empty directory is valid, but an inaccessible or missing
+    ; registered subtree is not evidence that the install tree is safe.
+    !insertmacro ForgeProbeFindFirstError "$ForgeScanDirectory" $0
+    ${If} $0 == 2
+      System::Call 'Kernel32::GetFileAttributesW(w "$ForgeScanDirectory") i .r1 ?e'
+      Pop $2
+      ${If} $1 == -1
+        StrCpy $ForgeValidationError "Could not safely inspect the installed file tree. No files were removed."
+        ${If} $2 == 2
+        ${OrIf} $2 == 3
+          StrCpy $ForgeValidationError "The registered install tree is missing or inaccessible. No files were removed."
+        ${EndIf}
+      ${Else}
+        IntOp $1 $1 & 0x10
+        ${If} $1 == 0
+          StrCpy $ForgeValidationError "The registered install tree contains a non-folder path. No files were removed."
+        ${EndIf}
+      ${EndIf}
+    ${Else}
+      StrCpy $ForgeValidationError "Could not safely inspect the installed file tree. No files were removed."
+    ${EndIf}
+    Goto forge_scan_restore
   ${EndIf}
-  FindClose $ForgeScanHandle
-  Goto forge_scan_restore
 
   forge_scan_finished:
   FindClose $ForgeScanHandle
@@ -435,9 +573,15 @@ FunctionEnd
   !insertmacro ForgeDefinePathComponentChecker "un."
   !insertmacro ForgeDefineHardLinkChecker "un."
   Function un.ForgeCheckOwnedPathReparse
-    System::Call 'kernel32::GetFileAttributesW(w "$ForgePathPrefix") i .r0'
+    System::Call 'kernel32::GetFileAttributesW(w "$ForgePathPrefix") i .r0 ?e'
+    Pop $1
     StrCpy $ForgePathAttributes $0
-    ${If} $ForgePathAttributes != -1
+    ${If} $ForgePathAttributes == -1
+      ${If} $1 != 2
+      ${AndIf} $1 != 3
+        StrCpy $ForgeValidationError "Could not safely inspect a Forge-owned install path. No files were removed."
+      ${EndIf}
+    ${Else}
       IntOp $0 $ForgePathAttributes & 0x400
       ${If} $0 != 0
         StrCpy $ForgeValidationError "A Forge-owned install path became a symbolic link or reparse point. No files were removed."
@@ -566,8 +710,13 @@ FunctionEnd
   ; Grant sandbox RX without resetting any ACLs or recursing into unowned data.
   ExecWait '"$SYSDIR\icacls.exe" "$INSTDIR" /grant *S-1-15-2-1:(OI)(CI)(RX) /Q' $0
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "Forge AI could not grant Windows sandbox read access for $INSTDIR. Installation cannot continue."
-    Abort
+    StrCpy $ForgeFailureStage "install-root-acl"
+    StrCpy $ForgeFailurePath "(install root)"
+    StrCpy $ForgeFailureCode "$0"
+    StrCpy $ForgeValidationError "Forge AI could not grant Windows sandbox read access for the install root. Installation cannot continue."
+    !insertmacro ForgeAclFailure
   ${EndIf}
   !insertmacro ForgeGrantOwnedFileAcls
+  DeleteRegValue SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "ForgeLastInstallFailure"
+  ClearErrors
 !macroend

@@ -57,6 +57,16 @@ async function main() {
   })
   const versionInstalled = () => JSON.parse(extractFile(knownFile, 'package.json').toString()).version
   const smokeProfile = path.join(root, 'isolated-profile')
+  const currentSidOutput = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
+  const currentSid = currentSidOutput.match(/S-1-(?:\d+-)+\d+/)?.[0]
+  assert.ok(currentSid, 'Could not identify the current Windows user for ACL lifecycle checks.')
+  const denyDirectoryListing = (directory) => {
+    execFileSync('icacls.exe', [directory, '/deny', '*' + currentSid + ':(RD)'], { windowsHide: true, stdio: 'pipe' })
+    assert.throws(() => fs.readdirSync(directory), 'The fixture must deny directory listing to be meaningful.')
+  }
+  const allowDirectoryListing = (directory) => {
+    execFileSync('icacls.exe', [directory, '/remove:d', '*' + currentSid], { windowsHide: true, stdio: 'pipe' })
+  }
 
   async function installer(version) {
     let verified = false
@@ -110,13 +120,60 @@ async function main() {
   assert.deepEqual(fs.readdirSync(occupied), ['keep.txt'])
   assert.equal(fs.readFileSync(path.join(occupied, 'keep.txt'), 'utf8'), guid)
   assert.equal(registered(), false)
+
+  const deniedTarget = path.join(root, 'denied-listing', name)
+  fs.mkdirSync(deniedTarget, { recursive: true })
+  const deniedSentinel = path.join(deniedTarget, 'keep.txt')
+  fs.writeFileSync(deniedSentinel, 'denied-listing sentinel ' + guid, { flag: 'wx' })
+  denyDirectoryListing(deniedTarget)
+  fs.writeFileSync(path.join(deniedTarget, 'write-still-allowed.txt'), guid, { flag: 'wx' })
+  const refusedUnreadableTarget = spawnSync(first, ['/S', '/currentuser', '/D=' + deniedTarget], {
+    cwd: root, timeout: 60000, windowsHide: true, windowsVerbatimArguments: true,
+  })
+  if (refusedUnreadableTarget.error) throw refusedUnreadableTarget.error
+  assert.ok(Number.isInteger(refusedUnreadableTarget.status) && refusedUnreadableTarget.status !== 0,
+    'Expected an existing but unenumerable destination to be refused.')
+  allowDirectoryListing(deniedTarget)
+  assert.deepEqual(fs.readdirSync(deniedTarget).sort(), ['keep.txt', 'write-still-allowed.txt'])
+  assert.equal(fs.readFileSync(deniedSentinel, 'utf8'), 'denied-listing sentinel ' + guid)
+  assert.equal(registered(), false)
+
+  const missingTarget = path.join(root, name + '-missing-control')
+  assert.equal(fs.existsSync(missingTarget), false)
+  runInstaller(first, ['/S', '/currentuser', '/D=' + missingTarget])
+  assert.equal(registered(), true)
+  const missingTargetUninstaller = path.join(missingTarget, 'Uninstall ' + name + '.exe')
+  const removedMissingTarget = spawnSync(missingTargetUninstaller, ['/S', '/currentuser'], {
+    cwd: root, timeout: 60000, windowsHide: true, windowsVerbatimArguments: true,
+  })
+  if (removedMissingTarget.error) throw removedMissingTarget.error
+  assert.equal(removedMissingTarget.status, 0, 'Expected the missing-target control install to uninstall cleanly.')
+  const missingTargetDeadline = Date.now() + 30000
+  while (Date.now() < missingTargetDeadline && registered()) await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal(registered(), false)
+
   fs.mkdirSync(userData) // Fail if the random identity unexpectedly already has a profile.
   fs.writeFileSync(marker, guid, { flag: 'wx' })
+  fs.mkdirSync(installDir) // Existing empty destination remains a supported install target.
   runInstaller(first, ['/S', '/currentuser', '/D=' + installDir])
   assert.equal(versionInstalled(), '0.1.0')
   assert.equal(registered(), true)
   fs.mkdirSync(smokeProfile)
   launchAndClose(path.join(installDir, name + '.exe'), smokeProfile)
+
+  const protectedResourcesDirectory = path.join(installDir, 'resources')
+  const installedAsarHash = sha256(knownFile)
+  denyDirectoryListing(protectedResourcesDirectory)
+  const refusedUnreadableUpgrade = spawnSync(second, ['/S', '/currentuser'], {
+    cwd: root, timeout: 180000, windowsHide: true, windowsVerbatimArguments: true,
+  })
+  if (refusedUnreadableUpgrade.error) throw refusedUnreadableUpgrade.error
+  assert.ok(Number.isInteger(refusedUnreadableUpgrade.status) && refusedUnreadableUpgrade.status !== 0,
+    'Expected upgrade to refuse an unenumerable registered subtree.')
+  allowDirectoryListing(protectedResourcesDirectory)
+  assert.equal(versionInstalled(), '0.1.0')
+  assert.equal(registered(), true)
+  assert.equal(sha256(knownFile), installedAsarHash)
 
   const foreignUpgradeFile = path.join(installDir, 'unrelated-upgrade-file.txt')
   fs.writeFileSync(foreignUpgradeFile, 'foreign upgrade data ' + guid, { flag: 'wx' })
@@ -252,6 +309,8 @@ async function main() {
     guid, name, installDir, smokeProfile,
     installers: [first, second],
     verified: ['occupied target refused', '0.1.0 installed',
+      'nonexistent and existing-empty destinations accepted',
+      'unreadable destinations and registered subtrees refused',
       'foreign debug.log and uninstallerIcon.ico rejected during upgrade', '0.1.1 upgraded',
       'both renderers loaded', 'both versions exited normally', 'SQLite integrity',
       'wrong-target uninstaller refused', 'junction refused', 'hardlinks refused for upgrade and uninstall',

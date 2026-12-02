@@ -73,24 +73,33 @@ export function renderOwnedFilesInclude({ files, directories, uninstallerFilenam
   }
   lines.push('!macroend', '', '!macro ForgeGrantOwnedFileAcls')
   for (const relativePath of filePaths) {
+    lines.push('  StrCpy $ForgeFailureStage "owned-file-inspection"')
+    lines.push(`  StrCpy $ForgeFailurePath "${relativePath}"`)
     lines.push('  StrCpy $ForgePathPrefix "$INSTDIR\\' + relativePath + '"')
     lines.push('  Call ForgeCheckHardLinkCount')
     lines.push('  ${If} $ForgeValidationError != ""')
-    lines.push('    !insertmacro ForgeInstallerFailure')
+    lines.push('    StrCpy $ForgeFailureCode "file-metadata-check"')
+    lines.push('    !insertmacro ForgeAclFailure')
     lines.push('  ${EndIf}')
   }
   for (const relativePath of dirPaths) {
+    lines.push('  StrCpy $ForgeFailureStage "owned-directory-acl"')
+    lines.push(`  StrCpy $ForgeFailurePath "${relativePath}"`)
     lines.push(`  ExecWait '\"$SYSDIR\\icacls.exe\" \"$INSTDIR\\${relativePath}\" /grant *S-1-15-2-1:(OI)(CI)(RX) /Q' $0`)
     lines.push('  ${If} $0 != 0')
+    lines.push('    StrCpy $ForgeFailureCode "$0"')
     lines.push('    StrCpy $ForgeValidationError "Could not grant sandbox read access to a Forge folder."')
-    lines.push('    !insertmacro ForgeInstallerFailure')
+    lines.push('    !insertmacro ForgeAclFailure')
     lines.push('  ${EndIf}')
   }
   for (const relativePath of filePaths) {
+    lines.push('  StrCpy $ForgeFailureStage "owned-file-acl"')
+    lines.push(`  StrCpy $ForgeFailurePath "${relativePath}"`)
     lines.push(`  ExecWait '\"$SYSDIR\\icacls.exe\" \"$INSTDIR\\${relativePath}\" /grant *S-1-15-2-1:(RX) /Q' $0`)
     lines.push('  ${If} $0 != 0')
+    lines.push('    StrCpy $ForgeFailureCode "$0"')
     lines.push('    StrCpy $ForgeValidationError "Could not grant sandbox read access to a Forge file."')
-    lines.push('    !insertmacro ForgeInstallerFailure')
+    lines.push('    !insertmacro ForgeAclFailure')
     lines.push('  ${EndIf}')
   }
   lines.push('!macroend', '', '!macro ForgeRemoveOwnedDirectories')

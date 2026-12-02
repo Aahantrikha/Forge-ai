@@ -50,6 +50,24 @@ describe('NSIS ownership list', () => {
     expect(include).not.toContain('uninstallerIcon.ico')
   })
 
+  it('records safe stage, owned relative path, and result for post-registration ACL failures', async () => {
+    const include = renderOwnedFilesInclude({
+      files: ['Forge AI.exe', path.join('resources', 'app.asar')],
+      directories: ['resources'],
+    })
+    const installer = await fs.readFile(new URL('../../../build/nsis-installer.nsh', import.meta.url), 'utf8')
+
+    expect(include).toContain('StrCpy $ForgeFailureStage "owned-file-inspection"')
+    expect(include).toContain('StrCpy $ForgeFailurePath "resources\\app.asar"')
+    expect(include).toContain('StrCpy $ForgeFailureStage "owned-directory-acl"')
+    expect(include).toContain('StrCpy $ForgeFailureStage "owned-file-acl"')
+    expect(include).toContain('StrCpy $ForgeFailureCode "$0"')
+    expect(include).toContain('!insertmacro ForgeAclFailure')
+    expect(installer).toContain('WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "ForgeLastInstallFailure"')
+    expect(installer).toContain('StrCpy $ForgeFailureStage "install-root-acl"')
+    expect(installer).toContain('DeleteRegValue SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "ForgeLastInstallFailure"')
+  })
+
   it('fails closed when link-count metadata is not exactly one and rejects non-fixed drive roots', async () => {
     const installer = await fs.readFile(new URL('../../../build/nsis-installer.nsh', import.meta.url), 'utf8')
 
@@ -57,5 +75,20 @@ describe('NSIS ownership list', () => {
     expect(installer).toContain('GetDriveTypeW(w "$ForgePathPrefix")')
     expect(installer).toContain('${If} $0 != 3')
     expect(installer).toContain('Network, removable, and unknown drive types are not supported.')
+  })
+
+  it('fails closed on inaccessible path components and directory enumeration while allowing missing or empty folders', async () => {
+    const installer = await fs.readFile(new URL('../../../build/nsis-installer.nsh', import.meta.url), 'utf8')
+
+    expect(installer).not.toMatch(/System::Call ['"](?:Kernel32|kernel32)::GetLastError/)
+    expect(installer).toContain('FindFirstFileW')
+    expect(installer).toContain('FindNextFileW')
+    expect(installer).toContain('?e')
+    expect(installer).toContain('Could not safely inspect a destination path component.')
+    expect(installer).toContain('Could not safely inspect the destination folder.')
+    expect(installer).toContain('Could not safely inspect the installed file tree.')
+    expect(installer).toContain('The registered install tree is missing or inaccessible.')
+    expect(installer).toContain('Could not safely inspect a Forge-owned install path.')
+    expect(installer).toContain('${If} $0 != 18')
   })
 })
