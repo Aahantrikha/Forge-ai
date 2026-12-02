@@ -1,5 +1,13 @@
 # Production readiness decision
 
+## Current decision — 2026-12-02, source `1478ee5`
+
+**HOLD / NOT PRODUCTION READY.** The corrected installer source `1478ee5046823bf5a02ceb5349db3eb103a50216` passed focused tests (15/15), TypeScript, lint, diff check, build, the full serial suite (1,266 passed, 20 skipped, 3 quota-gated pending; 0 failed), and fresh random-identity Windows lifecycle. The final-source package is unsigned; its exact hashes and evidence are in [STATUS.md](STATUS.md) and [TEST_MATRIX.md](TEST_MATRIX.md). Final-source ASAR code linkage passed against both QA versions. The final installed QA app loaded the saved plan and writer profile, exited normally, and preserved a healthy isolated database; no workflow task has executed. The pending gates are action-time verifier permission, complete installed GUI client acceptance, independent Security/QA exact-package review, distribution choice, and disposition of the original nonreproduced v3 install anomaly. Preserve product `main`; do not merge or publish.
+
+### Archived earlier decision
+
+The remaining sections are the superseded `4133f97` package record.
+
 **Decision on 2026-12-02: HOLD / NOT PRODUCTION READY.** Application-source commit is `4133f97de916338c815b469399871deeff02e86c`. Current focused UI (9/9), typecheck, lint, diff check, build, and native random-identity lifecycle passed. The exact-source full serial suite passed: 102 files passed, 7 skipped; 1,263 passed, 20 skipped; 3 quota-gated pending; 0 failed assertions; 1,286 total; wall time 1,054.94 seconds and Vitest time 1,051.52 seconds. Security's current-package ASAR code-linkage comparison passed. The v3 first-install NSIS exit 2 remains an unexplained reliability anomaly despite successful recovery and non-reproduction in later probes. Exact-source GUI plan `fd083543-2de1-4071-9a64-4c6c6233942e` has a saved file-only writer profile; both tasks are pending/unassigned until action-time owner confirmation of verifier `node check.cjs`, and no task has executed. The prior v4 app was normally closed, with zero matching app/OpenCode processes, and its profile was retained. Final client acceptance and signing/distribution remain open. Setup and app are unsigned.
 
 | Gate | Current evidence | Still required |

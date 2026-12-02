@@ -1,5 +1,21 @@
 # Open release issues
 
+## Current issues — 2026-12-02, source `1478ee5`
+
+**HOLD / NOT PRODUCTION READY.** The P1 NSIS access-error fail-open was fixed at `1478ee5` and passed focused tests, exact-source full suite, build, and disposable native lifecycle. Independent Security review of the final `?e`/Win32 probe implementation is still required; the earlier `4133f97` package remains rejected. The exact-source QA setup and app are unsigned.
+
+| Priority | Open item | Next action |
+|---|---|---|
+| P1 | Installed GUI workflow has not executed | Await action-time owner confirmation for the exact verifier `node check.cjs` allowlist (600-second limit), then finish writer → dependent verifier, inspect review/diff/report, and confirm the disposable demo `main` stays untouched. No merge approval. |
+| P1 | Final independent sign-off | Security must review final installer source/package and lifecycle; QA and Client Acceptance must review the exact package and completed GUI flow. Specialist agent credits were unavailable at this checkpoint, so no final sign-off is claimed. |
+| P1 | Distribution posture | No code-signing credential was found in the checked Windows stores. Owner choice remains pending: trusted signed public distribution or explicitly unsigned internal-only evaluation. |
+| P2 | Original v3 status-2 installer incident | Nonreproduced after registered install; later exact-argv v3 and v4/final lifecycles passed. New hook diagnostics are present, but original operation/root cause is unknown. Retain as an anomaly for release review. |
+| P2 | Build-tool dependency audit | Production audit had 0 findings; six moderate build-tool findings remain in the recorded audit. |
+
+### Archived issue record
+
+The following earlier current-issue text applies to `4133f97` and is superseded by the current table above.
+
 **Release decision: HOLD / NOT PRODUCTION READY (2026-12-02).** Application-source commit `4133f97de916338c815b469399871deeff02e86c` passed the exact-source full serial suite, focused UI 9/9, typecheck, lint, diff check, and build.
 
 | Priority | Issue | Evidence / next action |

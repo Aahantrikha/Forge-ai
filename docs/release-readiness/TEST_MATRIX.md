@@ -1,5 +1,22 @@
 # Release test matrix
 
+## Exact current source — `1478ee5`, 2026-12-02
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Focused NSIS + UI | 15/15 passed | `tests/unit/security/nsis-installer.test.ts` and `tests/unit/ui/acceptance-render.test.ts`. |
+| TypeScript / ESLint / diff | Passed | `npx tsc --noEmit`, `npm run lint`, `git diff --check`. |
+| Full serial suite | Exit 0; 102 files passed, 7 skipped; 1,266 assertions passed, 20 skipped, 3 quota-gated pending, 0 failed (1,289 total) | One worker/external TEMP and TMP; 2,273.75 s wall, 2,264.52 s Vitest. Logs/JSON: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-exact-1478ee5-20261202/`. |
+| Production build | Exit 0 | `C:/Users/AahanTrikha/Documents/Codex/fai-temp/forge-integrated-build-1478ee5-20261202.log`. Setup 184,806,643 B SHA-256 `4B67308A476446A455E28CFAB51D8D6F5D281A8BC941CFCD2C5C3D4AED5153F1`; app 250,417,152 B `8242DFB0A6FD3C3523959D6D53857E4CE2194B0CD7943275AB4F1C2B31994DF9`; ASAR 12,396,158 B `A13834E9F53F36442637B5DA20B9102FEC1CD57B72A8FF089C0CA84F66B82C3D`. Setup and app `NotSigned`. |
+| Native installer lifecycle | Passed | Fresh identity `forge-qa-a66f62f1`, GUID `a66f62f1-0cab-4a9a-97a1-166afcbaa391`; `C:/Users/AahanTrikha/Documents/Codex/fai-temp/nsis-final-lifecycle-1478ee5-20261202/forge-installer-JOpsE3/lifecycle-passed.json`. |
+| Production-to-QA code linkage | Passed | Both QA 0.1.0 and 0.1.1 ASARs have 806 entries, 805 matching SHA-256 digests; only QA `package.json` identity differs. `asar-comparison.json` and `asar-comparison-0.1.1.json` beside lifecycle proof. Bundled OpenCode hash matches both QA versions. |
+| Installed visual/persistence | Partial pass | Final QA 0.1.1 loaded saved plan/profile and exited normally. SQLite `quick_check=ok`; 1 workflow, 2 pending tasks, 0 assignments/verifications/executions; no lingering QA/OpenCode process. Demo `main` clean and unchanged. GUI execution remains pending. |
+| Independent release acceptance / signing | Open | Security final installer review; QA/client exact package and GUI flow; owner distribution decision. |
+
+### Archived test rows
+
+The earlier “current candidate” section below records `4133f97` and older builds, not the exact current package.
+
 This matrix distinguishes checks on `main` from checks on the delivery candidate. A result on `main` is not candidate acceptance.
 
 ## Current candidate update — 2026-12-02
