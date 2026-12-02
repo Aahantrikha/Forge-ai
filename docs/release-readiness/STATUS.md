@@ -1,27 +1,27 @@
 # Release readiness status
 
-**Decision on 2026-11-30: hold the Windows release.** The installed build at `217b452` can affect unrelated files under a selected installation directory. Its complete installed workflow also failed client acceptance. Keep that package out of distribution.
+**Decision on 2026-12-02: HOLD / NOT PRODUCTION READY.** Application-source commit is `4133f97de916338c815b469399871deeff02e86c` on `forge/business-owner-delivery-2026-11-29`, one Git remote-label line after `035b6f49d650368f062635d4c90a2b4861b2a706`. The exact application-source commit passed the full serial suite: 102 files passed, 7 skipped; 1,263 tests passed, 20 skipped; 3 quota-gated pending; 0 failed assertions; 1,286 total; 1,054.94 seconds wall time. Focused UI 9/9, typecheck, lint, diff check, build, native random-identity lifecycle, and Security's ASAR code-linkage comparison passed. The v3 first-install NSIS exit 2 remains an unexplained reliability anomaly despite successful recovery and later non-reproducing probes. The exact-source installed QA app has approved plan `fd083543-2de1-4071-9a64-4c6c6233942e` and a saved file-only writer profile; both tasks remain pending/unassigned until action-time confirmation of verifier `node check.cjs`, and no task has executed. Signing/distribution choice and final client/release sign-off remain open; setup and app executable are unsigned. Do not merge, publish, or install a default-identity package over the user's registered app.
 
-The delivery branch is `forge/business-owner-delivery-2026-11-29`. Runtime and verification fixes through `cabfce3` have been exercised in an isolated candidate worktree. The lead has not requested a main-branch merge or publication.
+## Current gates
 
-## What works
+| Gate | Current state | Required evidence to close |
+|---|---|---|
+| Full candidate suite | Passed on application-source commit `4133f97de916338c815b469399871deeff02e86c`: 102 files passed, 7 skipped; 1,263 passed, 20 skipped; 3 quota-gated pending; 0 failed assertions; 1,286 total | Wall time 1,054.94 seconds; Vitest time 1,051.52 seconds. Logs/JSON/run summary: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-exact-4133f97-20261202/`. |
+| Final-source build | Passed on application-source commit `4133f97` | Setup 184,805,492 bytes (SHA-256 `D50B18D41A0E62E4EA4BB02880D0785EA6E938D77EED3CC9C78926EABED235CE`), app 250,417,152 bytes (`900DB9E93CCDE628062BF5E4BCA757DB2CEB0371B794A083DA17F3BC8336921B`), ASAR 12,395,910 bytes (`E734B3AF5FBE6FDA609F26D7510D2C6FB702AFA717EA926A9A669540DC39A95D`). Setup and app are `NotSigned`. |
+| Native Windows lifecycle | Passed on fresh identity `forge-qa-3074cf79` (GUID `3074cf79-66fa-4420-9a37-20c9f6403c58`) | Evidence: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/forge-installer-final-label-20261202/forge-installer-HXyeOB/lifecycle-passed.json`. The v3 initial status-2 incident and its successful recovery remain an unexplained reliability anomaly. |
+| v3 installer incident recovery | Initial status 2 followed file copy and both GUID-specific HKCU install/uninstall registrations | Same-identity different-folder retry correctly refused; in-place 0.1.1 upgrade succeeded; exact registered uninstaller exited 0, cleared both keys, and removed its target. Initial status-2 root cause remains unknown. |
+| Packaged persistence/restart | Passed as a scripted technical check on the same v4 0.1.1 random identity | Three hidden packaged launches/graceful exits; SQLite `quick_check` ok; exact before/after snapshot match with workflow `awaiting_merge_approval`, three completed tasks/attempts, and integration ready; no lingering app process. Evidence: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/installed-fixture-final-20261202/forge-w-qmQvLS`. This is not GUI client acceptance. |
+| Package code linkage | Passed for application-source commit `4133f97` default package vs fresh random-identity QA 0.1.0 and 0.1.1 packages | Both 806-entry comparisons matched 805/806 SHA-256 digests; only intentional `package.json` identity metadata differed. Evidence: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/forge-installer-final-label-20261202/forge-installer-HXyeOB/asar-comparison.json` and `asar-comparison-0.1.1.json`. |
+| Installed GUI workflow | Exact-source package launched visibly and showed `Git remote:`; workflow `fd083543-2de1-4071-9a64-4c6c6233942e` has an approved plan and saved file-only writer profile | Both tasks are pending/unassigned. Action-time owner confirmation for verifier `node check.cjs` remains pending; no execution has occurred. Complete writer → dependent verifier, inspect diff/review/report, confirm exact output and unchanged project `main`, and retain merge-approval boundary. |
+| Signing and distribution | Open | Decide between signing with a trusted publisher and an explicitly unsigned/internal distribution. Do not describe unsigned artifacts as public-ready. |
+| Independent release sign-off | Open | QA and Security review the exact final package and its lifecycle/client-acceptance evidence. |
 
-- The real OpenCode planner, workers, local verification, independent model review and approved merge completed against disposable Git projects in two-worker and three-worker runs. In the three-worker run, all three merged files matched the requested bytes. These runs supplied confirmation responses through the test harness.
-- The installed Windows app opened its bundled renderer in an isolated profile, registered a project through its folder picker, generated a plan, created a scoped agent, showed native approvals and displayed the actual diff.
-- The installed one-worker workflow produced exactly the requested file. Independent model review accepted its content. Client Acceptance rejected the overall journey at verification. The task consumed a second worker attempt after Forge accepted a verifier that its command policy refused.
-- The candidate now validates verifier executables when saving and approving a profile. If a command cannot start, the existing commit stays in review. A corrected profile triggers verification of that commit. The targeted regression reached integration with a single worker attempt.
+Current application-source verification: the full serial suite and focused UI 9/9, `npx tsc --noEmit`, `npm run lint`, `git diff --check`, and `npm run build` passed on `4133f97`. Production dependency audit reports 0 findings; 6 moderate findings remain in build tooling.
 
-## Release work
+OpenCode is the supported provider integration. Direct Codex and Gemini adapters remain planned and are not included in the current product scope.
 
-| Owner | Current responsibility |
-|---|---|
-| Frontend Engineer | Show the recorded reason for refused verification checks in task and integration views. |
-| Backend Engineer | Reject incompatible task ownership and agent-profile permissions before dispatch. |
-| Security Engineer | Correct installer destination handling, ACL changes and uninstall file ownership. |
-| Client Acceptance Officer | Repeat the installed workflow through verification, merge approval and delivery report on the corrected candidate. |
-| QA Engineer | Independently validate the integrated candidate and the native installer lifecycle. |
-| Lead Coordinator | Build, track gate evidence, keep installations and workflow data disposable, and integrate candidate fixes. |
+## Historical evidence — superseded
 
-The package is unsigned. The branded icon, database downgrade protection and saved planner-model selection are in the newer source. OpenCode is available. The direct Codex and Gemini adapters are marked as planned.
+On 2026-11-30, installed candidate `217b452` was rejected after installer ownership defects and an incomplete client workflow. That finding applies to that package, not a statement that the current installer has the same defect. The 2026-12-01 package hashes and lifecycle results also predate application-source commit `4133f97` and do not close current package gates.
 
-The [production checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) contains reproducible commands, artifact locations and open gates. The [test matrix](TEST_MATRIX.md) records the scope of each run.
+The [production checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) tracks the active candidate, evidence locations, and next actions. The [test matrix](TEST_MATRIX.md) separates current evidence from historical runs.
