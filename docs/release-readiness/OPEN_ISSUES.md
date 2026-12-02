@@ -2,12 +2,12 @@
 
 ## Current issues — 2026-12-02, source `1478ee5`
 
-**HOLD / NOT PRODUCTION READY.** The P1 NSIS access-error fail-open was fixed at `1478ee5` and passed focused tests, exact-source full suite, build, and disposable native lifecycle. Independent Security review of the final `?e`/Win32 probe implementation is still required; the earlier `4133f97` package remains rejected. The exact-source QA setup and app are unsigned.
+**HOLD / NOT PRODUCTION READY.** The P1 NSIS access-error fail-open was fixed at `1478ee5` and passed focused tests, exact-source full suite, build, and disposable native lifecycle. Independent Security has now reviewed the final `?e`/Win32 probe implementation and passed it with limits; no confirmed bypass remains. The earlier `4133f97` package remains rejected. The exact-source setup and app are unsigned.
 
 | Priority | Open item | Next action |
 |---|---|---|
-| P1 | Installed GUI workflow has not executed | The writer is assigned to the saved file-only profile. A verifier profile with `run_command`, no file-write tools and a 600-second timeout is drafted but unsaved. Await action-time owner confirmation before saving it or approving the exact `node check.cjs` verification profile; then finish writer → dependent verifier, inspect review/diff/report, and confirm demo `main` stays untouched. No merge approval. |
-| P1 | Final independent sign-off | Security must review final installer source/package and lifecycle; QA and Client Acceptance must review the exact package and completed GUI flow. Specialist agent credits were unavailable at this checkpoint, so no final sign-off is claimed. |
+| P1 | Installed GUI workflow has not executed | The writer is assigned to the saved file-only profile. A verifier profile with `run_command`, no file-write tools and a 600-second timeout was prepared but not saved; recheck or recreate the transient draft before use. Await action-time owner confirmation before saving it or approving the exact `node check.cjs` verification profile; then finish writer → dependent verifier, inspect review/diff/report, and confirm demo `main` stays untouched. No merge approval. |
+| P1 | Final independent sign-off | Security passed final source/package review with limits. Independent QA confirmed package linkage and the live database's approved plan/writer assignment, then its turn ended on a workspace credit error before sign-off. Client Acceptance likewise ended before its UI review. Resume both when specialist capacity returns; no overall release sign-off is claimed. |
 | P1 | Distribution posture | No code-signing credential was found in the checked Windows stores. Owner choice remains pending: trusted signed public distribution or explicitly unsigned internal-only evaluation. |
 | P2 | Original v3 status-2 installer incident | Nonreproduced after registered install; later exact-argv v3 and v4/final lifecycles passed. New hook diagnostics are present, but original operation/root cause is unknown. Retain as an anomaly for release review. |
 | P2 | Build-tool dependency audit | Production audit had 0 findings; six moderate build-tool findings remain in the recorded audit. |
