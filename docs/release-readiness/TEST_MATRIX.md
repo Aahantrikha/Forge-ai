@@ -1,5 +1,18 @@
 # Release test matrix
 
+## Exact current application source — `6ef2f6a`, 2026-12-03
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Combined log fixes | Independent QA and Security scoped pass; focused 82/82, TypeScript and lint passed | Live log follow, bounded catch-up, indexed task/attempt pagination, and unmount cancellation. A later test-title-only commit `ae8e776` passed its focused file 8/8 without changing app source. Installed active-model behavior remains open. |
+| Full serial suite | Exit 0; 102 files passed, 7 skipped; 1,276 tests passed, 20 skipped, 3 quota-gated pending, 0 failed (1,299 total) | One worker, external TEMP/TMP; 946.67 s. `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-exact-6ef2f6a-20261203/full-suite.log`. Optional live-model canaries remain separate evidence from the earlier source and must not be described as newly rerun. |
+| Default Windows build | Exit 0; unsigned | `C:/Users/AahanTrikha/Documents/Codex/fai-temp/forge-integrated-build-6ef2f6a-20261203.log`. Setup 184,807,375 B SHA-256 `3F5572D764D525B372F9F090AC2BDF1AF65D50AB29C5BEF4042CCE6F250E74A8`; app 250,417,152 B `9B92716742882E6F394ACA47B6A39711B679E6CEA1757A46196A69290C8BC66C`; ASAR 12,398,613 B `069E38EF5747C599A4FB864D8AAD11BA10570087FC433EF67550A8E8220C9946`. |
+| Native Windows lifecycle | Passed on `forge-qa-d9de60cd` | GUID `d9de60cd-782e-40ad-b626-2a3ab4cc215d`; proof `C:/Users/AahanTrikha/Documents/Codex/fai-temp/nsis-final-lifecycle-6ef2f6a-20261203/forge-installer-qBQCY5/lifecycle-passed.json`. Fresh install, upgrade, denied/occupied targets, renderer, SQLite, foreign/link guards, scoped uninstall, data retention. |
+| Production-to-QA code linkage | Passed | Both QA ASARs have 806 files; 805 hashes match production, sole difference intentional `package.json` identity metadata. `C:/Users/AahanTrikha/Documents/Codex/fai-temp/nsis-final-lifecycle-6ef2f6a-20261203/asar-linkage.json`. Bundled OpenCode SHA-256 `520970E4FB362A1BE91B52B79960AA5FB24031CEB33F4C47E38A751A6B8A24B9`, signature `Valid`. |
+| Installed active workflow / client acceptance | Open | The existing unexecuted plan/profile belongs to the prior-source QA installation. The new package has passed lifecycle smoke, but not the visible writer→dependent-verifier run or active-log responsiveness. Exact command grant, QA/Client acceptance and distribution choice remain open. |
+
+### Archived previous source matrix
+
 ## Exact current source — `1478ee5`, 2026-12-02
 
 | Gate | Result | Evidence / limit |

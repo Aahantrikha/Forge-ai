@@ -1,5 +1,19 @@
 # Open release issues
 
+## Current issues — 2026-12-03, source `6ef2f6a`
+
+**HOLD / NOT PRODUCTION READY.** The newly built default setup and app are unsigned. Exact-source suite, package, native lifecycle, and ASAR linkage passed; independent QA/Security accepted the log fixes within focused scope.
+
+| Priority | Open item | Next action |
+|---|---|---|
+| P1 | Installed active-model journey on the new package | The approved plan and file-only writer assignment are in a prior-source isolated QA profile; verifier remains unassigned with zero saved verification profiles. Await the pending action-time confirmation before granting exact `node check.cjs` (600 seconds), then run writer → dependent verifier in the new-package disposable app, inspect live logs, review, diff, report and merge-approval boundary, and verify demo `main` is unchanged. Do not approve merge. |
+| P1 | Final independent acceptance | QA and Security passed the new log changes in focused review. After new-package installed workflow evidence exists, obtain independent QA and Client Acceptance sign-off on the whole journey and artifact. |
+| P1 | Distribution posture | Setup/app are `NotSigned`; no signing credential was found in checked stores. Owner choice between trusted signed public distribution and explicitly unsigned internal evaluation remains pending. |
+| P2 | Original v3 first-install exit 2 | Backend re-examined the archived run and Windows events; the exact failing operation cannot be established because that binary lacked per-step diagnostics. Later exact-argument and current lifecycles passed. Retain anomaly and use current stage diagnostics if it recurs. |
+| P2 | Build-tool audit | Production audit has 0 findings; six moderate build-tool findings remain in electron-builder/minimatch. No compatible scoped remediation has been verified. |
+
+### Archived previous issue record
+
 ## Current issues — 2026-12-02, source `1478ee5`
 
 **HOLD / NOT PRODUCTION READY.** The P1 NSIS access-error fail-open was fixed at `1478ee5` and passed focused tests, exact-source full suite, build, and disposable native lifecycle. Independent Security has now reviewed the final `?e`/Win32 probe implementation and passed it with limits; no confirmed bypass remains. The earlier `4133f97` package remains rejected. The exact-source setup and app are unsigned.

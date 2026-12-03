@@ -1,5 +1,13 @@
 # Production readiness decision
 
+## Current decision — 2026-12-03, source `6ef2f6a`
+
+**HOLD / NOT PRODUCTION READY.** The combined live-log UI, cancellation, and indexed backend paging changes passed independent focused QA/Security review, 82/82 combined focused tests, TypeScript, lint, the full serial suite (102 files passed, 7 skipped; 1,276 tests passed, 20 skipped, 3 quota-gated pending, 0 failed), the Windows package build, and a fresh random-identity native lifecycle. Exact package hashes and proof paths are in [STATUS.md](STATUS.md) and [TEST_MATRIX.md](TEST_MATRIX.md). The only later commit `ae8e776` changes a misleading test title and passed that test file 8/8; application code and package are unchanged.
+
+The installed active-model writer→dependent-verifier journey on the **new** package is still unaccepted. The prior-source isolated profile retains an approved plan and one file-only writer assignment, with no verifier grant or execution. Action-time approval for the exact `node check.cjs` verifier command remains pending. Independent QA/Client acceptance must inspect the completed new-package journey; the unsigned distribution choice and v3 installer anomaly disposition also remain open. No merge to product `main` or publication is authorized.
+
+### Archived previous decision
+
 ## Current decision — 2026-12-02, source `1478ee5`
 
 **HOLD / NOT PRODUCTION READY.** The corrected installer source `1478ee5046823bf5a02ceb5349db3eb103a50216` passed focused tests (15/15), TypeScript, lint, diff check, build, the full serial suite (1,266 passed, 20 skipped, 3 gated pending in that run; 0 failed), fresh random-identity Windows lifecycle, and later opt-in live OpenCode hardening and one-, two- and three-worker pipeline tests. Independent Security passed the final source/package review with stated limits. The final-source package is unsigned; exact hashes and evidence are in [STATUS.md](STATUS.md) and [TEST_MATRIX.md](TEST_MATRIX.md). The installed QA app has an approved plan and assigned file-only writer, but no verifier profile or task execution. Pending gates are action-time verifier permission, complete installed GUI client acceptance, independent QA/client sign-off, distribution choice, and disposition of the nonreproduced v3 install anomaly. Preserve product `main`; do not merge or publish.
