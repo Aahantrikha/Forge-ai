@@ -358,10 +358,12 @@ function LogsSection({ taskId }: { taskId: string }) {
   const stateRef = useRef(state)
   const inFlight = useRef(false)
   const pendingRefresh = useRef(false)
+  const disposed = useRef(false)
   const requestRef = useRef<(mode: LogsMode, catchUp?: boolean) => Promise<void>>(async () => undefined)
 
   const request = useCallback(
     async (mode: LogsMode, catchUp = false) => {
+      if (disposed.current) return
       const current = stateRef.current
       if (current.taskId !== taskId) return
       if (inFlight.current) {
@@ -375,7 +377,7 @@ function LogsSection({ taskId }: { taskId: string }) {
       try {
         const fetchPage = (cursor: string | number | null) =>
           forgeClient.getTaskLogs({ taskId, limit: LOG_PAGE, ...(cursor !== null ? { cursor } : {}) })
-        const isCurrent = () => gate.isCurrent(token)
+        const isCurrent = () => !disposed.current && gate.isCurrent(token)
         const onPage = (next: LogsState) => {
           stateRef.current = next
           setState(next)
@@ -386,9 +388,9 @@ function LogsSection({ taskId }: { taskId: string }) {
         if (loaded === null) return
         setError(null)
       } catch (caught) {
-        if (gate.isCurrent(token)) setError(toUiError(caught))
+        if (!disposed.current && gate.isCurrent(token)) setError(toUiError(caught))
       } finally {
-        if (gate.isCurrent(token)) {
+        if (!disposed.current && gate.isCurrent(token)) {
           inFlight.current = false
           setLoading(false)
           if (pendingRefresh.current) {
@@ -404,6 +406,16 @@ function LogsSection({ taskId }: { taskId: string }) {
   useEffect(() => {
     requestRef.current = request
   }, [request])
+
+  useEffect(() => {
+    disposed.current = false
+    return () => {
+      disposed.current = true
+      gate.reset(null)
+      pendingRefresh.current = false
+      inFlight.current = false
+    }
+  }, [gate])
 
   // Task change: invalidate every outstanding request, reset, load page 1.
   useEffect(() => {

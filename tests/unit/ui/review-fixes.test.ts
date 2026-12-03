@@ -81,6 +81,32 @@ describe('F-3 logs paging reducer', () => {
     expect(calls).toBe(MAX_LIVE_LOG_PAGES)
   })
 
+  it('stops an in-flight catch-up after unmount invalidates the request gate', async () => {
+    const all = entries(1, 1201)
+    const first = applyLogsPage(initialLogsState('task'), 'first', null, { entries: all.slice(0, 200), nextCursor: null, total: null })
+    const gate = createRequestGate()
+    const token = gate.begin('task')
+    const onPage = vi.fn()
+    let reads = 0
+    const result = await catchUpLogTail(
+      first,
+      'refresh',
+      async (cursor) => {
+        reads += 1
+        const remaining = all.filter((item) => (item.sequence ?? 0) > Number(cursor ?? 0))
+        const page = remaining.slice(0, 200)
+        return { entries: page, nextCursor: remaining.length > page.length ? page[page.length - 1].sequence : null, total: null }
+      },
+      () => gate.isCurrent(token),
+      onPage,
+      async () => { gate.reset(null) }
+    )
+    expect(result).toBeNull()
+    expect(reads).toBe(MAX_LIVE_LOG_PAGES)
+    expect(onPage).toHaveBeenCalledTimes(MAX_LIVE_LOG_PAGES)
+    expect(gate.isCurrent(token)).toBe(false)
+  })
+
   it('rejects a non-advancing server cursor instead of spinning on repeated pages', async () => {
     const first = applyLogsPage(initialLogsState('t1'), 'first', null, { entries: entries(1, 200), nextCursor: 200, total: null })
     await expect(loadLogPages(first, 'more', async () => ({ entries: entries(201, 200), nextCursor: 200, total: null }), 2)).rejects.toThrow('Log pagination did not advance')
