@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { normalizeVerificationProfile, type IntegrationView, type LogEntryView, type MergeView } from '../../../src/app/view-models/contract'
 import { parseGitHeaderPaths, parseUnifiedDiff } from '../../../src/app/view-models/diff'
 import { parseIssueString } from '../../../src/app/view-models/errors'
-import { applyLogsPage, createRequestGate, cursorFor, initialLogsState, MAX_LOG_ENTRIES, retryMode, shouldQueue } from '../../../src/app/view-models/logs'
+import { applyLogsPage, catchUpLogTail, createRequestGate, cursorFor, initialLogsState, isAtLogBottom, loadLogPages, MAX_LIVE_LOG_PAGES, MAX_LOG_ENTRIES, retryMode, shouldQueue } from '../../../src/app/view-models/logs'
 import { mergeActions } from '../../../src/app/view-models/merge'
 import { emptyProfileForm, parseSecondsToMs, validateProfileForm } from '../../../src/app/view-models/profile-form'
 
@@ -15,6 +15,77 @@ const entries = (from: number, count: number): LogEntryView[] =>
   Array.from({ length: count }, (_, i) => ({ sequence: from + i, stream: 'stdout', text: `line ${from + i}`, at: null }))
 
 describe('F-3 logs paging reducer', () => {
+  it('follows the log viewport at the bottom but leaves an older scroll position alone', () => {
+    expect(isAtLogBottom(0, 420, 420)).toBe(true)
+    expect(isAtLogBottom(172, 600, 420)).toBe(true)
+    expect(isAtLogBottom(100, 600, 420)).toBe(false)
+  })
+  it.each([201, 401])('catches up automatically when log output crosses a full page at %i entries', async (total) => {
+    const all = entries(1, total)
+    const first = applyLogsPage(initialLogsState('t1'), 'first', null, { entries: all.slice(0, 200), nextCursor: null, total: null })
+    const cursors: Array<number | string | null> = []
+    const updated = await loadLogPages(first, 'refresh', async (cursor) => {
+      cursors.push(cursor)
+      const remaining = all.filter((item) => (item.sequence ?? 0) > Number(cursor ?? 0))
+      const page = remaining.slice(0, 200)
+      return { entries: page, nextCursor: remaining.length > page.length ? page[page.length - 1].sequence : null, total: null }
+    }, MAX_LIVE_LOG_PAGES)
+    expect(updated?.entries.map((item) => item.sequence)).toEqual(all.map((item) => item.sequence))
+    expect(updated?.nextCursor).toBeNull()
+    expect(cursors).toEqual(total === 201 ? [null, 200] : [null, 200, 400])
+  })
+
+  it('yields after a bounded batch and reaches the newest output from one final burst', async () => {
+    const all = entries(1, 1201)
+    const first = applyLogsPage(initialLogsState('t1'), 'first', null, { entries: all.slice(0, 200), nextCursor: null, total: null })
+    const fetch = async (cursor: number | string | null) => {
+      const remaining = all.filter((item) => (item.sequence ?? 0) > Number(cursor ?? 0))
+      const page = remaining.slice(0, 200)
+      return { entries: page, nextCursor: remaining.length > page.length ? page[page.length - 1].sequence : null, total: null }
+    }
+    const yielded = vi.fn(async () => undefined)
+    const snapshots: number[] = []
+    const caughtUp = await catchUpLogTail(first, 'refresh', fetch, () => true, (state) => snapshots.push(state.entries.length), yielded)
+    expect(yielded).toHaveBeenCalledTimes(1)
+    expect(snapshots).toEqual([200, 400, 600, 800, 1000, 1200, 1201])
+    expect(caughtUp?.entries).toHaveLength(1201)
+    expect(caughtUp?.nextCursor).toBeNull()
+  })
+
+  it('does not apply a page after the selected task changes', async () => {
+    const gate = createRequestGate()
+    const token = gate.begin('old-task')
+    let resolve!: (page: { entries: LogEntryView[]; nextCursor: null; total: null }) => void
+    const pending = new Promise<{ entries: LogEntryView[]; nextCursor: null; total: null }>((done) => { resolve = done })
+    const onPage = vi.fn()
+    const load = loadLogPages(initialLogsState('old-task'), 'first', () => pending, 1, () => gate.isCurrent(token), onPage)
+    gate.reset('new-task')
+    resolve({ entries: entries(1, 1), nextCursor: null, total: null })
+    expect(await load).toBeNull()
+    expect(onPage).not.toHaveBeenCalled()
+  })
+
+  it('cancels a later catch-up batch when the task changes during the UI yield', async () => {
+    const all = entries(1, 1201)
+    const first = applyLogsPage(initialLogsState('old-task'), 'first', null, { entries: all.slice(0, 200), nextCursor: null, total: null })
+    let active = true
+    let calls = 0
+    const fetch = async (cursor: number | string | null) => {
+      calls += 1
+      const remaining = all.filter((item) => (item.sequence ?? 0) > Number(cursor ?? 0))
+      const page = remaining.slice(0, 200)
+      return { entries: page, nextCursor: remaining.length > page.length ? page[page.length - 1].sequence : null, total: null }
+    }
+    const result = await catchUpLogTail(first, 'refresh', fetch, () => active, () => undefined, async () => { active = false })
+    expect(result).toBeNull()
+    expect(calls).toBe(MAX_LIVE_LOG_PAGES)
+  })
+
+  it('rejects a non-advancing server cursor instead of spinning on repeated pages', async () => {
+    const first = applyLogsPage(initialLogsState('t1'), 'first', null, { entries: entries(1, 200), nextCursor: 200, total: null })
+    await expect(loadLogPages(first, 'more', async () => ({ entries: entries(201, 200), nextCursor: 200, total: null }), 2)).rejects.toThrow('Log pagination did not advance')
+  })
+
   it('first page, load more, then a live refresh keeps earlier pages and replaces only the last page', () => {
     let state = initialLogsState('t1')
     expect(cursorFor(state, 'first')).toBeNull()

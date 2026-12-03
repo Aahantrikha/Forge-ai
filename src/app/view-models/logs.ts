@@ -9,6 +9,13 @@ import type { LogEntryView, LogsPageView } from './contract'
  */
 
 export const MAX_LOG_ENTRIES = 5000
+/** Bound IPC reads per live catch-up batch; the UI yields before the next batch. */
+export const MAX_LIVE_LOG_PAGES = 5
+
+/** A small tolerance avoids losing follow mode to fractional pixel rounding. */
+export function isAtLogBottom(scrollTop: number, scrollHeight: number, clientHeight: number): boolean {
+  return scrollHeight - clientHeight - scrollTop <= 8
+}
 
 export type LogCursor = string | number | null
 
@@ -85,6 +92,56 @@ export function applyLogsPage(
     dropped += overflow
   }
   return { taskId: state.taskId, entries, lastPageStart, lastPageCursor, nextCursor: page.nextCursor, dropped, loaded: true }
+}
+
+/** Read consecutive pages after a live tick without repeating the first full page forever. */
+export async function loadLogPages(
+  initial: LogsState,
+  mode: LogsMode,
+  fetchPage: (cursor: LogCursor) => Promise<LogsPageView>,
+  maxPages = 1,
+  isCurrent: () => boolean = () => true,
+  onPage: (state: LogsState) => void = () => undefined
+): Promise<LogsState | null> {
+  let state = initial
+  let nextMode = mode
+  for (let pageNumber = 0; pageNumber < maxPages; pageNumber += 1) {
+    const cursor = cursorFor(state, nextMode)
+    const page = await fetchPage(cursor)
+    if (!isCurrent()) return null
+    if (page.nextCursor !== null && (page.entries.length === 0 || (cursor !== null && String(page.nextCursor) === String(cursor)))) {
+      throw new Error('Log pagination did not advance.')
+    }
+    state = applyLogsPage(state, nextMode, cursor, page)
+    onPage(state)
+    if (state.nextCursor === null) break
+    nextMode = 'more'
+  }
+  return state
+}
+
+/** Continue in short batches until the newest log is visible, yielding between batches. */
+export async function catchUpLogTail(
+  initial: LogsState,
+  mode: LogsMode,
+  fetchPage: (cursor: LogCursor) => Promise<LogsPageView>,
+  isCurrent: () => boolean,
+  onPage: (state: LogsState) => void,
+  yieldToUi: () => Promise<void>
+): Promise<LogsState | null> {
+  let state = initial
+  let nextMode = mode
+  for (;;) {
+    const batch = await loadLogPages(state, nextMode, fetchPage, MAX_LIVE_LOG_PAGES, isCurrent, onPage)
+    if (batch === null || batch.nextCursor === null) return batch
+    if (state.nextCursor !== null && String(batch.nextCursor) === String(state.nextCursor)) {
+      throw new Error('Log pagination did not advance.')
+    }
+    state = batch
+    await yieldToUi()
+    if (!isCurrent()) return null
+    nextMode = 'more'
+  }
 }
 
 /**

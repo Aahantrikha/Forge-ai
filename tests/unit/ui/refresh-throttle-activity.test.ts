@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { activityFromEvent, appendActivity, ACTIVITY_FEED_LIMIT } from '../../../src/app/view-models/activity'
-import { paginate, needsPaging, PAGE_THRESHOLD } from '../../../src/app/view-models/paging'
+import { paginate, needsPaging, pageAfterGrowth, PAGE_THRESHOLD } from '../../../src/app/view-models/paging'
 import { refreshKeysForEvent } from '../../../src/app/view-models/refresh'
 import { createKeyedThrottle, type Scheduler } from '../../../src/app/view-models/throttle'
 
@@ -195,5 +195,12 @@ describe('paging', () => {
     expect(last.items).toEqual([1000])
     expect(paginate(items, -3, 200).items[0]).toBe(0)
     expect(paginate([], 0).pageCount).toBe(1)
+  })
+
+  it('follows growing live logs only while the reader is on the newest page', () => {
+    expect(pageAfterGrowth(0, 500, 501)).toBe(2)
+    expect(pageAfterGrowth(2, 600, 801)).toBe(4)
+    expect(pageAfterGrowth(1, 600, 801)).toBe(1)
+    expect(pageAfterGrowth(2, 801, 801)).toBe(2)
   })
 })
