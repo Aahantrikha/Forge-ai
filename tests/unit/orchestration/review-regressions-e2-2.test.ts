@@ -241,7 +241,7 @@ describe('m-1 regression: cancelPending only touches pending approvals', () => {
 })
 
 describe('m-5 regression: refusal threshold', () => {
-  it('ASSESS: exactly 5 refusals still SUCCEED (implementer chose "> 5"; the lead asked for failure "after 5 refusals")', async () => {
+  it('tolerates exactly five blocked tool calls (the sixth fails under the confirmed policy)', async () => {
     const h = await harness()
     const profile = h.createProfile({ filesystem: { writableGlobs: ['src/api/**'], readOnly: false } })
     h.addTask({ id: 'task-five', fileOwnership: ['src/**'] })
