@@ -97,6 +97,25 @@ export class EventRepository {
     ).map(map)
   }
 
+  /** Read only the requested task's next page; never materialize a whole workflow for log IPC. */
+  listTaskPage(workflowId: string, taskId: string, afterSequence: number, attemptId: string | null, limit: number): {
+    events: ForgeEvent[]
+    hasMore: boolean
+  } {
+    const rows = (attemptId
+      ? this.store.db.prepare(`
+          SELECT * FROM events
+          WHERE workflow_id = ? AND task_id = ? AND correlation_id = ? AND sequence > ?
+          ORDER BY sequence ASC LIMIT ?
+        `).all(workflowId, taskId, attemptId, afterSequence, limit + 1)
+      : this.store.db.prepare(`
+          SELECT * FROM events
+          WHERE workflow_id = ? AND task_id = ? AND sequence > ?
+          ORDER BY sequence ASC LIMIT ?
+        `).all(workflowId, taskId, afterSequence, limit + 1)) as EventRow[]
+    return { events: rows.slice(0, limit).map(map), hasMore: rows.length > limit }
+  }
+
   listByType(type: EventType, limit = 200): ForgeEvent[] {
     return (
       this.store.db

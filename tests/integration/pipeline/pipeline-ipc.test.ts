@@ -202,6 +202,80 @@ describe('W-3 handlers over the production composition', () => {
     await h.expectIpcError(h.invoke(IpcChannels.taskRetry, { taskId: 'missing' }), 'NOT_FOUND')
     expect(h.confirmations).toEqual([])
   })
+
+  it('pages only the requested task and attempt through more than 1000 mixed workflow events', async () => {
+    const project = await h.invoke<ProjectView>(IpcChannels.projectRegister)
+    h.plannerText = plannerOutput('Log pages', [
+      { id: 'target', title: 'Target', fileOwnership: ['src/target/**'] },
+      { id: 'sibling', title: 'Sibling', fileOwnership: ['src/sibling/**'] },
+    ])
+    const created = await h.invoke<{ workflowId: string; taskIds: string[] }>(IpcChannels.workflowCreatePlan, {
+      projectId: project.id,
+      goal: 'Log pages',
+    })
+    const [taskId, siblingId] = created.taskIds
+    const allTaskLines: string[] = []
+    const attemptLines: string[] = []
+    for (let i = 0; i < 1005; i += 1) {
+      const sibling = i % 5 >= 3
+      const attempt = i % 5 !== 2
+      const line = `line-${i}`
+      h.repos.events.append({
+        workflowId: created.workflowId,
+        taskId: sibling ? siblingId : taskId,
+        type: 'execution:output',
+        correlationId: attempt ? 'attempt-a' : 'attempt-b',
+        payload: { chunk: line },
+      })
+      if (!sibling) {
+        allTaskLines.push(line)
+        if (attempt) attemptLines.push(line)
+      }
+    }
+    expect(allTaskLines).toHaveLength(603)
+    expect(attemptLines).toHaveLength(402)
+    const wholeWorkflowRead = vi.spyOn(h.repos.events, 'listByWorkflow').mockImplementation(() => {
+      throw new Error('Task log IPC must not load the entire workflow')
+    })
+
+    type Page = { entries: Array<{ text: string }>; nextCursor: string | null }
+    const readAll = async (attemptId?: string) => {
+      const lines: string[] = []
+      let cursor: string | null = null
+      let pages = 0
+      do {
+        const page = await h.invoke<Page>(IpcChannels.taskGetLogs, {
+          taskId,
+          ...(attemptId ? { attemptId } : {}),
+          ...(cursor ? { cursor } : {}),
+        })
+        expect(page.entries.length).toBeLessThanOrEqual(200)
+        lines.push(...page.entries.map((entry) => entry.text))
+        cursor = page.nextCursor
+        pages += 1
+      } while (cursor)
+      return { lines, pages }
+    }
+    const taskPages = await readAll()
+    expect(taskPages.pages).toBe(4)
+    expect(taskPages.lines.filter((line) => line.startsWith('line-'))).toEqual(allTaskLines)
+
+    const getAttempt = vi.spyOn(h.repos.dispatch, 'getById').mockImplementation((id) =>
+      id === 'attempt-a' ? { id, taskId } as never : id === 'other-task-attempt' ? { id, taskId: siblingId } as never : null
+    )
+    expect(await readAll('attempt-a')).toEqual({ lines: attemptLines, pages: 3 })
+    await h.expectIpcError(h.invoke(IpcChannels.taskGetLogs, { taskId, attemptId: 'other-task-attempt' }), 'NOT_FOUND')
+    getAttempt.mockRestore()
+    wholeWorkflowRead.mockRestore()
+
+    const db = h.stack.context.database.db
+    const taskPlan = db.prepare('EXPLAIN QUERY PLAN SELECT * FROM events WHERE workflow_id = ? AND task_id = ? AND sequence > ? ORDER BY sequence ASC LIMIT ?')
+      .all(created.workflowId, taskId, -1, 201) as Array<{ detail: string }>
+    const attemptPlan = db.prepare('EXPLAIN QUERY PLAN SELECT * FROM events WHERE workflow_id = ? AND task_id = ? AND correlation_id = ? AND sequence > ? ORDER BY sequence ASC LIMIT ?')
+      .all(created.workflowId, taskId, 'attempt-a', -1, 201) as Array<{ detail: string }>
+    expect(taskPlan.map((row) => row.detail).join(' ')).toContain('idx_events_workflow_task_sequence')
+    expect(attemptPlan.map((row) => row.detail).join(' ')).toContain('idx_events_workflow_task_attempt_sequence')
+  })
 })
 
 describe('approval routing (main-owned native prompt)', () => {

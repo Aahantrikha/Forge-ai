@@ -475,14 +475,10 @@ export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependenc
       attemptId = attempt.id
     }
     const after = request.cursor === undefined ? -1 : Number(request.cursor)
-    const events = repos.events
-      .listByWorkflow(task.workflowId)
-      .filter((event) => event.taskId === task.id && event.sequence > after)
-      // Strict correlation: another attempt's event in the same time window is not this attempt's log.
-      .filter((event) => !attemptId || event.correlationId === attemptId)
-      .sort((a, b) => a.sequence - b.sequence)
-    const page = events.slice(0, MAX_LOG_PAGE)
-    return { entries: page.map(logEntry), nextCursor: events.length > page.length ? String(page[page.length - 1].sequence) : null }
+    // Filter task, cursor and optional attempt in SQLite before the fixed page limit.
+    // Strict correlation keeps another attempt's event out of this attempt's log.
+    const page = repos.events.listTaskPage(task.workflowId, task.id, after, attemptId, MAX_LOG_PAGE)
+    return { entries: page.events.map(logEntry), nextCursor: page.hasMore ? String(page.events[page.events.length - 1].sequence) : null }
   })
 
   route(IpcChannels.taskRetry, IpcArgs.taskRetry, ([request]) => services.control.retryTask(request.taskId, USER))
