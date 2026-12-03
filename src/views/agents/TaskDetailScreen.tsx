@@ -385,7 +385,7 @@ function LogsSection({ taskId }: { taskId: string }) {
         const loaded = catchUp
           ? await catchUpLogTail(current, mode, fetchPage, isCurrent, onPage, () => new Promise((resolve) => window.setTimeout(resolve, 200)))
           : await loadLogPages(current, mode, fetchPage, 1, isCurrent, onPage)
-        if (loaded === null) return
+        if (loaded === null || disposed.current || !gate.isCurrent(token)) return
         setError(null)
       } catch (caught) {
         if (!disposed.current && gate.isCurrent(token)) setError(toUiError(caught))
