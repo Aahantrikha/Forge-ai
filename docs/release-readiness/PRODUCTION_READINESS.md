@@ -1,5 +1,9 @@
 # Production readiness decision
 
+## Active decision — 2026-12-04
+
+**HOLD / NOT PRODUCTION READY.** The owner-approved disposable installed workflow started. Its file-only writer produced exact `HELLO` and passed the approved `node check.cjs` check, but independent review lacked Forge-owned process evidence and marked three criteria unclear. A retry produced an invalid review response, failed the writer and blocked the dependent verifier. Backend correction, independent Security/QA review, exact-source verification, rebuild and complete installed acceptance are required. The prior package hashes and lifecycle passes remain evidence for source `6ef2f6a` only. The app/setup are unsigned; owner distribution posture is still open. No product or demo `main` merge or publication occurred.
+
 ## Current continuation — 2026-12-04, source `6ef2f6a`
 
 **HOLD / NOT PRODUCTION READY.** The current-source installed disposable app opened the copied isolated profile and visibly showed the saved `demo` project, two-level writer → verifier workflow and file-only writer assignment. It has not run a task: the verifier is unassigned, its exact `node check.cjs` command access awaits action-time confirmation, and the app requires renewed plan approval before execution. Independent Client Acceptance gives the installed shell/profile restore a partial pass and withholds final sign-off until active logs, exact output, review, diff, report and the merge approval boundary are observed.

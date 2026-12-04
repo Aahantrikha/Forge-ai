@@ -1,5 +1,15 @@
 # Release test matrix
 
+## Installed active-model acceptance — 2026-12-04
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Exact disposable grant and execution | Passed setup; workflow then blocked | Installed `forge-qa-d9de60cd` 0.1.1, isolated profile `C:/Users/AahanTrikha/Documents/Codex/fai-temp/new-package-acceptance-6ef2f6a-20261203/profile/`, workflow `fd083543-2de1-4071-9a64-4c6c6233942e`. Verifier profile has read/list/search and `run_command`, no write/edit; approved project command is only `node check.cjs`, 600 seconds. Both tasks assigned and plan/execution approved. |
+| Writer artifact and command | Passed twice for artifact; first command passed | First writer commit `10b25e7f705d7811080dbcadd917e91e5c1acfce` contains `docs/hello.md` bytes `48 45 4C 4C 4F`, no newline. `node check.cjs` exited 0 with `Verified docs/hello.md byte for byte`. The second writer also invoked `forge_write_file` with `HELLO`. |
+| Independent review and dependency | Failed; release blocker | First review `overall unclear` for tool-use/profile/no-merge process criteria absent from reviewer input. Second review `review_invalid` because output was not a single JSON object; raw artifact preserved only the 34-byte parse error. Writer failed, dependent verifier remained pending/blocked. No integration or merge approval. |
+
+The previously passed `6ef2f6a` suite, build, package and native lifecycle predate the required source correction.
+
 ## Continuation — 2026-12-04, source `6ef2f6a`
 
 | Gate | Result | Evidence / limit |

@@ -1,5 +1,16 @@
 # Open release issues
 
+## Active defect — 2026-12-04
+
+| Priority | Open item | Next action |
+|---|---|---|
+| P1 | Installed writer review lacks trusted process evidence | First attempt wrote exact `HELLO` with `forge_write_file` and passed approved `node check.cjs`, but reviewer marked tool use, profile scope and no-merge criteria `unclear`; it could see only diff, command output and static findings. Add bounded Forge-owned successful tool audit and verified profile/merge-state evidence; independently security-review the trust boundary. |
+| P1 | Invalid model review fails an otherwise valid writer | Second attempt wrote the exact file, but review output was invalid JSON. Forge classified it as writer failure, blocked its dependent verifier and retained only the parse-error text. Preserve bounded raw review diagnostics securely and retry review of the same immutable subject without burning a worker attempt; verify fail-closed behavior. |
+| P1 | Installed dependent-verifier acceptance | The user-approved exact command/profile/plan were saved and the workflow started, but the writer review failure blocked the dependent verifier. Rebuild and rerun in a fresh isolated profile after the source fix; inspect inherited commit, logs, review, diff and report. Do not approve merge. |
+| P1 | Distribution decision and final sign-off | Setup/app remain unsigned. Final Security, QA and Client Acceptance reviews must cover the corrected source/package and complete installed workflow. |
+
+Earlier dated sections below are retained as history and describe the pre-execution state.
+
 ## Continuation — 2026-12-04
 
 | Priority | Open item | Next action |
