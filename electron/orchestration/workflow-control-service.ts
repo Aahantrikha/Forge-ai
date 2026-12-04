@@ -175,7 +175,7 @@ export class WorkflowControlService {
     }
 
     // Main-owned confirmation of exactly what will be authorized: each task ->
-    // profile name@version (+ read-only / run_command flags).
+    // profile name@version (+ actual file-tool and command capabilities).
     const shown = this.executionApprovals.currentBinding(workflowId)
     const confirmed = await this.options.confirmation.confirm(this.describeBinding('start_execution', shown, titles))
     // Re-validate after the dialog: nothing displayed may have changed.
@@ -215,7 +215,8 @@ export class WorkflowControlService {
       ? this.profileCounts(sorted)
       : sorted.map((assignment) => {
           const profile = assignment.profileSnapshot.profile
-          const flags = [profile.filesystem.readOnly ? 'read-only' : 'writes files', ...(profile.toolPermissions.includes('run_command') ? ['run_command'] : [])]
+          const canWriteWithFileTool = profile.toolPermissions.some((tool) => tool === 'write_file' || tool === 'edit_file')
+          const flags = [profile.filesystem.readOnly ? 'read-only' : canWriteWithFileTool ? 'writes files' : 'no write/edit tools', ...(profile.toolPermissions.includes('run_command') ? ['run_command'] : [])]
           // Exact rendering: JSON.stringify escapes control characters and never truncates a title.
           return `• ${JSON.stringify(titles.get(assignment.taskId) ?? assignment.taskId)} -> ${JSON.stringify(profile.name)}@v${assignment.profileVersion} [${flags.join(', ')}]`
         })

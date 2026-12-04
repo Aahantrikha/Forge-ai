@@ -149,6 +149,23 @@ describe('workflow:start-execution requires a native confirmation of the exact a
     expect(request.detail).toMatch(/Assignment set hash: [0-9a-f]{64}/)
   })
 
+  it('describes a command-capable profile without write/edit tools accurately', async () => {
+    const profile = h.services.profiles.duplicate('builtin:qa', { name: 'Command verifier' })
+    h.services.profiles.update(profile.id, {
+      filesystem: { readOnly: false, writableGlobs: [] },
+      toolPermissions: ['read_file', 'list_directory', 'search_codebase', 'run_command'],
+    })
+    const plan = await getPlan()
+    await h.invoke<TaskAssignment>(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: profile.id })
+    h.confirmations.length = 0
+    h.confirmAnswer = false
+
+    expect(await start()).toMatchObject({ started: false, reason: 'user_declined' })
+    const [request] = h.confirmations
+    expect(request.detail).toContain('"Command verifier"@v2 [no write/edit tools, run_command]')
+    expect(request.detail).not.toContain('"Command verifier"@v2 [writes files')
+  })
+
   it('on confirm records an execution_start approval bound to plan fingerprint + assignment snapshots', async () => {
     const result = await start()
     expect(result).toMatchObject({ started: true, dispatchEnabled: false, dispatchedCount: 0 })

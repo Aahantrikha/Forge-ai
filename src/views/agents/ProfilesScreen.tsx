@@ -72,7 +72,8 @@ export function ProfilesScreen() {
                   {profile.status === 'archived' ? <StatusPill status="archived" /> : null}
                 </span>
                 <span className="ag-muted ag-small">
-                  {profile.role} · v{profile.version} · {profile.filesystem.readOnly ? 'read-only' : 'writes files'}
+                  {profile.role} · v{profile.version} · {profile.filesystem.readOnly ? 'read-only' : profile.toolPermissions.some((tool) => tool === 'write_file' || tool === 'edit_file') ? 'writes files' : 'no write/edit tools'}
+                  {profile.toolPermissions.includes('run_command') ? ' · run_command' : null}
                 </span>
               </button>
             </li>
