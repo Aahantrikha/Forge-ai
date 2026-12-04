@@ -212,7 +212,10 @@ describe('W-4 full pipeline (always on)', () => {
       released.resolve()
       await disposing
     }
-    expect(h.repos.verification.listRunsByTask(setup.taskId('review'))[0].status).toBe('error')
+    // The reviewer failed after approved commands ran. Keep the failure
+    // visible without an automatic command replay during shutdown recovery.
+    expect(h.repos.verification.listRunsByTask(setup.taskId('review'))[0].status).toBe('failed')
+    expect(h.repos.tasks.getById(setup.taskId('review'))?.status).toBe('failed')
   }, 90_000)
 
   it('plan -> assign -> approve -> concurrent dispatch -> verify -> integrate -> merge approval -> merge -> completed + report', async () => {

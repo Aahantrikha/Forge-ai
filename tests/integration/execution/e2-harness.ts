@@ -373,6 +373,11 @@ export async function createE2Harness(
   let runtimeRef: AgentRuntime | null = null
   const toolExecutor = new ForgeToolExecutor({
     repositories: repos,
+    recordToolAudit: (record) => context.events.emit({
+      type: 'agent:tool_audit', workflowId: record.workflowId, taskId: record.taskId,
+      agentId: record.agentId, correlationId: record.attemptId,
+      payload: { callId: record.callId, tool: record.tool, status: record.status, path: record.path },
+    }),
     getCommandRunner: () => (runtimeRef ? (agentId, command, opts) => runtimeRef!.runCommand(agentId, command, opts) : null),
   })
   const toolServer = new ForgeToolServer({

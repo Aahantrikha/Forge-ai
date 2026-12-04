@@ -128,7 +128,7 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
         payload: { callId: randomUUID(), tool: 'write_file', status: 'started', path: 'src/a.js' },
       })
       const outcome = await f.verification.verifyTask(prepared.subject)
-      expect(outcome).toMatchObject({ passed: false, status: 'error', failureClass: 'internal_error', taskStatus: 'review', retryScheduled: false })
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'internal_error', taskStatus: 'failed', retryScheduled: false })
       expect(outcome.reason).toContain('audit is incomplete')
       expect(f.reviewer.requests).toHaveLength(0)
       expect(f.context.repositories.dispatch.getById(prepared.attempt.id)!.state).toBe('succeeded')
@@ -198,14 +198,31 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
     })
   }, 60_000)
 
+  it('holds before reviewer access if an approved command dirties the verified worktree', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile([{ ...CHECK_COMMAND, args: ['mutating-check.cjs'] }])
+      const prepared = await f.prepareTask({
+        fileOwnership: ['**'],
+        files: { 'mutating-check.cjs': "require('fs').writeFileSync('mutation.txt', 'changed')\n" },
+      })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'dirty_worktree', taskStatus: 'failed', retryScheduled: false })
+      expect(outcome.reason).toContain('verification command changed the worktree')
+      expect(f.reviewer.requests).toHaveLength(0)
+      expect(fs.readFileSync(path.join(prepared.worktree.path, 'mutation.txt'), 'utf8')).toBe('changed')
+    })
+  }, 60_000)
+
   it('invalid reviewer JSON => unclear => not passed', async () => {
     await withFixture(async (f) => {
       f.approveProfile()
       const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
       f.reviewer.behaviour = () => ({ reviewerAgentId: 'reviewer-x', modelId: null, rawOutput: 'Looks great to me! {"overall": "pass"' })
       const outcome = await f.verification.verifyTask(prepared.subject)
-      expect(outcome).toMatchObject({ passed: false, status: 'error', failureClass: 'review_invalid', taskStatus: 'review', retryScheduled: false })
-      expect(f.context.repositories.dispatch.getById(prepared.attempt.id)!.state).toBe('succeeded')
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'review_invalid', taskStatus: 'failed', retryScheduled: false })
+      expect(f.reviewer.requests).toHaveLength(3)
+      expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(1)
       const review = f.context.repositories.verification.listReviews(outcome.runId)[0]
       expect(review).toMatchObject({ status: 'invalid', overall: 'unclear' })
       expect(review.criteria.every((criterion) => criterion.verdict === 'unclear')).toBe(true)
@@ -214,9 +231,25 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       const diagnostic = JSON.parse(fs.readFileSync(artifact.filePath, 'utf8'))
       expect(diagnostic).toMatchObject({ status: 'invalid', rawLength: expect.any(Number), rawSha256: expect.stringMatching(/^[a-f0-9]{64}$/) })
       expect(JSON.stringify(diagnostic)).not.toContain('Looks great')
-      f.reviewer.behaviour = (request) => metResponse(request, 'reviewer-y')
-      const retry = await f.verification.verifyTask(prepared.subject)
-      expect(retry).toMatchObject({ passed: true, taskStatus: 'completed' })
+    })
+  }, 60_000)
+
+  it('retries an invalid independent reviewer without rerunning the approved verification command', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      let answers = 0
+      f.reviewer.behaviour = (request) => {
+        answers += 1
+        return answers === 1
+          ? { reviewerAgentId: 'reviewer-no-answer', modelId: 'fake/reviewer', rawOutput: '' }
+          : metResponse(request, 'reviewer-valid')
+      }
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: true, taskStatus: 'completed' })
+      expect(f.reviewer.requests).toHaveLength(2)
+      expect(f.context.repositories.verification.listReviews(outcome.runId).map((review) => review.status)).toEqual(['invalid', 'valid'])
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(1)
       expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
     })
   }, 60_000)
@@ -276,12 +309,12 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
     await withFixture(async (f) => {
       f.approveProfile()
       const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' }, agentId: 'agent-impl-42' })
-      f.reviewer.behaviour = (request) => metResponse(request, 'agent-impl-42')
-      const outcome = await f.verification.verifyTask(prepared.subject)
-      expect(outcome).toMatchObject({ passed: false, status: 'error', failureClass: 'reviewer_not_independent', taskStatus: 'review' })
-      expect(f.context.repositories.verification.listReviews(outcome.runId)[0].status).toBe('not_independent')
       // A subject that lies about the implementer is refused outright.
       await expect(f.verification.verifyTask({ ...prepared.subject, implementerAgentId: 'someone-else' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      f.reviewer.behaviour = (request) => metResponse(request, 'agent-impl-42')
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'reviewer_not_independent', taskStatus: 'failed', retryScheduled: false })
+      expect(f.context.repositories.verification.listReviews(outcome.runId)[0].status).toBe('not_independent')
     })
   }, 60_000)
 

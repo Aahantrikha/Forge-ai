@@ -71,9 +71,10 @@ export interface VerificationCommandProposal {
 }
 
 /**
- * Why verification did not pass. The first group are the agent's fault and
- * fail the attempt; `profile_not_approved`, `subject_mismatch`,
- * `unscannable_content` and `internal_error` are not: the task stays in `review` (never completed).
+ * Why verification did not pass. Some failures indicate a worker defect;
+ * post-command subject or internal errors also fail the attempt but require
+ * human-confirmed retry, because replaying commands may repeat side effects.
+ * Profile approval and unscannable-content holds keep the task in review.
  */
 export const VerificationFailureClassSchema = z.enum([
   'scope_violation',
@@ -94,7 +95,7 @@ export const VerificationFailureClassSchema = z.enum([
 ])
 export type VerificationFailureClass = z.infer<typeof VerificationFailureClassSchema>
 
-/** Failure classes that are the implementer's responsibility (the attempt fails). */
+/** Classes that may fail the attempt; post-command system failures require manual retry. */
 export const ATTEMPT_FAILING_CLASSES: readonly VerificationFailureClass[] = [
   'scope_violation',
   'invalid_path',
@@ -104,6 +105,9 @@ export const ATTEMPT_FAILING_CLASSES: readonly VerificationFailureClass[] = [
   'command_failed',
   'review_not_met',
   'review_invalid',
+  'reviewer_not_independent',
+  'subject_mismatch',
+  'internal_error',
 ]
 
 export const VerificationScopeSchema = z.enum(['task', 'integration'])

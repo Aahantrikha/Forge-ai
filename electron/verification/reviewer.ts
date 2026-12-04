@@ -152,7 +152,7 @@ export function buildReviewPrompt(request: ReviewRequest): string {
     'An empty profileWritableGlobs list means writes are scoped by taskOwnership. A tool listed in effectiveTools is permitted, not proof it ran.',
     'If toolAuditObserved is false, absence of tool calls is unknown. An incomplete call cannot prove success. Tool paths are normalized submitted paths; the executor separately checked the real target.',
     'Worker command display is shown only for the allowlisted exact node check.cjs command; other commands are hashes to avoid exposing arguments.',
-    'Forge merge request and merged-run counts describe this workflow only. Forge task workflows have no publish operation. Judge no-merge/no-publish criteria for actions in this workflow; this evidence cannot attest to activity in external systems.',
+    'Forge merge request and merged-run counts describe this workflow only. Forge task workflows have no dedicated publish operation. An approved run_command may still have external effects; inspect effectiveTools, toolCalls and workerCommands before judging a no-publish criterion. This evidence cannot attest to activity in external systems.',
     'Judge "no merge or publish" only for actions by this Forge workflow, using its merger state and worker command capability/audit. Do not infer activity outside Forge.',
     '',
     `Changed files: ${request.changedFiles.join(', ') || '(none)'}`,

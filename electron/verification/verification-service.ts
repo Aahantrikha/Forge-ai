@@ -77,10 +77,11 @@ interface ReviewEvaluation {
 
 type Decision =
   | { kind: 'pass' }
-  | { kind: 'fail'; failureClass: VerificationFailureClass; reason: string }
+  | { kind: 'fail'; failureClass: VerificationFailureClass; reason: string; manualOnly?: boolean }
   | { kind: 'hold'; status: 'blocked' | 'error'; failureClass: VerificationFailureClass; reason: string }
 
 const MAX_DETAIL_FILES = 500
+const MAX_INVALID_REVIEWER_ANSWERS = 3
 
 /**
  * Independent verification of a task attempt that reached `review`.
@@ -196,7 +197,12 @@ export class VerificationService {
         diffHash = hash
       })
     } catch (error) {
-      decision = { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: boundedReason(error, 'verification error') }
+      // Once the approved-command stage starts, a retry could replay effects.
+      // Fail visibly and require a human-confirmed fresh attempt instead of
+      // leaving an unresumable review task or silently rerunning commands.
+      decision = repo.getRun(run.id)?.profileId
+        ? { kind: 'fail', failureClass: 'internal_error', reason: boundedReason(error, 'verification error'), manualOnly: true }
+        : { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: boundedReason(error, 'verification error') }
     }
     return this.settle(run.id, subject, task, attempt, decision, diffHash)
   }
@@ -341,7 +347,11 @@ export class VerificationService {
     // The commands must not have moved the verified head.
     const headAfter = await resolveCommit(cwd, 'HEAD')
     if (headAfter !== subject.headCommit) {
-      return { kind: 'hold', status: 'error', failureClass: 'subject_mismatch', reason: `worktree HEAD moved to ${headAfter} while verifying` }
+      return { kind: 'fail', failureClass: 'subject_mismatch', reason: `worktree HEAD moved to ${headAfter} while verifying`, manualOnly: true }
+    }
+    const dirtyAfterCommands = await statusEntries(cwd)
+    if (dirtyAfterCommands.length > 0) {
+      return { kind: 'fail', failureClass: 'dirty_worktree', reason: `verification command changed the worktree (${dirtyAfterCommands.length} uncommitted change(s))`, manualOnly: true }
     }
 
     const refused = results.find(result => result.status === 'error')
@@ -352,23 +362,39 @@ export class VerificationService {
     }
 
     // (e) independent, read-only review of the ACTUAL diff + command results.
-    const review = await this.review(subject, task, runId, facts, publishedDiff, results, staticResult)
+    const reviewerTreeProblem = async (): Promise<string | null> => {
+      if ((await resolveCommit(cwd, 'HEAD')) !== subject.headCommit) return 'reviewer worktree HEAD moved from the verified commit'
+      if ((await statusEntries(cwd)).length > 0) return 'reviewer worktree has uncommitted changes'
+      return null
+    }
+    let review = await this.review(subject, task, runId, facts, publishedDiff, results, staticResult)
+    for (let answer = 1; answer < MAX_INVALID_REVIEWER_ANSWERS && review.status === 'invalid'; answer += 1) {
+      // The worker artifact and approved command results are immutable here.
+      // Retry only the independent reviewer, never the approved command.
+      const treeProblem = await reviewerTreeProblem()
+      if (treeProblem) return { kind: 'fail', failureClass: 'subject_mismatch', reason: treeProblem, manualOnly: true }
+      review = await this.review(subject, task, runId, facts, publishedDiff, results, staticResult)
+    }
+    const treeProblem = await reviewerTreeProblem()
+    if (treeProblem) return { kind: 'fail', failureClass: 'subject_mismatch', reason: treeProblem, manualOnly: true }
 
     if (!commandsOk) {
       const failed = results.filter((result) => result.status !== 'passed').map((result) => `${result.command.name} (${result.status}, exit ${result.exitCode ?? 'n/a'})`)
       return { kind: 'fail', failureClass: 'command_failed', reason: `verification command(s) failed: ${failed.join(', ')}` }
     }
     if (review.status === 'not_independent') {
-      return { kind: 'hold', status: 'error', failureClass: 'reviewer_not_independent', reason: review.problem ?? 'reviewer is not independent' }
+      return { kind: 'fail', failureClass: 'reviewer_not_independent', reason: review.problem ?? 'reviewer is not independent' }
     }
     if (review.status === 'error') {
-      return { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: `reviewer failed: ${review.problem ?? 'unknown'}` }
+      // A provider error after commands have run must not cause the
+      // coordinator to replay those commands on a new verification run.
+      return { kind: 'fail', failureClass: 'review_invalid', reason: `reviewer failed without a valid answer: ${review.problem ?? 'unknown'}` }
     }
     if (review.status === 'invalid') {
-      // A malformed/no-final-answer response is a reviewer failure, not a
-      // defect in the already committed worker artifact. Keep the same head in
-      // review so the coordinator can retry a fresh reviewer session.
-      return { kind: 'hold', status: 'error', failureClass: 'review_invalid', reason: `review output invalid (treated as unclear): ${review.problem ?? ''}` }
+      // Three independent reviewer sessions failed to provide a valid answer.
+      // Fail visibly without automatic worker redispatch or command replay;
+      // the existing human-confirmed task retry remains available.
+      return { kind: 'fail', failureClass: 'review_invalid', reason: `review output invalid after ${MAX_INVALID_REVIEWER_ANSWERS} answers (treated as unclear): ${review.problem ?? ''}` }
     }
     if (!review.approves) {
       const notMet = (review.output?.criteria ?? []).filter((entry) => entry.verdict !== 'met').map((entry) => `${entry.criterion} => ${entry.verdict}`)
@@ -659,7 +685,7 @@ export class VerificationService {
       try {
         retryScheduled = runInTransaction(this.options.database, this.outbox, () => {
           repo.updateRun(runId, { status, failureClass, failureReason: reason, finishedAt: at })
-          return this.failAttempt(task, attempt, decision.failureClass, reason!, at)
+          return this.failAttempt(task, attempt, decision.failureClass, reason!, at, !decision.manualOnly)
         })
       } catch (error) {
         status = 'error'
@@ -688,7 +714,7 @@ export class VerificationService {
    * (E1 policy) a bounded retry when the class is retryable and attempts
    * remain: failed -> ready after backoff. Security / scope failures never retry.
    */
-  private failAttempt(task: Task, attempt: DispatchAttempt, failure: VerificationFailureClass, reason: string, at: number): boolean {
+  private failAttempt(task: Task, attempt: DispatchAttempt, failure: VerificationFailureClass, reason: string, at: number, allowAutoRetry = true): boolean {
     const ledgerClass = ledgerFailureClass(failure)
     const text = boundedReason(`verification ${failure}: ${reason}`)
     this.tasks.transition(task.id, 'review', 'failed', {
@@ -699,6 +725,9 @@ export class VerificationService {
     this.repos.dispatch.reclassifyTerminal(attempt.id, ledgerClass, text, at)
     const workflow = this.repos.workflows.getById(task.workflowId)
     const cancelled = !workflow || Boolean(workflow.cancelRequestedAt) || isTerminalWorkflowStatus(workflow.status)
+    // Reviewer protocol failures must never automatically re-run a successful
+    // worker or an approved verification command. A human may retry the task.
+    if (!allowAutoRetry || failure === 'review_invalid' || failure === 'reviewer_not_independent') return false
     if (!isRetryableFailure(ledgerClass) || attempt.attempt >= attempt.maxAttempts || cancelled) return false
     this.repos.dispatch.setRetryNotBefore(attempt.id, at + computeRetryBackoffMs(attempt.attempt, this.backoff), at)
     this.tasks.transition(task.id, 'failed', 'ready', {

@@ -271,6 +271,11 @@ export class PipelineHarness {
     const runtimeRef: { current: AgentRuntime | null } = { current: null }
     const toolExecutor = new ForgeToolExecutor({
       repositories: repos,
+      recordToolAudit: (record) => context.events.emit({
+        type: 'agent:tool_audit', workflowId: record.workflowId, taskId: record.taskId,
+        agentId: record.agentId, correlationId: record.attemptId,
+        payload: { callId: record.callId, tool: record.tool, status: record.status, path: record.path },
+      }),
       getCommandRunner: () => (runtimeRef.current ? (agentId, command, opts) => runtimeRef.current!.runCommand(agentId, command, opts) : null),
     })
     const toolServer = new ForgeToolServer({

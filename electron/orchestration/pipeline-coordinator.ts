@@ -176,16 +176,19 @@ export class PipelineCoordinator {
     if (runs.length === 0) return attempt
     const latest = runs.reduce<VerificationRun>((a, b) => (b.createdAt >= a.createdAt ? b : a), runs[0])
     if (runs.some((run) => run.status === 'passed')) return null
-    // A 'running' run outside this process is a crash leftover (VerificationService
-    // refuses a concurrent run in-process), so only a re-drive picks it up.
-    if (latest.status === 'running') return trigger === 'redrive' ? attempt : null
+    // profileId is persisted immediately before the approved command runner.
+    // A run that reached that stage may have executed a command even if its
+    // result check was never written (e.g. process crash). Never replay it
+    // automatically. Pre-command crashes may be safely redriven.
+    if (latest.status === 'running') return trigger === 'redrive' && !latest.profileId ? attempt : null
     if (latest.status === 'blocked' && (latest.failureClass === 'profile_not_approved' || latest.failureClass === 'command_failed')) {
       const workflow = this.repos.workflows.getById(task.workflowId)
       const approved = workflow && this.options.profiles.getApproved(workflow.projectId)
       return approved && approved.id !== latest.profileId ? attempt : null
     }
-    // Reviewer / internal errors are retried automatically (bounded); every other hold needs a human.
-    if (latest.status === 'error' && latest.failureClass !== 'subject_mismatch' && runs.length < this.maxAutoRuns && trigger === 'redrive') return attempt
+    // Only pre-command errors can be redriven automatically. A post-command
+    // error needs human recovery because the command's effects are unknown.
+    if (latest.status === 'error' && !latest.profileId && latest.failureClass !== 'subject_mismatch' && runs.length < this.maxAutoRuns && trigger === 'redrive') return attempt
     return null
   }
 
@@ -222,12 +225,6 @@ export class PipelineCoordinator {
         retryScheduled: outcome.retryScheduled,
       },
     })
-    // A reviewer that produced no valid answer may be retried against the
-    // same immutable worker head; never burn another worker attempt for this.
-    // verificationDue enforces maxAutoRuns before every queued retry.
-    if (outcome.status === 'error' && outcome.failureClass === 'review_invalid') {
-      this.scheduleVerify(attempt.workflowId, taskId, 'redrive')
-    }
   }
 
   private async integrate(workflowId: string, trigger: Trigger): Promise<void> {
