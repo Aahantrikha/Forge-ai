@@ -222,6 +222,12 @@ export class PipelineCoordinator {
         retryScheduled: outcome.retryScheduled,
       },
     })
+    // A reviewer that produced no valid answer may be retried against the
+    // same immutable worker head; never burn another worker attempt for this.
+    // verificationDue enforces maxAutoRuns before every queued retry.
+    if (outcome.status === 'error' && outcome.failureClass === 'review_invalid') {
+      this.scheduleVerify(attempt.workflowId, taskId, 'redrive')
+    }
   }
 
   private async integrate(workflowId: string, trigger: Trigger): Promise<void> {

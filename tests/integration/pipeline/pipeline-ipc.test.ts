@@ -534,4 +534,32 @@ describe('PipelineCoordinator', () => {
     expect(coordinator.verificationDue('t1', 'redrive')).toBeNull() // bounded automatic re-runs
     expect(await coordinator.dispose()).toBe(true)
   })
+
+  it('retries an invalid reviewer on the same successful attempt without redispatching the worker', async () => {
+    const state = { taskStatus: 'review', workflowStatus: 'executing', runs: [] as Array<{ attemptId: string; status: string; failureClass: string | null; createdAt: number }> }
+    const verifyAttempt = vi.fn(async (attemptId: string) => {
+      const failed = state.runs.length === 0
+      state.runs.push({ attemptId, status: failed ? 'error' : 'passed', failureClass: failed ? 'review_invalid' : null, createdAt: Date.now() + state.runs.length })
+      if (!failed) state.taskStatus = 'completed'
+      return {
+        runId: `run-${state.runs.length}`, status: failed ? 'error' : 'passed', passed: !failed,
+        failureClass: failed ? 'review_invalid' : null, reason: failed ? 'no final answer' : null,
+        diffHash: 'same-head', taskStatus: state.taskStatus, retryScheduled: false,
+      } as never
+    })
+    const coordinator = new PipelineCoordinator({
+      repositories: fakeRepos(state) as never,
+      events: { on: () => () => undefined, emit: () => ({} as ForgeEvent) },
+      verification: { verifyAttempt },
+      integration: { integrate: vi.fn(), reintegrate: vi.fn() },
+      profiles: { getApproved: () => ({ id: 'test-profile' }) },
+      maxAutoVerificationRuns: 3,
+    })
+    coordinator.start()
+    await coordinator.whenIdle()
+    expect(verifyAttempt).toHaveBeenCalledTimes(2)
+    expect(verifyAttempt.mock.calls.map(([attemptId]) => attemptId)).toEqual(['att-1', 'att-1'])
+    expect(state.runs.map((run) => run.status)).toEqual(['error', 'passed'])
+    expect(await coordinator.dispose()).toBe(true)
+  })
 })

@@ -141,6 +141,14 @@ export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, optio
 
   const context = createForgeContext(path.join(base, 'userData'))
   const { repositories, events, logger, database } = context
+  const assignmentProfile = repositories.agentProfiles.create('coder', {
+    name: 'Fixture Coder', role: 'backend', specialization: 'verification fixture',
+    systemInstructions: 'Follow the task.', skills: [], model: null,
+    toolPermissions: ['read_file', 'list_directory', 'search_codebase', 'write_file', 'edit_file', 'run_command'],
+    filesystem: { writableGlobs: [], readOnly: false },
+    budgets: { tokenBudget: 100_000, timeoutMs: 600_000, maxRetries: 2 },
+    maxConcurrentInstances: 1,
+  }, false)
   const project = repositories.projects.upsert({ name: 'Demo', path: repo, defaultBranch: 'main' })
   let workflow = repositories.workflows.create({ projectId: project.id, objective: 'Verification flow', baseCommit, baseBranch: 'main' })
   repositories.workflows.transitionStatus(workflow.id, 'planning', 'awaiting_approval', { reason: 'test' })
@@ -222,6 +230,11 @@ export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, optio
 
       const now = Date.now()
       const fresh = repositories.tasks.getById(task.id)!
+      repositories.taskAssignments.insert({
+        id: `asg-${task.id}`, workflowId: workflow.id, taskId: task.id,
+        profile: assignmentProfile, mode: 'manual', source: 'user', actor: 'test',
+        rationale: 'verification fixture', suggestedRole: null,
+      })
       const claimed = repositories.dispatch.insertClaimed({
         workflowId: workflow.id,
         taskId: task.id,

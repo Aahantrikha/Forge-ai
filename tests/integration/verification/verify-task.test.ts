@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { buildReviewPrompt } from '../../../electron/verification/reviewer'
 import { CHECK_COMMAND, git, independentDiffHash, metResponse, withFixture } from './fixture'
@@ -61,9 +62,76 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(request.diff).toContain('+module.exports = () => "hello"')
       expect(request.diffHash).toBe(outcome.diffHash)
       expect(request.commandResults).toEqual([expect.objectContaining({ name: 'unit tests', status: 'passed', exitCode: 0 })])
+      expect(request.provenance).toMatchObject({
+        assignmentId: prepared.attempt.assignmentId,
+        effectiveTools: expect.arrayContaining(['write_file', 'edit_file', 'run_command']),
+        toolAuditObserved: false,
+        toolCalls: [],
+        forgeMergeApprovalRequests: 0,
+        forgeMergedRuns: 0,
+      })
       expect(request.excludedAgentIds).toContain(`implementer-${prepared.task.id}`)
       const reviews = f.context.repositories.verification.listReviews(run.id)
       expect(reviews).toEqual([expect.objectContaining({ status: 'valid', overall: 'pass', reviewerAgentId: 'reviewer-instance-1', headCommit: prepared.headCommit })])
+    })
+  }, 60_000)
+
+  it('gives the reviewer attempt-bound Forge tool evidence without counting verification commands as worker calls', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/greet.js': 'hello\n' } })
+      f.context.repositories.agents.create({
+        id: prepared.subject.implementerAgentId, workflowId: f.workflow.id,
+        role: 'backend', systemInstructions: 'Fixture implementer',
+        modelConfig: { providerId: 'opencode', modelId: 'fake/implementer' },
+        worktreeId: prepared.worktree.id, assignedTaskId: prepared.task.id,
+        workingDirectory: prepared.worktree.path,
+      })
+      const callId = randomUUID()
+      for (const status of ['started', 'completed'] as const) {
+        f.context.events.emit({
+          type: 'agent:tool_audit', workflowId: f.workflow.id, taskId: prepared.task.id,
+          agentId: prepared.subject.implementerAgentId, correlationId: prepared.attempt.id,
+          payload: { callId, tool: 'write_file', status, path: 'src/greet.js' },
+        })
+      }
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome.passed).toBe(true)
+      const evidence = f.reviewer.requests[0].provenance!
+      expect(evidence).toMatchObject({
+        toolAuditObserved: true,
+        toolCalls: [{ tool: 'write_file', status: 'completed', path: 'src/greet.js' }],
+        workerCommands: [],
+        forgeMergeApprovalRequests: 0,
+        forgeMergedRuns: 0,
+      })
+      const prompt = buildReviewPrompt(f.reviewer.requests[0])
+      expect(prompt).toContain('Forge-owned attempt evidence')
+      expect(prompt).toContain('"tool": "write_file"')
+    })
+  }, 60_000)
+
+  it('holds verification when a side-effect audit has no durable terminal record', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      f.context.repositories.agents.create({
+        id: prepared.subject.implementerAgentId, workflowId: f.workflow.id,
+        role: 'backend', systemInstructions: 'Fixture implementer',
+        modelConfig: { providerId: 'opencode', modelId: 'fake/implementer' },
+        worktreeId: prepared.worktree.id, assignedTaskId: prepared.task.id,
+        workingDirectory: prepared.worktree.path,
+      })
+      f.context.events.emit({
+        type: 'agent:tool_audit', workflowId: f.workflow.id, taskId: prepared.task.id,
+        agentId: prepared.subject.implementerAgentId, correlationId: prepared.attempt.id,
+        payload: { callId: randomUUID(), tool: 'write_file', status: 'started', path: 'src/a.js' },
+      })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'error', failureClass: 'internal_error', taskStatus: 'review', retryScheduled: false })
+      expect(outcome.reason).toContain('audit is incomplete')
+      expect(f.reviewer.requests).toHaveLength(0)
+      expect(f.context.repositories.dispatch.getById(prepared.attempt.id)!.state).toBe('succeeded')
     })
   }, 60_000)
 
@@ -136,12 +204,20 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
       f.reviewer.behaviour = () => ({ reviewerAgentId: 'reviewer-x', modelId: null, rawOutput: 'Looks great to me! {"overall": "pass"' })
       const outcome = await f.verification.verifyTask(prepared.subject)
-      expect(outcome).toMatchObject({ passed: false, failureClass: 'review_invalid' })
-      expect(f.context.repositories.tasks.getById(prepared.task.id)!.status).not.toBe('completed')
+      expect(outcome).toMatchObject({ passed: false, status: 'error', failureClass: 'review_invalid', taskStatus: 'review', retryScheduled: false })
+      expect(f.context.repositories.dispatch.getById(prepared.attempt.id)!.state).toBe('succeeded')
       const review = f.context.repositories.verification.listReviews(outcome.runId)[0]
       expect(review).toMatchObject({ status: 'invalid', overall: 'unclear' })
       expect(review.criteria.every((criterion) => criterion.verdict === 'unclear')).toBe(true)
       expect(review.rawArtifactId).toBeTruthy()
+      const artifact = f.context.repositories.artifacts.getById(review.rawArtifactId!)!
+      const diagnostic = JSON.parse(fs.readFileSync(artifact.filePath, 'utf8'))
+      expect(diagnostic).toMatchObject({ status: 'invalid', rawLength: expect.any(Number), rawSha256: expect.stringMatching(/^[a-f0-9]{64}$/) })
+      expect(JSON.stringify(diagnostic)).not.toContain('Looks great')
+      f.reviewer.behaviour = (request) => metResponse(request, 'reviewer-y')
+      const retry = await f.verification.verifyTask(prepared.subject)
+      expect(retry).toMatchObject({ passed: true, taskStatus: 'completed' })
+      expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
     })
   }, 60_000)
 

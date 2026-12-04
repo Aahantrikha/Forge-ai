@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExecutionJobView, StructuredCommand, ToolName } from '../../../src/shared/domain'
-import { ForgeToolExecutor, isProtectedPath, normalizeRelativePath } from '../../../electron/opencode/forge-tools'
+import { AgentToolNarrowingRegistry, ForgeToolExecutor, isProtectedPath, normalizeRelativePath } from '../../../electron/opencode/forge-tools'
 import type { ForgeToolName } from '../../../electron/opencode/execution-profiles'
 import type { SessionBinding } from '../../../electron/opencode/permission-mediator'
 import { createForgeContext, disposeForgeContext, type ForgeContext } from '../../../electron/context'
@@ -50,11 +50,12 @@ interface Harness {
   setAgent: (patch: { status?: string; tools?: ToolName[]; ownership?: string[] }) => void
   context: ForgeContext
   worktreeId: string
+  attemptId: string | null
 }
 
 function withWorker<T>(
   fn: (harness: Harness) => Promise<T>,
-  options: { tools?: ToolName[]; ownership?: string[] } = {}
+  options: { tools?: ToolName[]; ownership?: string[]; attemptBound?: boolean; noAuditCallback?: boolean } = {}
 ): Promise<T> {
   return withAsyncContext(async (context) => {
     const root = tempDir('forge-tools-root-')
@@ -85,9 +86,54 @@ function withWorker<T>(
       filesystemPermissions: { roots: [root], writableOwnership: options.ownership ?? ['src/**'] },
       workingDirectory: root,
     })
+    let attemptId: string | null = null
+    let taskId: string | null = null
+    const narrowing = new AgentToolNarrowingRegistry()
+    if (options.attemptBound) {
+      const profile = context.repositories.agentProfiles.create('audit-coder', {
+        name: 'Audit Coder', role: 'backend', specialization: 'audit fixture',
+        systemInstructions: 'Use Forge tools.', skills: [], model: null,
+        toolPermissions: ['write_file', 'edit_file', 'run_command'],
+        filesystem: { writableGlobs: ['src/**'], readOnly: false },
+        budgets: { tokenBudget: 1_000, timeoutMs: 30_000, maxRetries: 1 },
+        maxConcurrentInstances: 1,
+      }, false)
+      const task = context.repositories.tasks.create({
+        workflowId: 'w1', objective: 'Audit tool calls', taskType: 'coding',
+        acceptanceCriteria: ['The write is recorded'], fileOwnership: ['src/**'],
+        dependencies: [], maxAttempts: 1,
+      })
+      taskId = task.id
+      context.repositories.taskAssignments.insert({
+        id: 'audit-assignment', workflowId: 'w1', taskId,
+        profile, mode: 'manual', source: 'user', actor: 'test',
+        rationale: 'audit fixture', suggestedRole: null,
+      })
+      const at = Date.now()
+      const attempt = context.repositories.dispatch.insertClaimed({
+        workflowId: 'w1', taskId, attempt: 1, assignmentId: 'audit-assignment',
+        profileId: profile.id, profileVersion: profile.version,
+        leaseOwner: 'test', leaseExpiresAt: at + 30_000,
+        timeoutMs: 30_000, maxAttempts: 1, deadlineAt: at + 30_000,
+      })
+      attemptId = attempt.id
+      context.repositories.dispatch.recordAttemptAgent(attempt.id, {
+        agentId: agent.id, modelId: 'opencode/big-pickle', baseCommit: 'a'.repeat(40),
+      })
+      context.repositories.agents.update(agent.id, { assignedTaskId: taskId })
+      narrowing.set(agent.id, { allowedTools: ['write_file', 'edit_file', 'run_command'], readOnly: false, writableGlobSets: [['src/**']] })
+    }
     const commands: StructuredCommand[] = []
     const executor = new ForgeToolExecutor({
       repositories: context.repositories,
+      narrowing,
+      ...(options.attemptBound && !options.noAuditCallback ? {
+        recordToolAudit: (record) => context.events.emit({
+          type: 'agent:tool_audit', workflowId: record.workflowId, taskId: record.taskId,
+          agentId: record.agentId, correlationId: record.attemptId,
+          payload: { callId: record.callId, tool: record.tool, status: record.status, path: record.path },
+        }),
+      } : {}),
       getCommandRunner: () => async (_agentId, command): Promise<ExecutionJobView> => {
         commands.push(command)
         return { id: 'job', status: 'completed', exitCode: 0, stdout: 'ok', stderr: '', startedAt: 1, finishedAt: 2, worktreeId: null }
@@ -100,7 +146,7 @@ function withWorker<T>(
       toolRoot: null,
       agentId: agent.id,
       workflowId: 'w1',
-      taskId: null,
+      taskId,
     }
     return fn({
       root,
@@ -108,6 +154,7 @@ function withWorker<T>(
       commands,
       context,
       worktreeId: worktree.id,
+      attemptId,
       run: (tool, args) => executor.execute(tool, args, binding),
       setAgent: (patch) => {
         context.repositories.agents.update(agent.id, {
@@ -146,6 +193,30 @@ function chatExecutor(root: string) {
     return { run: (profile: SessionBinding['profile'], tool: ForgeToolName, args: unknown) => executor.execute(tool, args, make(profile)) }
   })
 }
+
+describe('attempt-bound side-effect audit', () => {
+  it('records a successful Forge write with one matched start and terminal event', () =>
+    withWorker(async ({ root, run, context, attemptId }) => {
+      await run('write_file', { path: 'src/audit.ts', content: 'HELLO' })
+      expect(fs.readFileSync(path.join(root, 'src', 'audit.ts'), 'utf8')).toBe('HELLO')
+      const attempt = context.repositories.dispatch.getById(attemptId!)!
+      const events = context.repositories.events.listToolAudit('w1', attempt.taskId, attemptId!)
+      expect(events).toHaveLength(2)
+      expect(events.map((event) => event.payload)).toEqual([
+        expect.objectContaining({ tool: 'write_file', status: 'started', path: 'src/audit.ts' }),
+        expect.objectContaining({ tool: 'write_file', status: 'completed', path: 'src/audit.ts' }),
+      ])
+      expect(events[0].payload.callId).toBe(events[1].payload.callId)
+    }, { attemptBound: true }))
+
+  it('refuses an attempt-bound write before touching disk when durable audit is unavailable', () =>
+    withWorker(async ({ root, run, context, attemptId }) => {
+      await expect(run('write_file', { path: 'src/audit.ts', content: 'HELLO' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      expect(fs.existsSync(path.join(root, 'src', 'audit.ts'))).toBe(false)
+      const attempt = context.repositories.dispatch.getById(attemptId!)!
+      expect(context.repositories.events.listToolAudit('w1', attempt.taskId, attemptId!)).toEqual([])
+    }, { attemptBound: true, noAuditCallback: true }))
+})
 
 describe('path normalization', () => {
   it.each([

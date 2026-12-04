@@ -63,6 +63,8 @@ export const EventTypeSchema = z.enum([
   'security:attribution_failed',
   'security:mediator_failure',
   'security:profile_violation',
+  /** Main-owned side-effect tool audit; never contains content or command arguments. */
+  'agent:tool_audit',
   // M5.2-H: Agent Profile / task assignment audit events (mapped from AssignmentEvent).
   'assignment:created',
   'assignment:revoked',
@@ -186,6 +188,12 @@ const OrchestrationEventPayloadSchemas = {
     })
     .strict(),
   'profile:status_changed': z.object({ profileId: IdSchema, status: z.enum(['active', 'archived']) }).strict(),
+  'agent:tool_audit': z.object({
+    callId: IdSchema,
+    tool: z.enum(['write_file', 'edit_file', 'run_command']),
+    status: z.enum(['started', 'completed', 'failed']),
+    path: z.string().max(1_024).nullable(),
+  }).strict(),
 } as const
 
 export type OrchestrationEventType = keyof typeof OrchestrationEventPayloadSchemas

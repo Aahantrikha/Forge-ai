@@ -14,6 +14,7 @@ import {
   type VerificationFailureClass,
   type VerificationRunStatus,
 } from '../../src/shared/domain'
+import { createHash } from 'node:crypto'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
@@ -22,11 +23,12 @@ import { boundedReason, systemClock, type Clock, type EventPublisher } from '../
 import { EventOutbox, runInTransaction, TaskStateMachine } from '../orchestration/task-state-machine'
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
 import { releaseDependencyContextRefs, resolveTaskWorktreeBase } from '../orchestration/dependency-worktree-base'
+import { computeEffectivePermissions } from '../agents/profiles/effective-permissions'
 import type { VerificationArtifactStore } from './artifact-store'
 import type { CommandRunResult, VerificationCommandRunner } from './command-runner'
 import { checkScope, computeDiffFacts, type DiffFacts } from './diff-facts'
 import { COMMIT_SHA, isAncestor, resolveCommit, samePath, statusEntries } from './git'
-import type { AttemptResultSource, ReviewerPort, ReviewRequest, VerificationSubject, WorkflowTicker } from './ports'
+import type { AttemptResultSource, ReviewerPort, ReviewRequest, ReviewProvenanceEvidence, VerificationSubject, WorkflowTicker } from './ports'
 import { criteriaForTask, parseReviewerOutput, reviewApproves, truncateDiff } from './reviewer'
 import { runStaticChecks, type StaticCheckResult } from './static-checks'
 import { DIFF_WITHHELD, inspectCommittedDiff, readChangedBlobs, safeDiffPath } from './diff-publication'
@@ -363,7 +365,10 @@ export class VerificationService {
       return { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: `reviewer failed: ${review.problem ?? 'unknown'}` }
     }
     if (review.status === 'invalid') {
-      return { kind: 'fail', failureClass: 'review_invalid', reason: `review output invalid (treated as unclear): ${review.problem ?? ''}` }
+      // A malformed/no-final-answer response is a reviewer failure, not a
+      // defect in the already committed worker artifact. Keep the same head in
+      // review so the coordinator can retry a fresh reviewer session.
+      return { kind: 'hold', status: 'error', failureClass: 'review_invalid', reason: `review output invalid (treated as unclear): ${review.problem ?? ''}` }
     }
     if (!review.approves) {
       const notMet = (review.output?.criteria ?? []).filter((entry) => entry.verdict !== 'met').map((entry) => `${entry.criterion} => ${entry.verdict}`)
@@ -422,6 +427,73 @@ export class VerificationService {
     return [...ids]
   }
 
+  private provenanceFor(subject: VerificationSubject, task: Task): ReviewProvenanceEvidence {
+    const attempt = this.repos.dispatch.getById(subject.attemptId)
+    if (!attempt || attempt.taskId !== task.id || attempt.workflowId !== subject.workflowId) {
+      throw new ForgeErrorImpl('CONFLICT', 'Review attempt identity changed.')
+    }
+    const assignment = this.repos.taskAssignments.getById(attempt.assignmentId)
+    if (!assignment || assignment.taskId !== task.id || assignment.workflowId !== subject.workflowId ||
+        assignment.profileId !== attempt.profileId || assignment.profileVersion !== attempt.profileVersion) {
+      throw new ForgeErrorImpl('CONFLICT', 'Review assignment snapshot does not match the dispatch attempt.')
+    }
+    const effective = computeEffectivePermissions(assignment.profileSnapshot.profile, task)
+    const events = this.repos.events.listToolAudit(subject.workflowId, task.id, attempt.id)
+    if (events.length > 400) throw new ForgeErrorImpl('CONFLICT', 'Tool audit exceeds the review evidence bound.')
+    const calls = new Map<string, { tool: ReviewProvenanceEvidence['toolCalls'][number]['tool']; status: 'completed' | 'failed' | 'incomplete'; path: string | null }>()
+    for (const event of events) {
+      if (event.agentId !== subject.implementerAgentId) throw new ForgeErrorImpl('CONFLICT', 'Tool audit agent does not match the implementer.')
+      const { callId, tool, status, path } = event.payload
+      if (typeof callId !== 'string' || (tool !== 'write_file' && tool !== 'edit_file' && tool !== 'run_command') ||
+          (status !== 'started' && status !== 'completed' && status !== 'failed') ||
+          (path !== null && typeof path !== 'string')) throw new ForgeErrorImpl('CONFLICT', 'Tool audit record is malformed.')
+      if (status === 'started') {
+        if (calls.has(callId)) throw new ForgeErrorImpl('CONFLICT', 'Duplicate tool audit start.')
+        calls.set(callId, { tool, status: 'incomplete', path })
+      } else {
+        const prior = calls.get(callId)
+        if (!prior || prior.status !== 'incomplete' || prior.tool !== tool || prior.path !== path) {
+          throw new ForgeErrorImpl('CONFLICT', 'Tool audit terminal record lacks a matching start.')
+        }
+        prior.status = status
+      }
+    }
+    if ([...calls.values()].some((call) => call.status === 'incomplete')) {
+      throw new ForgeErrorImpl('CONFLICT', 'Side-effect tool audit is incomplete; independent review cannot proceed.')
+    }
+    const profile = assignment.profileSnapshot.profile
+    const mergedRuns = this.repos.integration.listRuns(subject.workflowId).filter((run) => run.status === 'merged').length
+    const workerCommands = this.repos.executions.listByWorkflow(subject.workflowId)
+      .filter((record) => record.agentId === subject.implementerAgentId && record.taskId === task.id)
+    if (workerCommands.length > 20) throw new ForgeErrorImpl('CONFLICT', 'Worker command evidence exceeds the review bound.')
+    const safeCommand = (display: string): string => {
+      // Only this deliberately non-sensitive exact acceptance command is
+      // disclosed verbatim. Other argv may contain arbitrary private data.
+      if (/(?:^|[\\/"])(?:node|node\.exe)"? check\.cjs$/i.test(display)) return 'node check.cjs'
+      return `sha256:${createHash('sha256').update(display).digest('hex')}`
+    }
+    return {
+      assignmentId: assignment.id,
+      snapshotHash: assignment.profileSnapshot.hash,
+      profileName: scrubText(profile.name, 80),
+      profileVersion: profile.version,
+      effectiveTools: effective.forgeTools,
+      readOnly: effective.readOnly,
+      taskOwnership: task.fileOwnership.map((glob) => scrubText(glob, 200)),
+      profileWritableGlobs: profile.filesystem.writableGlobs.map((glob) => scrubText(glob, 200)),
+      toolAuditObserved: events.length > 0,
+      toolCalls: [...calls.values()].map((call) => ({ ...call, path: call.path ? scrubText(call.path, 1_024) : null })),
+      workerCommands: workerCommands.map((record) => ({
+        status: record.status, exitCode: record.exitCode,
+        approvalRecorded: Boolean(record.approvalId), command: safeCommand(record.command),
+      })),
+      workflowStatus: this.repos.workflows.getById(subject.workflowId)?.status ?? 'unknown',
+      forgePublishOperationAvailable: false,
+      forgeMergeApprovalRequests: this.repos.integration.listMergeApprovals(subject.workflowId).length,
+      forgeMergedRuns: mergedRuns,
+    }
+  }
+
   private async review(
     subject: VerificationSubject,
     task: Task,
@@ -458,6 +530,7 @@ export class VerificationService {
         outputTail: modelText(result.outputTail, 4_000),
       })),
       staticFindings: staticResult.findings.map((finding) => ({ kind: finding.kind, file: modelText(safeDiffPath(finding.file), 1_000), rule: finding.rule, severity: finding.severity })),
+      provenance: this.provenanceFor(subject, task),
       excludedAgentIds: excluded,
     }
 
@@ -465,13 +538,13 @@ export class VerificationService {
     let reviewerAgentId: string | null = null
     let modelId: string | null = null
     let rawArtifactId: string | null = null
-    let hasOutput = false
+    let rawDiagnostic: { length: number; sha256: string } | null = null
     try {
       const response = await this.options.reviewer.review(request)
       reviewerAgentId = typeof response.reviewerAgentId === 'string' ? response.reviewerAgentId.trim() : ''
       modelId = response.modelId ?? null
       const raw = typeof response.rawOutput === 'string' ? response.rawOutput : ''
-      hasOutput = raw.length > 0
+      rawDiagnostic = { length: raw.length, sha256: createHash('sha256').update(raw).digest('hex') }
       if (!reviewerAgentId) {
         evaluation = { status: 'not_independent', approves: false, output: null, problem: 'reviewer did not identify its agent instance' }
       } else if (excluded.includes(reviewerAgentId)) {
@@ -504,13 +577,20 @@ export class VerificationService {
       }
     }
     if (evaluation.problem) evaluation.problem = modelText(evaluation.problem, 2_000)
-    if (hasOutput) {
+    if (rawDiagnostic) {
       rawArtifactId = this.options.artifacts.write({
         workflowId: subject.workflowId,
         taskId: task.id,
         kind: 'review_report',
         name: `review-${task.id}-${subject.headCommit.slice(0, 12)}.txt`,
-        content: evaluation.output ? JSON.stringify(evaluation.output, null, 2) : evaluation.problem ?? 'Reviewer output was withheld.',
+        // Keep a useful no-answer/malformed-output diagnostic without
+        // persisting arbitrary model reasoning or sensitive worktree text.
+        content: evaluation.output ? JSON.stringify(evaluation.output, null, 2) : JSON.stringify({
+          status: evaluation.status,
+          problem: evaluation.problem,
+          rawLength: rawDiagnostic.length,
+          rawSha256: rawDiagnostic.sha256,
+        }, null, 2),
       }).id
     }
 
