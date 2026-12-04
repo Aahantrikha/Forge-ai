@@ -1,5 +1,12 @@
 # Release test matrix
 
+## Continuation — 2026-12-04, source `6ef2f6a`
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Independent fresh Windows lifecycle rerun | Passed, exit 0 on `forge-qa-4075c7fd`; independently Security-checked | `C:/Users/AahanTrikha/Documents/Codex/fai-temp/forge-installer-Izo7M2/lifecycle-passed.json`; log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/fresh-lifecycle-6ef2f6a-20261204.log`. Fresh 0.1.0 install, 0.1.1 upgrade, both packaged launches/exits, SQLite integrity, refusal guards, scoped uninstall and retention. An earlier separate visual install stopped at `icacls locales` with Windows control-interruption status `0xC000013A`; same-target retry passed, but signal source is unknown. Security separately checked SQLite `quick_check`, renderer `did-finish-load`, cleared registration, scoped remnants and retried visual ACL; it classifies the earlier interruption as a test-control anomaly. Exact signal source remains unknown. |
+| New-package isolated visible UI | Partial pass | Current-source 0.1.1 `forge-qa-d9de60cd` loaded bundled renderer and copied isolated SQLite profile. Settings showed isolation/sandbox enabled, Node integration disabled and IPC whitelist enforced. Agents showed the saved project and two-level workflow after async loading; writer profile is write/edit only for `docs/**`, verifier unassigned, execution approval unconfirmed. No active-model workflow or merge. |
+
 ## Exact current application source — `6ef2f6a`, 2026-12-03
 
 | Gate | Result | Evidence / limit |

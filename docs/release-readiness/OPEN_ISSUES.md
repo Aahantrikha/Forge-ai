@@ -1,5 +1,15 @@
 # Open release issues
 
+## Continuation — 2026-12-04
+
+| Priority | Open item | Next action |
+|---|---|---|
+| P2 | Interrupted current-source visual install | A visual install stopped at `icacls` for `locales` with `0xC000013A` (control interruption), then same-target retry passed. The independent uninterrupted random-identity lifecycle passed exit 0, including fresh install, upgrade, renderer, SQLite and refusal guards. Security found no ACL bypass or evidence supporting a guard change. Security independently verified the proof, SQLite, renderer, registration cleanup and retried ACL, and classified the first failure as a control-interrupted test anomaly. Retain the original diagnostic; exact signal source remains unknown. |
+| P1 | Installed active workflow acceptance | The new-package GUI reopened the copied isolated profile and showed the saved plan, file-only writer assignment, dependent unassigned verifier, and no executions. Action-time command-grant confirmation is pending. After approval, allow only `node check.cjs` (600 seconds), assign verifier, renew plan approval, run the workflow and inspect live logs/review/diff/report. Preserve demo and product `main`; do not approve merge. |
+| P1 | Independent release and distribution decision | Obtain QA, Security and Client Acceptance review of the completed exact-package run. Setup/app remain unsigned; owner distribution posture remains open. |
+
+The initial empty Agents view was an asynchronous loading state: the saved project and workflow appeared on the next UI observation. The installed process log confirms it opened the copied profile; no data-loss defect was found.
+
 ## Current issues — 2026-12-03, source `6ef2f6a`
 
 **HOLD / NOT PRODUCTION READY.** The newly built default setup and app are unsigned. Exact-source suite, package, native lifecycle, and ASAR linkage passed; independent QA/Security accepted the log fixes within focused scope.
