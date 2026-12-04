@@ -1,5 +1,13 @@
 # Production readiness decision
 
+## Current continuation — 2026-12-04, source `6ef2f6a`
+
+**HOLD / NOT PRODUCTION READY.** The current-source installed disposable app opened the copied isolated profile and visibly showed the saved `demo` project, two-level writer → verifier workflow and file-only writer assignment. It has not run a task: the verifier is unassigned, its exact `node check.cjs` command access awaits action-time confirmation, and the app requires renewed plan approval before execution. Independent Client Acceptance gives the installed shell/profile restore a partial pass and withholds final sign-off until active logs, exact output, review, diff, report and the merge approval boundary are observed.
+
+An uninterrupted fresh random-identity Windows lifecycle passed exit 0 on `forge-qa-4075c7fd`, including install, upgrade, renderer launches, SQLite integrity, refusal guards, scoped uninstall and retention. Security independently verified the proof and classified the earlier separate `icacls locales` exit `0xC000013A` as a control-interrupted test anomaly; its exact signal source is unknown. Independent QA rechecked exact package hashes, suite/build logs, ASAR linkage, the fresh lifecycle, SQLite profile state and clean demo `main`, and gives a scoped pass while withholding final workflow acceptance. Installer guards remain intact. The setup and app are unsigned, and the owner has not selected a distribution posture. Product `main` remains untouched; no merge or publication is authorized. Full evidence and next actions are in [the checkpoint](PRODUCTION_READINESS_CHECKPOINT.md).
+
+### Archived previous decision
+
 ## Current decision — 2026-12-03, source `6ef2f6a`
 
 **HOLD / NOT PRODUCTION READY.** The combined live-log UI, cancellation, and indexed backend paging changes passed independent focused QA/Security review, 82/82 combined focused tests, TypeScript, lint, the full serial suite (102 files passed, 7 skipped; 1,276 tests passed, 20 skipped, 3 quota-gated pending, 0 failed), the Windows package build, and a fresh random-identity native lifecycle. Exact package hashes and proof paths are in [STATUS.md](STATUS.md) and [TEST_MATRIX.md](TEST_MATRIX.md). The only later commit `ae8e776` changes a misleading test title and passed that test file 8/8; application code and package are unchanged.
