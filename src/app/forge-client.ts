@@ -8,11 +8,15 @@ import type {
   AssignmentCandidate,
   AssignmentPolicy,
   AutoAssignResult,
+  AgentMessage,
+  AgentMessagePage,
   CancelPlanningResult,
   CreatePlanCommandRequest,
   CreatePlanCommandResult,
   ForgeEvent,
   PlanReadModel,
+  ListAgentMessagesRequest,
+  ListAgentMessagePageRequest,
   ProfileCreateRequest,
   ProfileDuplicateRequest,
   ProfileUpdateRequest,
@@ -72,6 +76,7 @@ export const W_CHANNELS = {
   'forge:task:retry': ['task', 'retry'],
   'forge:integration:get': ['integration', 'get'],
   'forge:integration:get-diff': ['integration', 'getDiff'],
+  'forge:integration:reintegrate': ['integration', 'reintegrate'],
   'forge:merge:get': ['merge', 'get'],
   'forge:merge:approve': ['merge', 'approve'],
   'forge:merge:execute': ['merge', 'execute'],
@@ -173,6 +178,11 @@ export const forgeClient = {
   cancelWorkflow: async (workflowId: string, reason?: string): Promise<WorkflowControlResult | CancelPlanningResult> =>
     requireApi('forge:workflow:cancel').workflow.cancel(reason ? { workflowId, reason } : { workflowId }),
 
+  // ---- agent communication -----------------------------------------------
+  listMessages: async (request: ListAgentMessagesRequest): Promise<AgentMessage[]> => requireApi('forge:message:list').messages.list(request),
+  listMessagePage: async (request: ListAgentMessagePageRequest): Promise<AgentMessagePage> =>
+    requireApi('forge:message:list-page').messages.listPage(request),
+
   // ---- profiles -----------------------------------------------------------
   listProfiles: async (includeArchived = true): Promise<AgentProfile[]> =>
     requireApi('forge:profile:list').profile.list({ includeArchived }),
@@ -217,18 +227,44 @@ export const forgeClient = {
   // ---- task W: verification ----------------------------------------------
   getVerificationProfile: async (projectId: string): Promise<VerificationProfileView> =>
     normalizeVerificationProfile(await callW('forge:verification:get-profile', { projectId })),
+  /**
+   * W contract: commands are `{ command, args, timeoutMs }` (no shell). The
+   * display name is derived by main from the command itself.
+   */
   saveVerificationProfile: async (projectId: string, commands: VerificationCommandView[]): Promise<VerificationProfileView> =>
-    normalizeVerificationProfile(await callW('forge:verification:save-profile', { projectId, commands })),
-  /** Main shows the native confirmation; bound to the commands hash. */
-  approveVerificationProfile: async (projectId: string, profileId: string): Promise<VerificationProfileView> =>
-    normalizeVerificationProfile(await callW('forge:verification:approve-profile', { projectId, profileId })),
+    normalizeVerificationProfile(
+      await callW('forge:verification:save-profile', {
+        projectId,
+        commands: commands.map((cmd) => ({ command: cmd.executable, args: [...cmd.args], timeoutMs: cmd.timeoutMs })),
+      })
+    ),
+  /**
+   * Main shows the native confirmation listing the exact commands (W contract:
+   * `{ projectId, version }`). The profile id the screen holds is resolved to
+   * its version from main's current state; afterwards the authoritative state
+   * is re-read from main (the approval result itself is never trusted here).
+   */
+  approveVerificationProfile: async (projectId: string, profileId: string): Promise<VerificationProfileView> => {
+    const before = normalizeVerificationProfile(await callW('forge:verification:get-profile', { projectId }))
+    const version = before.profile && before.profile.id === profileId ? before.profile.version : null
+    if (version === null) return before
+    await callW('forge:verification:approve-profile', { projectId, version })
+    return normalizeVerificationProfile(await callW('forge:verification:get-profile', { projectId }))
+  },
 
   // ---- task W: task detail -----------------------------------------------
   getTaskDetail: async (taskId: string): Promise<TaskDetailView> =>
     normalizeTaskDetail(await callW('forge:task:get-detail', { taskId }), taskId),
   getTaskDiff: async (taskId: string, attemptId?: string): Promise<DiffPayloadView> =>
     normalizeDiff(await callW('forge:task:get-diff', attemptId ? { taskId, attemptId } : { taskId })),
-  getTaskLogs: async (request: LogsRequest): Promise<LogsPageView> => normalizeLogs(await callW('forge:task:get-logs', request)),
+  /** W contract: `{ taskId, attemptId?, cursor? }` (cursor opaque string; page size is fixed by main). */
+  getTaskLogs: async (request: LogsRequest): Promise<LogsPageView> =>
+    normalizeLogs(
+      await callW('forge:task:get-logs', {
+        taskId: request.taskId,
+        ...(request.cursor !== undefined && request.cursor !== null ? { cursor: String(request.cursor) } : {}),
+      })
+    ),
   retryTask: async (taskId: string): Promise<void> => {
     await callW('forge:task:retry', { taskId })
   },
@@ -238,6 +274,8 @@ export const forgeClient = {
     normalizeIntegration(await callW('forge:integration:get', { workflowId })),
   getIntegrationDiff: async (workflowId: string): Promise<DiffPayloadView> =>
     normalizeDiff(await callW('forge:integration:get-diff', { workflowId })),
+  /** Main shows the native confirmation; integrates again on the current target head. */
+  reintegrate: async (workflowId: string): Promise<unknown> => callW('forge:integration:reintegrate', { workflowId }),
   getMerge: async (workflowId: string): Promise<MergeView | null> => normalizeMerge(await callW('forge:merge:get', { workflowId })),
   /** Main builds the binding from live git state and shows the native dialog. */
   approveMerge: async (workflowId: string): Promise<MergeApproveResult> =>

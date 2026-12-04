@@ -515,7 +515,7 @@ export async function createE2Harness(
       })
       for (const { controller } of inFlight) controller.abort(new Error('harness disposed'))
       if (inFlight.length > 0) await new Promise((resolve) => setTimeout(resolve, 500))
-      execution.dispose()
+      await execution.dispose()
       executor.dispose()
       await toolServer.stop()
       await gateway.dispose()

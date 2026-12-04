@@ -1,10 +1,10 @@
 /**
  * Agent registry.
  *
- * In Milestone 1 this drives UI only: the agent selector, status bar and
- * settings screens. It intentionally reports integrations as *planned* —
- * nothing here claims a working capability before an AgentAdapter exists
- * (spec §2, §5: never fabricate agent activity).
+ * This drives the agent selector, status bar and settings screens. OpenCode
+ * has a working adapter; Codex and Gemini remain explicitly *planned* until
+ * their AgentAdapters and authentication checks are implemented (spec §2, §5:
+ * never fabricate agent activity).
  *
  * From Milestone 3 onward, each entry gains an adapter implementing the
  * provider-independent AgentAdapter interface; `status` becomes derived from

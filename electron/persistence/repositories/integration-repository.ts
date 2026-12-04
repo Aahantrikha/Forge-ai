@@ -255,6 +255,24 @@ export class IntegrationRepository {
     ).map(mapMergeApproval)
   }
 
+  recordMergeIntent(approvalId: string, intent: { commitSha: string; mode: MergeMode; worktreePath: string | null }): void {
+    this.store.db
+      .prepare('INSERT INTO merge_execution_intents (merge_approval_id, commit_sha, mode, worktree_path) VALUES (?, ?, ?, ?)')
+      .run(approvalId, intent.commitSha, intent.mode, intent.worktreePath)
+  }
+
+  getMergeIntent(approvalId: string): { commitSha: string; mode: MergeMode; worktreePath: string | null } | null {
+    return (this.store.db.prepare(
+      'SELECT commit_sha AS commitSha, mode, worktree_path AS worktreePath FROM merge_execution_intents WHERE merge_approval_id = ?'
+    ).get(approvalId) as { commitSha: string; mode: MergeMode; worktreePath: string | null } | undefined) ?? null
+  }
+
+  listUnconfirmedMergeApprovals(): MergeApproval[] {
+    return (this.store.db.prepare(
+      "SELECT * FROM merge_approvals WHERE status = 'consumed' AND executed_at IS NULL ORDER BY created_at ASC, rowid ASC"
+    ).all() as MergeApprovalRow[]).map(mapMergeApproval)
+  }
+
   /** Compare-and-set status change. Returns null when the row was not in `from`. */
   transitionMergeApproval(
     id: string,

@@ -96,7 +96,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
                 <span className="ag-strong">{project.name}</span>
                 <span className="ag-muted ag-small">
                   {project.defaultBranch ? `branch ${project.defaultBranch}` : 'no default branch'}
-                  {project.repoRemote ? ` · ${project.repoRemote}` : ''}
+                  {project.repoRemote ? ` · Git remote: ${project.repoRemote}` : ''}
                 </span>
               </button>
             </li>
@@ -143,7 +143,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
           )}
           {planningGoal || planningWorkflows.length > 0 ? (
             <div className="ag-progress">
-              <div className="ag-strong">Planning in progress</div>
+              <div className="ag-strong" role="status">Planning in progress</div>
               {planningGoal ? <div className="ag-muted ag-small">{clip(planningGoal, 200)}</div> : null}
               {planningWorkflows.map((wf) => (
                 <div key={wf.id} className="ag-row">
@@ -194,13 +194,22 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
                       <td title={wf.objective}>
                         {clip(wf.objective, 90)}
                         {wf.failureReason ? <div className="ag-small ag-field-error">{clip(wf.failureReason, 160)}</div> : null}
+                        {!wf.planArtifactId && wf.status !== 'planning' ? (
+                          <div className="ag-small ag-muted">No plan was created. Create a new plan above to try again.</div>
+                        ) : null}
                       </td>
                       <td>
                         <StatusPill status={wf.status} />
                       </td>
                       <td className="ag-small">{formatTimestamp(wf.createdAt)}</td>
                       <td className="ag-actions">
-                        <button type="button" className="btn btn-sm" onClick={() => nav.selectWorkflow(wf.id, 'plan')} disabled={wf.status === 'planning'}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => nav.selectWorkflow(wf.id, 'plan')}
+                          disabled={wf.status === 'planning' || !wf.planArtifactId}
+                          title={!wf.planArtifactId ? 'This workflow does not have a plan.' : undefined}
+                        >
                           Plan
                         </button>
                         <button type="button" className="btn btn-sm" onClick={() => nav.selectWorkflow(wf.id, 'board')}>

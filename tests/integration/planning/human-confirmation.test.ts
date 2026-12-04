@@ -51,6 +51,12 @@ const approvalsOf = (type: string) => h.context.repositories.approvals.listByWor
 const approve = () => h.invoke<ApprovePlanResult>(IpcChannels.workflowApprovePlan, { workflowId: wf(), planFingerprint: created.planFingerprint })
 const start = () => h.invoke<WorkflowStartExecutionResult>(IpcChannels.workflowStartExecution, { workflowId: wf() })
 
+function databaseProfileForApiTask(): string {
+  const profile = h.services.profiles.duplicate('builtin:database', { name: 'Database' })
+  h.services.profiles.update(profile.id, { filesystem: { writableGlobs: ['electron/api/**'], readOnly: false } })
+  return profile.id
+}
+
 async function assign(profiles = ['builtin:backend', 'builtin:frontend', 'builtin:qa']): Promise<void> {
   const plan = await getPlan()
   for (const [index, task] of plan.tasks.entries()) {
@@ -70,8 +76,7 @@ describe('workflow:approve-plan requires a native confirmation in main', () => {
     expect(request.kind).toBe('approve_plan')
     expect(request.message).toContain(GOAL)
     expect(request.detail).toContain('3 tasks')
-    expect(request.detail).toContain(created.planFingerprint.slice(0, 12))
-    expect(request.detail).not.toContain(created.planFingerprint.slice(12, 40))
+    expect(request.detail).toContain(created.planFingerprint)
     expect(request.detail).toMatch(/does NOT start execution/)
   })
 
@@ -138,9 +143,27 @@ describe('workflow:start-execution requires a native confirmation of the exact a
     const [request] = h.confirmations
     expect(request.kind).toBe('start_execution')
     expect(request.message).toContain('3 task(s)')
-    expect(request.detail).toMatch(/Build the API -> Backend@v1 \[writes files/)
-    expect(request.detail).toMatch(/Test everything -> Qa@v1 \[/)
-    expect(request.detail).toContain(created.planFingerprint.slice(0, 12))
+    expect(request.detail).toMatch(/"Build the API" -> "Backend"@v1 \[writes files/)
+    expect(request.detail).toMatch(/"Test everything" -> "Qa"@v1 \[/)
+    expect(request.detail).toContain(created.planFingerprint)
+    expect(request.detail).toMatch(/Assignment set hash: [0-9a-f]{64}/)
+  })
+
+  it('describes a command-capable profile without write/edit tools accurately', async () => {
+    const profile = h.services.profiles.duplicate('builtin:qa', { name: 'Command verifier' })
+    h.services.profiles.update(profile.id, {
+      filesystem: { readOnly: false, writableGlobs: [] },
+      toolPermissions: ['read_file', 'list_directory', 'search_codebase', 'run_command'],
+    })
+    const plan = await getPlan()
+    await h.invoke<TaskAssignment>(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: profile.id })
+    h.confirmations.length = 0
+    h.confirmAnswer = false
+
+    expect(await start()).toMatchObject({ started: false, reason: 'user_declined' })
+    const [request] = h.confirmations
+    expect(request.detail).toContain('"Command verifier"@v2 [no write/edit tools, run_command]')
+    expect(request.detail).not.toContain('"Command verifier"@v2 [writes files')
   })
 
   it('on confirm records an execution_start approval bound to plan fingerprint + assignment snapshots', async () => {
@@ -162,8 +185,9 @@ describe('workflow:start-execution requires a native confirmation of the exact a
 
   it('assignments changed while the start dialog was open: refused, nothing recorded', async () => {
     const plan = await getPlan()
+    const databaseProfileId = databaseProfileForApiTask()
     h.confirmAnswer = async () => {
-      h.services.assignments.assignManual(plan.tasks[0].id, 'builtin:database', 'user')
+      h.services.assignments.assignManual(plan.tasks[0].id, databaseProfileId, 'user')
       return true
     }
     await expectIpcError(start(), 'CONFLICT')
@@ -180,9 +204,10 @@ describe('workflow:start-execution requires a native confirmation of the exact a
     it('declining the change applies nothing', async () => {
       const plan = await getPlan()
       const before = h.context.repositories.taskAssignments.getActiveByTask(plan.tasks[0].id)!.id
+      const databaseProfileId = databaseProfileForApiTask()
       h.confirmAnswer = false
       const error = await expectIpcError(
-        h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: 'builtin:database' }),
+        h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: databaseProfileId }),
         'PERMISSION_DENIED'
       )
       expect(error.details).toMatchObject({ reason: 'user_declined' })
@@ -193,11 +218,12 @@ describe('workflow:start-execution requires a native confirmation of the exact a
 
     it('a confirmed change closes the gate until the new set is confirmed (renewal)', async () => {
       const plan = await getPlan()
+      const databaseProfileId = databaseProfileForApiTask()
       // Confirm the change, decline the immediate renewal.
       h.confirmAnswer = (request) => request.kind === 'assignment_change'
-      await h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: 'builtin:database' })
+      await h.invoke(IpcChannels.assignmentAssignManual, { taskId: plan.tasks[0].id, profileId: databaseProfileId })
       expect(h.confirmations.map((request) => request.kind)).toEqual(['assignment_change', 'renew_execution'])
-      expect(h.confirmations[1].detail).toMatch(/Build the API -> Database@v1/)
+      expect(h.confirmations[1].detail).toMatch(/"Build the API" -> "Database"@v2/)
       expect(h.services.control.executionApprovals.isApproved(wf())).toBe(false)
       expect((await getPlan()).executionApproved).toBe(false)
 

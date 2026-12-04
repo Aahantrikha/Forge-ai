@@ -2,8 +2,17 @@ import { z } from 'zod'
 import {
   AcceptSuggestionRequestSchema,
   AgentIdSchema,
+  ApprovalHistoryRequestSchema,
   ApprovalIdSchema,
   ApprovePlanRequestSchema,
+  ApproveVerificationProfileRequestSchema,
+  MergeRejectRequestSchema,
+  ProjectRefSchema,
+  SaveVerificationProfileRequestSchema,
+  SetDefaultModelRequestSchema,
+  TaskDiffRequestSchema,
+  TaskLogsRequestSchema,
+  TaskRefSchema,
   AssignManualRequestSchema,
   AssignmentListRequestSchema,
   AssignmentSuggestRequestSchema,
@@ -28,6 +37,8 @@ import {
   WorkflowIdSchema,
   WorkflowListRequestSchema,
   WorkflowRefSchema,
+  ListAgentMessagePageRequestSchema,
+  ListAgentMessagesRequestSchema,
 } from '../../src/shared/domain'
 
 export const FilePathSchema = z.string().min(1)
@@ -170,6 +181,8 @@ export const IpcArgs = {
   workflowList: z.tuple([WorkflowListRequestSchema.optional()]),
   workflowGet: z.tuple([WorkflowRefSchema]),
   workflowGetPlan: z.tuple([WorkflowRefSchema]),
+  messageList: z.tuple([ListAgentMessagesRequestSchema]),
+  messageListPage: z.tuple([ListAgentMessagePageRequestSchema]),
   workflowApprovePlan: z.tuple([ApprovePlanRequestSchema]),
   workflowRejectPlan: z.tuple([RejectPlanRequestSchema]),
   workflowStartExecution: z.tuple([WorkflowRefSchema]),
@@ -200,6 +213,26 @@ export const IpcArgs = {
   // Project channels (M5.2-H): no arguments; the path comes from the native picker in main.
   projectList: z.tuple([]),
   projectRegister: z.tuple([]),
+
+  // Task W channels: strict requests with ids only (no paths, actors, branches or shas).
+  verificationGetProfile: z.tuple([ProjectRefSchema]),
+  verificationSaveProfile: z.tuple([SaveVerificationProfileRequestSchema]),
+  verificationApproveProfile: z.tuple([ApproveVerificationProfileRequestSchema]),
+  taskGetDetail: z.tuple([TaskRefSchema]),
+  taskGetDiff: z.tuple([TaskDiffRequestSchema]),
+  taskGetLogs: z.tuple([TaskLogsRequestSchema]),
+  taskRetry: z.tuple([TaskRefSchema]),
+  integrationGet: z.tuple([WorkflowRefSchema]),
+  integrationGetDiff: z.tuple([WorkflowRefSchema]),
+  integrationReintegrate: z.tuple([WorkflowRefSchema]),
+  mergeGet: z.tuple([WorkflowRefSchema]),
+  mergeApprove: z.tuple([WorkflowRefSchema]),
+  mergeExecute: z.tuple([WorkflowRefSchema]),
+  mergeReject: z.tuple([MergeRejectRequestSchema]),
+  approvalHistory: z.tuple([ApprovalHistoryRequestSchema]),
+  reportGet: z.tuple([WorkflowRefSchema]),
+  settingsGetDefaultModel: z.tuple([]),
+  settingsSetDefaultModel: z.tuple([SetDefaultModelRequestSchema]),
 } as const
 
 export class IpcValidationError extends Error {

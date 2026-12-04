@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { buildReviewPrompt } from '../../../electron/verification/reviewer'
 import { CHECK_COMMAND, git, independentDiffHash, metResponse, withFixture } from './fixture'
 
 // Built at runtime so no secret-shaped literal sits in the source file.
@@ -96,6 +97,8 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       const findings = f.context.repositories.verification.listChecks(outcome.runId).find((check) => check.kind === 'static')!.details.findings as Array<{ rule: string; file: string; preview: string }>
       expect(findings.map((finding) => `${finding.rule}@${finding.file}`).sort()).toEqual(['aws_access_key_id@src/config.js', 'env_file@.env', 'private_key@keys/id_rsa'])
       expect(JSON.stringify(findings)).not.toContain(FAKE_AWS_KEY)
+      expect(f.context.repositories.verification.getRun(outcome.runId)?.diffArtifactId).toBeNull()
+      expect(f.context.repositories.artifacts.listByTask(prepared.task.id).some((artifact) => artifact.kind === 'diff')).toBe(false)
       expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
     })
   }, 60_000)
@@ -139,6 +142,43 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(review).toMatchObject({ status: 'invalid', overall: 'unclear' })
       expect(review.criteria.every((criterion) => criterion.verdict === 'unclear')).toBe(true)
       expect(review.rawArtifactId).toBeTruthy()
+    })
+  }, 60_000)
+
+  it('scrubs model-facing paths and persists only reviewed, sanitized evidence', async () => {
+    await withFixture(async (f) => {
+      const filename = 'src/' + FAKE_AWS_KEY + '.js'
+      const labelPath = 'C:\\Users\\private fixture\\project'
+      f.approveProfile([{ ...CHECK_COMMAND, name: 'tests in "' + labelPath + '"' }])
+      const prepared = await f.prepareTask({
+        fileOwnership: ['**'],
+        files: { [filename]: 'module.exports = 1\n', 'check.js': 'console.log(process.cwd())\n' },
+      })
+      f.reviewer.behaviour = (request) => {
+        const response = metResponse(request)
+        const result = JSON.parse(response.rawOutput)
+        result.criteria[0].evidence = 'Observed ' + request.worktreePath + ' ' + FAKE_AWS_KEY
+        result.findings = [{ severity: 'info', message: 'Fixture ' + FAKE_AWS_KEY, file: request.worktreePath + '/check.js' }]
+        return { ...response, rawOutput: 'Undisclosed reasoning ' + FAKE_AWS_KEY + '\n' + JSON.stringify(result) }
+      }
+
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome.passed).toBe(true)
+      const request = f.reviewer.requests[0]
+      expect(request.changedFiles).toContain('[redacted path]')
+      const prompt = buildReviewPrompt(request)
+      expect(prompt).not.toContain(FAKE_AWS_KEY)
+      expect(prompt).not.toContain(f.base)
+      expect(prompt).not.toContain(labelPath)
+      expect(prompt).toContain('<path>')
+
+      const review = f.context.repositories.verification.listReviews(outcome.runId)[0]
+      const artifact = f.context.repositories.artifacts.getById(review.rawArtifactId!)!
+      const persisted = JSON.stringify(review) + fs.readFileSync(artifact.filePath, 'utf8')
+      expect(persisted).not.toContain(FAKE_AWS_KEY)
+      expect(persisted).not.toContain(f.base)
+      expect(persisted).not.toContain('Undisclosed reasoning')
+      expect(review.criteria[0].evidence).toContain('***REDACTED***')
     })
   }, 60_000)
 
@@ -206,7 +246,7 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       f.approveProfile([{ ...CHECK_COMMAND, name: 'escape', args: [outside] }])
       const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
       const outcome = await f.verification.verifyTask(prepared.subject)
-      expect(outcome).toMatchObject({ passed: false, failureClass: 'command_failed' })
+      expect(outcome).toMatchObject({ passed: false, failureClass: 'command_failed', status: 'blocked', taskStatus: 'review', retryScheduled: false })
       const command = f.context.repositories.verification.listChecks(outcome.runId).find((check) => check.kind === 'command')!
       expect(command.status).toBe('error')
       expect(String(command.details.error)).toContain('PERMISSION_DENIED')
@@ -268,6 +308,7 @@ describe('review fixes (R9, R10, R11, unscannable content)', () => {
       const outcome = await f.verification.verifyTask(prepared.subject)
       expect(outcome).toMatchObject({ passed: false, status: 'blocked', failureClass: 'unscannable_content', taskStatus: 'review' })
       expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+      expect(f.context.repositories.verification.getRun(outcome.runId)?.diffArtifactId).toBeNull()
     })
   }, 60_000)
 
@@ -333,6 +374,43 @@ describe('review fixes (R9, R10, R11, unscannable content)', () => {
 })
 
 describe('VerificationProfileService', () => {
+  it('keeps the prior approval when a pending verifier disappears before confirmation', async () => {
+    await withFixture(async (f) => {
+      const original = f.approveProfile()
+      const toolsDir = fs.mkdtempSync(path.join(f.base, 'project-verifiers-'))
+      const executable = path.join(toolsDir, process.platform === 'win32' ? 'jest.exe' : 'jest')
+      fs.writeFileSync(executable, '', { mode: 0o700 })
+      vi.stubEnv('PATH', toolsDir + path.delimiter + process.env.PATH)
+      try {
+        const proposal = f.profiles.requestApproval({
+          projectId: f.project.id, workflowId: f.workflow.id,
+          commands: [{ ...CHECK_COMMAND, executable }], requestedBy: 'user',
+        })
+        fs.unlinkSync(executable)
+        expect(() => f.profiles.approve(proposal.id, 'user')).toThrow(/Executable does not exist/)
+        expect(f.context.repositories.verification.getProfile(proposal.id)?.status).toBe('pending_approval')
+        expect(f.profiles.getApproved(f.project.id)?.id).toBe(original.id)
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+  }, 60_000)
+
+  it('refuses an unavailable verifier before creating an approval or replacing the approved profile', async () => {
+    await withFixture(async (f) => {
+      const original = f.approveProfile()
+      const commands = [{ ...CHECK_COMMAND, executable: 'forge-missing-test-runner' }]
+      expect(() => f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands, requestedBy: 'user' }))
+        .toThrow(/forge-missing-test-runner.*was not found/)
+      const unlisted = path.join(f.base, 'unlisted-verifier')
+      fs.writeFileSync(unlisted, '')
+      expect(() => f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [{ ...CHECK_COMMAND, executable: unlisted }], requestedBy: 'user' }))
+        .toThrow(/unlisted-verifier.*is not allowed/)
+      expect(f.context.repositories.verification.listProfiles(f.project.id)).toHaveLength(1)
+      expect(f.profiles.getApproved(f.project.id)?.id).toBe(original.id)
+    })
+  }, 60_000)
+
   it('requires a user approval bound to the exact command list; an edit requires re-approval; agents cannot approve', async () => {
     await withFixture(async (f) => {
       const v1 = f.profiles.requestApproval({ projectId: f.project.id, workflowId: f.workflow.id, commands: [CHECK_COMMAND], requestedBy: 'detector' })

@@ -38,7 +38,7 @@ export function SettingsView() {
     <section className="view" aria-label="Settings">
       <header className="view-header">
         <h1 className="view-title">Settings</h1>
-        <span className="view-sub">Preferences storage arrives with SQLite in Milestone 8</span>
+        <span className="view-sub">Runtime status, provider availability, security, and local storage</span>
       </header>
       <div className="view-body">
         <div className="settings-grid">
@@ -105,7 +105,11 @@ export function SettingsView() {
                 key={agent.id}
                 name={agent.name}
                 detail={`${agent.integration} — ${agent.notes}`}
-                check={<span className="badge badge-planned">{agent.plannedMilestone}</span>}
+                check={(
+                  <span className={`badge ${agent.status === 'available' ? 'badge-primary' : 'badge-planned'}`}>
+                    {agent.status === 'available' ? 'Available' : agent.plannedMilestone}
+                  </span>
+                )}
               />
             ))}
           </div>
@@ -113,9 +117,8 @@ export function SettingsView() {
           <div className="panel">
             <h2 className="settings-section-title">Persistence</h2>
             <div className="callout callout-neutral">
-              <DatabaseIcon size={14} /> SQLite storage for projects, conversations, messages, agent sessions and
-              settings arrives in Milestone 8. No data is stored in this milestone, and no credentials are ever
-              hardcoded.
+              <DatabaseIcon size={14} /> Chat and workflow data are stored locally in SQLite. Recent workspace
+              locations are stored on this device. Provider credentials are managed separately.
             </div>
           </div>
         </div>
@@ -168,7 +171,7 @@ function EmptyStateSettings() {
       <div className="empty-icon"><ForgeMark size={26} /></div>
       <h3>Forge AI</h3>
       <p>Local-first, open-source desktop AI coding environment for Windows.</p>
-      <p className="empty-hint">Agent, workspace and persistence settings appear in later milestones.</p>
+      <p className="empty-hint">OpenCode is available. OpenAI Codex and Gemini integrations are planned.</p>
     </div>
   )
 }

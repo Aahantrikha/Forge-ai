@@ -16,36 +16,8 @@ import { isNonRegularChange, type DiffFile } from './diff-facts'
  * redacted preview.
  */
 
-export interface SecretRule {
-  id: string
-  description: string
-  pattern: RegExp
-}
-
-export const SECRET_RULES: readonly SecretRule[] = [
-  {
-    id: 'private_key',
-    description: 'PEM private key block',
-    pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/,
-  },
-  { id: 'aws_access_key_id', description: 'AWS access key id', pattern: /(?<![0-9A-Z])(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}(?![0-9A-Z])/ },
-  {
-    id: 'aws_secret_access_key',
-    description: 'AWS secret access key assignment',
-    pattern: /aws_?secret_?access_?key["']?\s*[:=]\s*["']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/i,
-  },
-  { id: 'github_token', description: 'GitHub token', pattern: /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})/ },
-  { id: 'anthropic_key', description: 'Anthropic API key', pattern: /(?<![A-Za-z0-9_-])sk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,}/ },
-  { id: 'anthropic_key_generic', description: 'Anthropic API key', pattern: /(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{24,}/ },
-  {
-    id: 'openai_key',
-    description: 'OpenAI API key',
-    // sk-..., sk-proj-..., sk-svcacct-..., sk-admin-... (sk-ant- is Anthropic, matched above)
-    pattern: /(?<![A-Za-z0-9_-])sk-(?!ant-)(?:proj-|svcacct-|admin-|None-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}|(?<![A-Za-z0-9_-])sk-(?!ant-)(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{40,}|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{48}(?![A-Za-z0-9])/,
-  },
-  { id: 'slack_token', description: 'Slack token', pattern: /(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}/ },
-  { id: 'google_api_key', description: 'Google API key', pattern: /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/ },
-]
+import { SECRET_RULES, type SecretRule } from '../security/credential-redaction'
+export { SECRET_RULES, type SecretRule } from '../security/credential-redaction'
 
 export const LARGE_BINARY_BYTES = 1024 * 1024
 /** Blobs larger than this cannot be scanned and are held for a human. */
@@ -78,16 +50,6 @@ export interface BlobContent {
   content: string | null
 }
 
-function redactLine(line: string, match: RegExpExecArray): string {
-  const start = match.index
-  const secret = match[0]
-  const printable = (value: string) => value.replace(/[^\x20-\x7e]/g, '.')
-  const shown = secret.slice(0, Math.min(4, secret.length))
-  const before = line.slice(Math.max(0, start - 20), start)
-  const after = line.slice(start + secret.length, start + secret.length + 20)
-  return printable(`${before}${shown}[REDACTED ${secret.length} chars]${after}`).slice(0, 200)
-}
-
 /** True for `.env`, `.env.local`, `prod.env`... but not `.env.example` / `.env.sample` / `.env.template`. */
 export function isEnvFile(filePath: string): boolean {
   const base = filePath.replace(/\\/g, '/').split('/').pop() ?? ''
@@ -96,10 +58,9 @@ export function isEnvFile(filePath: string): boolean {
   return lower === '.env' || lower.startsWith('.env.') || lower.endsWith('.env')
 }
 
-function firstSecret(content: string): { rule: SecretRule; match: RegExpExecArray } | null {
+function firstSecret(content: string): SecretRule | null {
   for (const rule of SECRET_RULES) {
-    const match = rule.pattern.exec(content)
-    if (match) return { rule, match }
+    if (rule.pattern.test(content)) return rule
   }
   return null
 }
@@ -145,7 +106,7 @@ export function scanAddedLines(unifiedDiff: string): StaticFinding[] {
     if (marker === '+') {
       const content = line.slice(1)
       const found = firstSecret(content)
-      if (found) findings.push({ kind: 'secret', severity: 'failure', file: file ?? '(unknown)', line: newLine, rule: found.rule.id, preview: redactLine(content, found.match) })
+      if (found) findings.push({ kind: 'secret', severity: 'failure', file: file ?? '(unknown)', line: newLine, rule: found.id, preview: found.description })
       newLine += 1
       newRemaining -= 1
     } else if (marker === '-') {
@@ -219,9 +180,9 @@ export function scanContent(file: string, content: string): StaticFinding[] {
     const lines = view.split(/\n/)
     for (let index = 0; index < lines.length; index += 1) {
       const found = firstSecret(lines[index])
-      if (!found || seen.has(`${index}|${found.rule.id}`)) continue
-      seen.add(`${index}|${found.rule.id}`)
-      findings.push({ kind: 'secret', severity: 'failure', file, line: index + 1, rule: found.rule.id, preview: redactLine(lines[index], found.match) })
+      if (!found || seen.has(`${index}|${found.id}`)) continue
+      seen.add(`${index}|${found.id}`)
+      findings.push({ kind: 'secret', severity: 'failure', file, line: index + 1, rule: found.id, preview: found.description })
     }
   }
   return findings

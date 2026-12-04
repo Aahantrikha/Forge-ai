@@ -1,11 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type Database from 'better-sqlite3'
+import type { SqliteDatabase } from './sqlite'
 import { MIGRATIONS } from './schema'
 import { createSqliteDatabase } from './sqlite'
 
 export class ForgeDatabase {
-  readonly db: Database.Database
+  readonly db: SqliteDatabase
   readonly filePath: string
 
   constructor(filePath: string) {
@@ -13,10 +13,25 @@ export class ForgeDatabase {
     const dir = path.dirname(filePath)
     fs.mkdirSync(dir, { recursive: true })
     this.db = createSqliteDatabase(filePath)
-    this.db.pragma('journal_mode = WAL')
-    this.db.pragma('foreign_keys = ON')
-    this.db.pragma('busy_timeout = 5000')
-    this.applyMigrations()
+    try {
+      this.db.pragma('busy_timeout = 5000')
+      this.checkSchemaVersion()
+      this.db.pragma('journal_mode = WAL')
+      this.db.pragma('foreign_keys = ON')
+      this.applyMigrations()
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
+  }
+
+  private checkSchemaVersion(): void {
+    const hasHistory = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'").get()
+    if (!hasHistory) return
+    const { version } = this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number | null }
+    if (version !== null && version > Math.max(...MIGRATIONS.map(migration => migration.version))) {
+      throw new Error(`This profile uses database version ${version}. Open it with a newer version of Forge AI.`)
+    }
   }
 
   private applyMigrations(): void {

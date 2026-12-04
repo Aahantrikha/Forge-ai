@@ -62,10 +62,14 @@ describe('ForgeToolServer', () => {
 
   it('lists exactly the Forge tools', async () => {
     const { rpc } = await start()
-    const body = (await (await rpc('tools/list', {})).json()) as { result: { tools: Array<{ name: string }> } }
+    const body = (await (await rpc('tools/list', {})).json()) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }> }
+    }
     expect(body.result.tools.map((tool) => tool.name).sort()).toEqual(
-      ['edit_file', 'list_directory', 'read_file', 'run_command', 'search_codebase', 'write_file']
+      ['edit_file', 'list_directory', 'read_file', 'read_messages', 'run_command', 'search_codebase', 'send_message', 'write_file']
     )
+    expect(body.result.tools.find((tool) => tool.name === 'read_messages')?.inputSchema.properties.cursor)
+      .toEqual({ type: 'integer', minimum: 0 })
   })
 
   it('executes nothing without a ticket', async () => {

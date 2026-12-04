@@ -13,7 +13,119 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildServerConfig } from '../../../electron/opencode/execution-profiles'
-import { OpencodeServerSupervisor } from '../../../electron/opencode/server-supervisor'
+import {
+  inheritedServerEnvironment,
+  OpencodeServerSupervisor,
+  resolveOpencodeBinary,
+  resolvePackagedOpencodeBinary,
+} from '../../../electron/opencode/server-supervisor'
+
+it('limits inherited environment to platform values and supported provider credentials', () => {
+  expect(inheritedServerEnvironment({
+    PATH: 'platform-bin',
+    ANTHROPIC_API_KEY: 'provider-fixture',
+    GITHUB_TOKEN: 'unrelated-fixture',
+    AWS_SECRET_ACCESS_KEY: 'unrelated-fixture',
+    NODE_OPTIONS: '--require unrelated.js',
+    OPENCODE_CONFIG: 'unrelated.json',
+    XDG_CONFIG_HOME: 'unrelated-dir',
+  })).toEqual({ PATH: 'platform-bin', ANTHROPIC_API_KEY: 'provider-fixture' })
+})
+
+it('resolves the packaged executable from app.asar.unpacked, never the virtual ASAR path', () => {
+  const resources = path.join(os.tmpdir(), `forge-packaged-opencode-${process.pid}`)
+  const executable = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
+  const unpackedBinary = process.platform === 'win32'
+    ? path.join(resources, 'opencode', executable)
+    : path.join(resources, 'app.asar.unpacked', 'node_modules', 'opencode-ai', 'bin', executable)
+  fs.mkdirSync(path.dirname(unpackedBinary), { recursive: true })
+  fs.writeFileSync(path.join(resources, 'app.asar'), 'test archive')
+  fs.writeFileSync(unpackedBinary, 'test executable')
+  try {
+    const resolved = resolveOpencodeBinary({ packaged: true, resourcesPath: resources })
+    expect(resolved).toBe(fs.realpathSync.native(unpackedBinary))
+    if (process.platform === 'win32') expect(resolved).toContain(`${path.sep}opencode${path.sep}`)
+    else expect(resolved).toContain(`${path.sep}app.asar.unpacked${path.sep}`)
+    expect(resolvePackagedOpencodeBinary(resources)).toBe(resolved)
+  } finally {
+    fs.rmSync(resources, { recursive: true, force: true })
+  }
+})
+
+it('selects the Windows x64 baseline resource even if an AVX2 package copy exists', () => {
+  const resources = path.join(os.tmpdir(), `forge-packaged-opencode-baseline-${process.pid}`)
+  const baseline = path.join(resources, 'opencode', 'opencode.exe')
+  const avx2 = path.join(resources, 'app.asar.unpacked', 'node_modules', 'opencode-ai', 'bin', 'opencode.exe')
+  fs.mkdirSync(path.dirname(baseline), { recursive: true })
+  fs.mkdirSync(path.dirname(avx2), { recursive: true })
+  fs.writeFileSync(path.join(resources, 'app.asar'), 'test archive')
+  fs.writeFileSync(baseline, 'baseline executable')
+  fs.writeFileSync(avx2, 'AVX2 executable')
+  try {
+    expect(resolvePackagedOpencodeBinary(resources, 'win32')).toBe(fs.realpathSync.native(baseline))
+    expect(fs.readFileSync(resolvePackagedOpencodeBinary(resources, 'win32'), 'utf8')).toBe('baseline executable')
+  } finally {
+    fs.rmSync(resources, { recursive: true, force: true })
+  }
+})
+
+it('fails closed when the packaged Windows baseline is missing, even if an AVX2 copy exists', () => {
+  const resources = path.join(os.tmpdir(), `forge-packaged-opencode-baseline-missing-${process.pid}`)
+  const avx2 = path.join(resources, 'app.asar.unpacked', 'node_modules', 'opencode-ai', 'bin', 'opencode.exe')
+  fs.mkdirSync(path.dirname(avx2), { recursive: true })
+  fs.writeFileSync(avx2, 'AVX2 executable')
+  try {
+    expect(() => resolvePackagedOpencodeBinary(resources, 'win32')).toThrowError(/unpacked OpenCode executable/)
+  } finally {
+    fs.rmSync(resources, { recursive: true, force: true })
+  }
+})
+
+it('fails closed when a packaged OpenCode executable is missing', () => {
+  const resources = path.join(os.tmpdir(), `forge-packaged-opencode-missing-${process.pid}`)
+  fs.mkdirSync(path.join(resources, 'app.asar.unpacked', 'node_modules', 'opencode-ai', 'bin'), { recursive: true })
+  try {
+    expect(() => resolvePackagedOpencodeBinary(resources)).toThrowError(/unpacked OpenCode executable/)
+  } finally {
+    fs.rmSync(resources, { recursive: true, force: true })
+  }
+})
+
+it.each(['darwin', 'linux'] as const)('keeps packaged %s resolution on the unpacked opencode-ai binary', (platform) => {
+  const resources = path.join(os.tmpdir(), `forge-packaged-opencode-${platform}-${process.pid}`)
+  const binary = path.join(resources, 'app.asar.unpacked', 'node_modules', 'opencode-ai', 'bin', 'opencode')
+  fs.mkdirSync(path.dirname(binary), { recursive: true })
+  fs.writeFileSync(binary, `${platform} executable`)
+  try {
+    expect(resolvePackagedOpencodeBinary(resources, platform)).toBe(fs.realpathSync.native(binary))
+  } finally {
+    fs.rmSync(resources, { recursive: true, force: true })
+  }
+})
+
+it('keeps development working-directory resolution on the opencode-ai binary', () => {
+  const root = path.join(os.tmpdir(), `forge-development-opencode-${process.pid}`)
+  const binary = path.join(root, 'node_modules', 'opencode-ai', 'bin', 'opencode')
+  fs.mkdirSync(path.dirname(binary), { recursive: true })
+  fs.writeFileSync(path.join(root, 'node_modules', 'opencode-ai', 'package.json'), JSON.stringify({ name: 'opencode-ai' }))
+  fs.writeFileSync(binary, 'development executable')
+  try {
+    expect(resolveOpencodeBinary({ packaged: false, platform: 'linux', cwd: root })).toBe(path.resolve(binary))
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('explicitly unpacks OpenCode and uses bundled SQLite for production packaging', () => {
+  const config = fs.readFileSync(path.resolve(process.cwd(), 'electron-builder.json5'), 'utf8')
+  expect(config).toContain('"asarUnpack"')
+  expect(config).toContain('node_modules/opencode-ai/bin/**/*')
+  expect(config).toContain('node_modules/opencode-windows-x64-baseline/bin/opencode.exe')
+  expect(config).toContain('!node_modules/opencode-windows-x64/**')
+  expect(config).toContain('!node_modules/opencode-windows-x64-baseline/**')
+  expect(config).toContain('"npmRebuild": false')
+  expect(config).not.toContain('better-sqlite3')
+})
 
 interface Decoy {
   port: number
@@ -30,7 +142,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  for (const supervisor of supervisors.splice(0)) supervisor.stop()
+  for (const supervisor of supervisors.splice(0)) await supervisor.stop()
   for (const decoy of decoys.splice(0)) await decoy.close()
   fs.rmSync(base, { recursive: true, force: true })
 })

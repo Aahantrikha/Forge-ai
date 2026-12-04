@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExecutionJobView, StructuredCommand, ToolName } from '../../../src/shared/domain'
 import { ForgeToolExecutor, isProtectedPath, normalizeRelativePath } from '../../../electron/opencode/forge-tools'
 import type { ForgeToolName } from '../../../electron/opencode/execution-profiles'
@@ -177,6 +177,117 @@ describe('path normalization', () => {
 
   it.each(['.env.example', 'src/environment.ts', '.gitignore', 'src/git.ts'])('does not over-block %s', (input) =>
     expect(isProtectedPath(input)).toBe(false)
+  )
+})
+
+describe('worker communication', () => {
+  it('pages all messages in the authenticated worker inbox', () =>
+    withWorker(async ({ run, context, root }) => {
+      context.repositories.agents.create({
+        id: 'page-sender', workflowId: 'w1', role: 'reviewer', systemInstructions: '',
+        modelConfig: { providerId: 'opencode', modelId: 'test' }, workingDirectory: root,
+      })
+      for (let i = 0; i < 51; i++) {
+        context.repositories.messages.create({
+          workflowId: 'w1', senderId: 'page-sender', receiverId: 'agent-1',
+          type: 'handoff', content: `Handoff ${i}`,
+        })
+      }
+      const first = JSON.parse(await run('read_messages', { cursor: 0 }))
+      expect(first.messages).toHaveLength(50)
+      expect(first.hasMore).toBe(true)
+      const second = JSON.parse(await run('read_messages', { cursor: first.cursor }))
+      expect(second.messages.map((message: { content: string }) => message.content)).toEqual(['Handoff 50'])
+      expect(second.hasMore).toBe(false)
+    }, { tools: ['read_messages'] }))
+
+  it('delivers an unaddressed message to workers on other tasks in the same workflow', () =>
+    withWorker(async ({ run, context, root }) => {
+      const senderTask = context.repositories.tasks.create({ workflowId: 'w1', objective: 'Sender task', taskType: 'coding' })
+      const receiverTask = context.repositories.tasks.create({ workflowId: 'w1', objective: 'Receiver task', taskType: 'coding' })
+      context.repositories.agents.update('agent-1', { assignedTaskId: senderTask.id })
+      context.repositories.agents.create({
+        id: 'agent-2', workflowId: 'w1', role: 'reviewer', systemInstructions: 'review',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        assignedTaskId: receiverTask.id, availableTools: ['read_messages'], workingDirectory: root,
+      })
+      await run('send_message', { type: 'handoff', content: 'Coordinate the integration.' })
+      const receiverExecutor = new ForgeToolExecutor({ repositories: context.repositories, getCommandRunner: () => null })
+      const received = await receiverExecutor.execute('read_messages', {}, {
+        providerSessionId: 'ses_receiver', profile: 'worker', directory: root, toolRoot: null,
+        agentId: 'agent-2', workflowId: 'w1', taskId: receiverTask.id,
+      })
+      expect(JSON.parse(received).messages).toEqual([expect.objectContaining({
+        senderId: 'agent-1', receiverId: null, taskId: senderTask.id, content: 'Coordinate the integration.',
+      })])
+      expect(context.repositories.messages.listByTask('w1', senderTask.id)).toEqual([
+        expect.objectContaining({ content: 'Coordinate the integration.' }),
+      ])
+    }, { tools: ['send_message', 'read_messages'] }))
+
+  it('records messages from the authenticated worker and refuses caller-supplied identity or cross-workflow receivers', () =>
+    withWorker(async ({ run, context }) => {
+      context.repositories.workflows.create({ id: 'w2', projectId: 'p1', objective: 'other' })
+      context.repositories.agents.create({
+        id: 'agent-2',
+        workflowId: 'w1',
+        role: 'reviewer',
+        systemInstructions: 'review',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        workingDirectory: context.repositories.projects.getById('p1')!.path,
+      })
+      context.repositories.agents.create({
+        id: 'agent-3',
+        workflowId: 'w1',
+        role: 'frontend',
+        systemInstructions: 'frontend',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        workingDirectory: context.repositories.projects.getById('p1')!.path,
+      })
+      context.repositories.agents.create({
+        id: 'agent-outside-workflow',
+        workflowId: 'w2',
+        role: 'reviewer',
+        systemInstructions: 'review',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        workingDirectory: context.repositories.projects.getById('p1')!.path,
+      })
+
+      const result = await run('send_message', { receiverId: 'agent-2', type: 'handoff', content: 'Review the parser results.' })
+      expect(result).toContain('Message recorded')
+      const messages = context.repositories.messages.listByWorkflow('w1')
+      expect(messages[0]).toMatchObject({ senderId: 'agent-1', receiverId: 'agent-2', type: 'handoff' })
+      await expect(run('send_message', { senderId: 'agent-2', receiverId: 'agent-2', type: 'question', content: 'spoof' })).rejects.toThrow()
+      await expect(run('send_message', { receiverId: 'agent-outside-workflow', type: 'question', content: 'cross workflow' })).rejects.toThrow()
+      const receiverExecutor = new ForgeToolExecutor({ repositories: context.repositories, getCommandRunner: () => null })
+      const received = await receiverExecutor.execute('read_messages', {}, {
+        providerSessionId: 'ses_receiver',
+        profile: 'worker',
+        directory: context.repositories.projects.getById('p1')!.path,
+        toolRoot: null,
+        agentId: 'agent-2',
+        workflowId: 'w1',
+        taskId: null,
+      })
+      expect(JSON.parse(received).messages).toEqual([expect.objectContaining({ senderId: 'agent-1', receiverId: 'agent-2', content: 'Review the parser results.' })])
+      const privateToOther = await receiverExecutor.execute('read_messages', {}, {
+        providerSessionId: 'ses_other',
+        profile: 'worker',
+        directory: context.repositories.projects.getById('p1')!.path,
+        toolRoot: null,
+        agentId: 'agent-3',
+        workflowId: 'w1',
+        taskId: null,
+      })
+      expect(JSON.parse(privateToOther).messages).toEqual([])
+      context.repositories.messages.closeInbox('agent-2')
+      await expect(run('send_message', { receiverId: 'agent-2', type: 'handoff', content: 'After final poll.' }))
+        .rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      context.repositories.agents.update('agent-3', { status: 'completed' })
+      await expect(run('send_message', { receiverId: 'agent-3', type: 'handoff', content: 'Too late.' }))
+        .rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      expect(context.repositories.messages.listByWorkflow('w1')).toHaveLength(1)
+    })
   )
 })
 
@@ -445,6 +556,66 @@ describe('worktree confinement (M5.2-G audit regression)', () => {
       await expect(run('edit_file', { path: 'src/hard.txt', oldText: 'zzz', newText: 'x' })).rejects.toThrow(/hard links/)
       expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('OUTSIDE-SECRET')
     }))
+
+  it('refuses to read a hard link to an outside file without exposing its content', () =>
+    withWorker(async ({ root, outside, run }) => {
+      fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'src', 'hard.txt'))
+      await expect(run('read_file', { path: 'src/hard.txt' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('OUTSIDE-SECRET')
+    }))
+
+  it('refuses a read handle that no longer matches the authorized path', () =>
+    withWorker(async ({ root, outside, run }) => {
+      const authorized = path.join(root, 'src', 'authorized.txt')
+      const secret = path.join(outside, 'secret.txt')
+      fs.writeFileSync(authorized, 'INSIDE')
+      fs.writeFileSync(secret, 'OUTSIDE-SECRET')
+      const outsideHandle = fs.openSync(secret, 'r')
+      const realOpenSync = fs.openSync
+      vi.spyOn(fs, 'openSync').mockImplementation((requestedPath, flags, mode) => {
+        const requested = path.resolve(String(requestedPath))
+        const expected = path.resolve(authorized)
+        if (process.platform === 'win32' ? requested.toLowerCase() === expected.toLowerCase() : requested === expected) {
+          return outsideHandle
+        }
+        return realOpenSync(requestedPath, flags, mode)
+      })
+      try {
+        await expect(run('read_file', { path: 'src/authorized.txt' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+      } finally {
+        vi.restoreAllMocks()
+      }
+      expect(fs.readFileSync(secret, 'utf8')).toBe('OUTSIDE-SECRET')
+    }))
+
+  it('skips hard links to outside files during code search', () =>
+    withWorker(async ({ root, outside, run }) => {
+      fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'src', 'hard.txt'))
+      expect(await run('search_codebase', { query: 'OUTSIDE-SECRET' })).toBe('No matches.')
+    }))
+
+  it('skips a search handle that no longer matches the authorized path', () =>
+    withWorker(async ({ root, outside, run }) => {
+      fs.writeFileSync(path.join(root, 'src', 'authorized.txt'), 'INSIDE-ONLY')
+      const secret = path.join(outside, 'secret.txt')
+      fs.writeFileSync(secret, 'OUTSIDE-SECRET')
+      const outsideHandle = fs.openSync(secret, 'r')
+      const authorized = path.join(root, 'README.md')
+      const realOpenSync = fs.openSync
+      vi.spyOn(fs, 'openSync').mockImplementation((requestedPath, flags, mode) => {
+        const requested = path.resolve(String(requestedPath))
+        const expected = path.resolve(authorized)
+        if (process.platform === 'win32' ? requested.toLowerCase() === expected.toLowerCase() : requested === expected) {
+          return outsideHandle
+        }
+        return realOpenSync(requestedPath, flags, mode)
+      })
+      try {
+        expect(await run('search_codebase', { query: 'OUTSIDE-SECRET' })).toBe('No matches.')
+      } finally {
+        vi.restoreAllMocks()
+      }
+    }))
 })
 
 describe('chat and planner profiles', () => {
@@ -462,6 +633,16 @@ describe('chat and planner profiles', () => {
     await expect(chat.run('chat', 'read_file', { path: '.env' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
     await expect(chat.run('chat', 'read_file', { path: path.join(outside, 'secret.txt') })).rejects.toThrow()
     await expect(chat.run('chat', 'read_file', { path: '../' + path.basename(outside) + '/secret.txt' })).rejects.toThrow()
+  })
+
+  it('does not let chat read or search an in-root hard link to outside content', async () => {
+    const root = tempDir('forge-chat-hardlink-')
+    const outside = tempDir('forge-chat-hardlink-out-')
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'OUTSIDE-SECRET')
+    fs.linkSync(path.join(outside, 'secret.txt'), path.join(root, 'linked.txt'))
+    const chat = chatExecutor(root)
+    await expect(chat.run('chat', 'read_file', { path: 'linked.txt' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    expect(await chat.run('chat', 'search_codebase', { query: 'OUTSIDE-SECRET' })).toBe('No matches.')
   })
 
   it('gives chat no way to create, edit or execute', async () => {

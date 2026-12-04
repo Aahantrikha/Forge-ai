@@ -16,6 +16,11 @@ release
 
 *.md
 !/README.md
+!/docs/
+!/docs/release-readiness/
+!/docs/release-readiness/*.md
+!/docs/architecture/git-merge-policy.md
+!/docs/architecture/git-ref-lifecycle.md
 
 # Third-party agent/editor tooling staged inside the project
 .antigravity/
@@ -30,3 +35,9 @@ release
 *.njsproj
 *.sln
 *.sw?
+
+# Candidate-local build and verification caches
+.npm-cache/
+.electron-gyp/
+.electron-cache/
+work/

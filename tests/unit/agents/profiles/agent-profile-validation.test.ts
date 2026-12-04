@@ -173,7 +173,7 @@ describe('Agent profile definition validation', () => {
     }
     const architect = seeds.find((seed) => seed.id === 'builtin:architect')!.definition
     expect(architect.filesystem.readOnly).toBe(true)
-    expect(architect.toolPermissions).toEqual(['read_file', 'list_directory', 'search_codebase'])
+    expect(architect.toolPermissions).toEqual(['read_file', 'list_directory', 'search_codebase', 'send_message', 'read_messages'])
     const backend = seeds.find((seed) => seed.id === 'builtin:backend')!.definition
     expect(backend.toolPermissions).toContain('run_command')
     expect(backend.filesystem.writableGlobs).toEqual(['electron/**', 'src/shared/**'])

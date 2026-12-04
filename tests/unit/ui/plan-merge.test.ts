@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { mergeActions } from '../../../src/app/view-models/merge'
-import type { IntegrationView, MergeView } from '../../../src/app/view-models/contract'
-import { assignmentState, planActions, policyToForm, validateGoal, validatePolicyForm, validateReason, validateRevokeReason } from '../../../src/app/view-models/plan'
-import type { PlanReadModel, PlanTaskOwnership, Workflow, WorkflowStatus } from '../../../src/shared/domain'
+import { mergeActions, mergeExecutionNotice } from '../../../src/app/view-models/merge'
+import { normalizeMerge, type IntegrationView, type MergeView } from '../../../src/app/view-models/contract'
+import { assignmentState, dispatchStatus, executionStartNotice, planActions, policyToForm, validateGoal, validatePolicyForm, validateReason, validateRevokeReason } from '../../../src/app/view-models/plan'
+import type { PlanReadModel, PlanTaskOwnership, Workflow, WorkflowStartExecutionResult, WorkflowStatus } from '../../../src/shared/domain'
 
 const OWNER: PlanTaskOwnership = {
   taskId: 't1',
@@ -48,11 +48,12 @@ function plan(status: WorkflowStatus, overrides: Partial<PlanReadModel> = {}) {
   return {
     workflow: { status } as Workflow,
     approved: false,
+    dispatchEnabled: true,
     executionApproved: false,
     unassignedTaskIds: [] as string[],
     approval: null,
     ...overrides,
-  } as Pick<PlanReadModel, 'workflow' | 'approved' | 'executionApproved' | 'unassignedTaskIds' | 'approval'>
+  } as Pick<PlanReadModel, 'workflow' | 'approved' | 'executionApproved' | 'unassignedTaskIds' | 'approval' | 'dispatchEnabled'>
 }
 
 describe('planActions mirrors main preconditions', () => {
@@ -72,10 +73,15 @@ describe('planActions mirrors main preconditions', () => {
     expect(actions.gate).toMatch(/approve again/)
   })
 
-  it('approved: start enabled, gate reports unassigned tasks', () => {
-    const actions = planActions(plan('awaiting_approval', { approved: true, unassignedTaskIds: ['a', 'b'] }))
-    expect(actions).toMatchObject({ canApprove: false, canReject: true, canStart: true })
-    expect(actions.gate).toBe('2 task(s) still unassigned.')
+  it('reports unassigned tasks and gates confirmation until all assignments are present', () => {
+    const unassigned = planActions(plan('awaiting_approval', { approved: true, unassignedTaskIds: ['a', 'b'] }))
+    expect(unassigned).toMatchObject({ canApprove: false, canReject: true, canStart: false })
+    expect(unassigned.gate).toContain('Assign 2 remaining tasks')
+    const ready = planActions(plan('awaiting_approval', { approved: true }))
+    expect(ready).toMatchObject({ canStart: true, gate: 'Plan approved and tasks assigned. Confirm execution to proceed.' })
+    const readinessOnly = planActions(plan('awaiting_approval', { approved: true, dispatchEnabled: false }))
+    expect(readinessOnly.canStart).toBe(true)
+    expect(readinessOnly.gate).toContain('Dispatch is unavailable in this build.')
   })
 
   it('started without execution approval: renew only', () => {
@@ -91,6 +97,40 @@ describe('planActions mirrors main preconditions', () => {
       const actions = planActions(plan(status, { approved: true }))
       expect(actions).toMatchObject({ canApprove: false, canReject: false, canStart: false, canRenew: false, canEditAssignments: false })
     }
+  })
+})
+
+describe('execution capability and start feedback', () => {
+  const result = {
+    started: true,
+    workflow: { status: 'executing' } as Workflow,
+    readyTaskIds: ['task-1', 'task-2'],
+    blockedTaskIds: ['task-3'],
+    dispatchEnabled: true,
+    dispatchedCount: 0,
+    note: 'Execution started: optimistic legacy copy',
+  } satisfies WorkflowStartExecutionResult
+
+  it('warns when dispatch is disabled even if the result has optimistic copy or a conflicting count', () => {
+    const notice = executionStartNotice({ ...result, dispatchEnabled: false, dispatchedCount: 1 })
+    expect(notice).toMatchObject({ tone: 'warn' })
+    expect(notice.text).toContain('Execution readiness confirmed.')
+    expect(notice.text).toContain('2 ready, 1 blocked.')
+    expect(notice.text).not.toContain('Execution started')
+  })
+
+  it('reports confirmation without dispatch and only celebrates a positive authoritative dispatch count', () => {
+    expect(executionStartNotice(result)).toMatchObject({ tone: 'info', text: expect.stringContaining('No tasks dispatched yet.') })
+    expect(executionStartNotice({ ...result, dispatchedCount: 1 }))
+      .toMatchObject({ tone: 'good', text: expect.stringContaining('1 task dispatched.') })
+  })
+
+  it('preserves assignment refusal and distinguishes unavailable from unknown in the board capability', () => {
+    expect(executionStartNotice({ started: false, reason: 'unassigned_tasks', dispatchEnabled: true, unassignedTasks: [] }))
+      .toMatchObject({ tone: 'warn', text: expect.stringContaining('Assign every remaining task') })
+    expect(dispatchStatus(false, false)).toMatchObject({ tone: 'warn', text: expect.stringContaining('unavailable') })
+    expect(dispatchStatus(undefined, false)).toMatchObject({ tone: 'info', text: expect.stringContaining('unknown') })
+    expect(dispatchStatus(true, false)).toMatchObject({ tone: 'info', text: expect.stringContaining('enabled') })
   })
 })
 
@@ -180,6 +220,27 @@ describe('mergeActions', () => {
     for (const status of ['consumed', 'rejected', 'mystery']) {
       expect(mergeActions(READY, merge(status))).toMatchObject({ canApprove: false, canExecute: false, canReject: false })
     }
-    expect(mergeActions(READY, merge('consumed', { mergeCommitSha: 'f'.repeat(40) })).explanation).toContain('ffffffffffff')
+    expect(mergeActions(READY, merge('consumed', { mergeCommitSha: 'f'.repeat(40) })))
+      .toMatchObject({ label: 'Merged', tone: 'good', explanation: expect.stringContaining('ffffffffffff') })
+  })
+
+  it('keeps closed approval or integration labels unconfirmed without valid merge evidence on the record', () => {
+    for (const status of ['consumed', 'merged']) {
+      for (const mergeCommitSha of [null, '', 'placeholder', '0'.repeat(40)]) {
+        const result = mergeActions(READY, merge(status, { mergeCommitSha }))
+        expect(result).toMatchObject({ label: 'Merge outcome unconfirmed', tone: 'warn', confirmedMerged: false })
+      }
+    }
+    const oldMerge = normalizeMerge({ approval: merge('consumed'), result: { mergeSha: 'a'.repeat(40) } })
+    expect(oldMerge?.mergeCommitSha).toBeNull()
+  })
+
+  it('respects explicit execution refusals and requires a commit on explicit success', () => {
+    expect(mergeExecutionNotice({ status: 'refused', reason: 'The target branch changed.', mergeSha: 'a'.repeat(40) }))
+      .toEqual({ tone: 'warn', text: 'Merge refused. The target branch changed.' })
+    expect(mergeExecutionNotice({ status: 'merged' })).toMatchObject({ tone: 'warn' })
+    expect(mergeExecutionNotice({ mergeSha: 'a'.repeat(40) })).toMatchObject({ tone: 'warn' })
+    expect(mergeExecutionNotice({ status: 'merged', mergeSha: 'a'.repeat(40) }))
+      .toEqual({ tone: 'good', text: 'Merged at commit aaaaaaaaaaaa.' })
   })
 })

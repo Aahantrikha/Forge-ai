@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import type { AgentToolActivity } from '../shared/agent'
 import {
   ChevronDownIcon,
@@ -16,6 +16,7 @@ interface AgentActivityCardProps {
 
 export function AgentActivityCard({ activity }: AgentActivityCardProps) {
   const [expanded, setExpanded] = useState(false)
+  const detailsId = `agent-activity-details-${useId()}`
 
   const getToolIcon = () => {
     switch (activity.toolType) {
@@ -36,27 +37,41 @@ export function AgentActivityCard({ activity }: AgentActivityCardProps) {
   }
 
   const hasDetails = Boolean(activity.detail || activity.error)
+  const headerContent = (
+    <>
+      <span className="activity-icon-wrap">{getToolIcon()}</span>
+      <span className="activity-title">{activity.title}</span>
+      <span className={`activity-status-badge ${activity.status}`}>
+        {activity.status === 'running' && <span className="activity-spinner" />}
+        {activity.status}
+      </span>
+      {hasDetails ? (
+        <span className="activity-chevron">
+          {expanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+        </span>
+      ) : null}
+    </>
+  )
 
   return (
     <div className={`agent-activity-item ${activity.status}`}>
-      <div
-        className={`agent-activity-header${hasDetails ? ' clickable' : ''}`}
-        onClick={() => hasDetails && setExpanded(!expanded)}
-      >
-        <span className="activity-icon-wrap">{getToolIcon()}</span>
-        <span className="activity-title">{activity.title}</span>
-        <span className={`activity-status-badge ${activity.status}`}>
-          {activity.status === 'running' && <span className="activity-spinner" />}
-          {activity.status}
-        </span>
-        {hasDetails && (
-          <span className="activity-chevron">
-            {expanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
-          </span>
-        )}
-      </div>
-      {expanded && hasDetails && (
-        <div className="activity-details">
+      {hasDetails ? (
+        <button
+          type="button"
+          className="agent-activity-header clickable"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {headerContent}
+        </button>
+      ) : (
+        <div className="agent-activity-header">
+          {headerContent}
+        </div>
+      )}
+      {hasDetails && (
+        <div id={detailsId} className="activity-details" hidden={!expanded}>
           {activity.detail && (
             <pre className="activity-code">
               <code>{activity.detail}</code>

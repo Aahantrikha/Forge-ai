@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useId, useEffect, useMemo, useState } from 'react'
 import type { AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAction, useAsyncData } from '../../app/forge-events'
@@ -7,6 +7,7 @@ import { toUiError, type UiError } from '../../app/view-models/errors'
 import { formatDuration, formatTimestamp, profileRef, shortHash } from '../../app/view-models/format'
 import {
   assignmentState,
+  executionStartNotice,
   planActions,
   policyToForm,
   validatePolicyForm,
@@ -25,7 +26,7 @@ import type {
 } from '../../shared/domain'
 import { Empty, ErrorBanner, KeyValue, Loading, ReasonForm, Section, StatusPill } from '../../components/agents/Common'
 
-type Notice = { tone: 'good' | 'warn'; text: string } | null
+type Notice = ReturnType<typeof executionStartNotice> | null
 
 export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
   const { workflowId } = nav.selection
@@ -36,8 +37,15 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
   const action = useAction()
   const [notice, setNotice] = useState<Notice>(null)
   const [rejecting, setRejecting] = useState(false)
-  const [unassigned, setUnassigned] = useState<Array<{ taskId: string; title: string | null }> | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [assignmentFocus, setAssignmentFocus] = useState<string | null>(null)
+  const assignmentIdPrefix = useId()
+
+  useEffect(() => {
+    if (!assignmentFocus) return
+    document.getElementById(`${assignmentIdPrefix}-${assignmentFocus}`)?.focus()
+    setAssignmentFocus(null)
+  }, [assignmentFocus, assignmentIdPrefix])
 
   if (!workflowId) return <Empty>Select a workflow on the Projects tab to review its plan.</Empty>
   if (plan.error && !plan.data) return <ErrorBanner error={plan.error} />
@@ -46,14 +54,20 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
   const actions = planActions(model)
   const titleOf = new Map(model.tasks.map((task) => [task.id, task.title]))
   const ownership = new Map(model.assignments.map((item) => [item.taskId, item]))
+  const unassigned = model.unassignedTaskIds
+  const confirmLabel = model.dispatchEnabled === false ? 'Confirm execution readiness…' : 'Confirm and start execution…'
+  const focusAssignment = (taskId: string) => {
+    setExpanded(taskId)
+    setAssignmentFocus(taskId)
+  }
 
   const approve = () =>
     void action.run('approve', async () => {
       const result = await forgeClient.approvePlan(model.workflow.id, model.planFingerprint)
       setNotice(
         result.approved === true
-          ? { tone: 'good', text: `Plan approved (fingerprint ${shortHash(result.planFingerprint)}). Execution has not started.` }
-          : { tone: 'warn', text: 'Approval was declined in the confirmation dialog. Nothing was recorded.' }
+          ? { tone: 'good', text: 'Plan approval recorded.' }
+          : { tone: 'warn', text: 'Plan approval was declined.' }
       )
       plan.reload()
     })
@@ -69,15 +83,7 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
   const start = () =>
     void action.run('start', async () => {
       const result = await forgeClient.startExecution(model.workflow.id)
-      if (result.started === true) {
-        setUnassigned(null)
-        setNotice({ tone: 'good', text: `Execution started: ${result.readyTaskIds.length} ready, ${result.blockedTaskIds.length} blocked. ${result.note}` })
-      } else if (result.reason === 'unassigned_tasks') {
-        setUnassigned(result.unassignedTasks)
-        setNotice({ tone: 'warn', text: 'Execution was refused: every task needs an active assignment.' })
-      } else {
-        setNotice({ tone: 'warn', text: 'Start was declined in the confirmation dialog.' })
-      }
+      setNotice(executionStartNotice(result))
       plan.reload()
     })
 
@@ -98,15 +104,19 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
         title="Plan"
         actions={
           <>
-            <button type="button" className="btn btn-primary btn-sm" disabled={!actions.canApprove || !!action.busy} onClick={approve}>
-              Approve plan…
-            </button>
+            {actions.canApprove ? (
+              <button type="button" className="btn btn-primary btn-sm" disabled={!!action.busy} onClick={approve}>
+                Approve plan…
+              </button>
+            ) : null}
             <button type="button" className="btn btn-sm" disabled={!actions.canReject || !!action.busy} onClick={() => setRejecting(true)}>
               Reject…
             </button>
-            <button type="button" className="btn btn-sm" disabled={!actions.canStart || !!action.busy} onClick={start}>
-              Start execution…
-            </button>
+            {model.workflow.status === 'awaiting_approval' && model.approved ? (
+              <button type="button" className="btn btn-primary btn-sm" disabled={!actions.canStart || !!action.busy} onClick={start}>
+                {confirmLabel}
+              </button>
+            ) : null}
             {actions.canRenew ? (
               <button type="button" className="btn btn-sm" disabled={!!action.busy} onClick={renew}>
                 Renew execution approval…
@@ -118,14 +128,16 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
         <p className="ag-goal">{model.goal}</p>
         <KeyValue
           items={[
-            ['Workflow', <StatusPill key="s" status={model.workflow.status} />],
+            ['Workflow', model.dispatchEnabled === false && model.workflow.status === 'executing'
+              ? <StatusPill key="s" status="execution confirmed" />
+              : <StatusPill key="s" status={model.workflow.status} />],
             ['Plan fingerprint', <span key="f" className="ag-mono" title={model.planFingerprint}>{shortHash(model.planFingerprint)}</span>],
             ['Plan version', String(model.version)],
             [
               'Plan approval',
               model.approval ? (
                 <span key="a">
-                  <StatusPill status={model.approval.status} /> {model.approval.current ? 'current' : 'NOT current (plan changed)'}
+                  <StatusPill status={model.approval.status} /> {model.approval.current ? 'current' : 'needs a new approval'}
                   {model.approval.decidedBy ? ` · by ${model.approval.decidedBy}` : ''} {model.approval.decidedAt ? `· ${formatTimestamp(model.approval.decidedAt)}` : ''}
                 </span>
               ) : (
@@ -137,8 +149,12 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
           ]}
         />
         <div className="ag-gate">{actions.gate}</div>
-        <p className="ag-muted ag-small">Approve, start and renew open a native confirmation dialog in Forge's main process; this screen only requests it.</p>
-        {notice ? <div className={`ag-notice ag-tone-${notice.tone}`}>{notice.text}</div> : null}
+        {notice ? <div className={`ag-notice ag-tone-${notice.tone}`} role="status">{notice.text}</div> : null}
+        {model.executionApproved ? (
+          <div className="ag-actions">
+            <button type="button" className="btn btn-sm" onClick={() => nav.go('board')}>Open Execution board</button>
+          </div>
+        ) : null}
         <ErrorBanner error={action.error} onDismiss={() => action.setError(null)} />
         <ErrorBanner error={plan.error} />
         {rejecting ? (
@@ -153,14 +169,14 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
             onCancel={() => setRejecting(false)}
           />
         ) : null}
-        {unassigned && unassigned.length > 0 ? (
+        {actions.canEditAssignments && unassigned.length > 0 ? (
           <div className="ag-callout-warn">
-            <div className="ag-strong">Unassigned tasks (assign each before starting):</div>
+            <div className="ag-strong">{unassigned.length} {unassigned.length === 1 ? 'unassigned task' : 'unassigned tasks'}</div>
             <ul className="ag-bullets">
-              {unassigned.map((item) => (
-                <li key={item.taskId}>
-                  <button type="button" className="ag-link" onClick={() => setExpanded(item.taskId)}>
-                    {item.title ?? titleOf.get(item.taskId) ?? item.taskId}
+              {unassigned.map((taskId) => (
+                <li key={taskId}>
+                  <button type="button" className="ag-link" onClick={() => focusAssignment(taskId)}>
+                    Assign {titleOf.get(taskId) ?? taskId}
                   </button>
                 </li>
               ))}
@@ -203,6 +219,7 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
                     depsLabel={task.dependencies.map((dep) => titleOf.get(dep) ?? dep).join(', ') || '—'}
                     state={state}
                     canEdit={actions.canEditAssignments}
+                    assignmentId={`${assignmentIdPrefix}-${task.id}`}
                     profiles={profiles.data ?? []}
                     profilesError={profiles.error}
                     onChanged={() => plan.reload()}
@@ -264,6 +281,7 @@ function TaskRows({
   depsLabel,
   state,
   canEdit,
+  assignmentId,
   profiles,
   profilesError,
   onChanged,
@@ -275,6 +293,7 @@ function TaskRows({
   depsLabel: string
   state: ReturnType<typeof assignmentState>
   canEdit: boolean
+  assignmentId: string
   profiles: AgentProfile[]
   profilesError: UiError | null
   onChanged: () => void
@@ -347,7 +366,9 @@ function TaskRows({
                   Open task detail
                 </button>
               </div>
-              <AssignmentPanel task={task} assigned={state.kind === 'assigned'} canEdit={canEdit} profiles={profiles} profilesError={profilesError} onChanged={onChanged} />
+              <div id={assignmentId} tabIndex={-1} aria-label={`Assignment for ${task.title}`}>
+                <AssignmentPanel task={task} assigned={state.kind === 'assigned'} canEdit={canEdit} profiles={profiles} profilesError={profilesError} onChanged={onChanged} />
+              </div>
             </div>
           </td>
         </tr>

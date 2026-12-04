@@ -90,6 +90,26 @@ describe('repositories', () => {
     })
   })
 
+  it('pages workflow messages newest-first by stable rowid without losing same-timestamp messages', () => {
+    withSeededContext(({ repositories, workflow, agent }) => {
+      const created = Array.from({ length: 56 }, (_, index) => repositories.messages.create({
+        workflowId: workflow.id,
+        senderId: agent.id,
+        type: 'status',
+        content: `message-${index}`,
+      }))
+
+      const newest = repositories.messages.listWorkflowPage(workflow.id)
+      expect(newest.messages.map((message) => message.id)).toEqual(created.slice(6).map((message) => message.id))
+      expect(newest.hasMore).toBe(true)
+      expect(newest.nextCursor).not.toBeNull()
+
+      const older = repositories.messages.listWorkflowPage(workflow.id, newest.nextCursor!)
+      expect(older.messages.map((message) => message.id)).toEqual(created.slice(0, 6).map((message) => message.id))
+      expect(older).toMatchObject({ nextCursor: null, hasMore: false })
+    })
+  })
+
   it('stores artifacts and guards approval decisions by payload hash', () => {
     withSeededContext(({ repositories, workflow, task, agent }) => {
       const artifact = repositories.artifacts.create({

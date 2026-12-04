@@ -1,5 +1,29 @@
+import { useEffect, useState } from 'react'
+import { forgeApi } from '../shared/bridge'
 import type { WorkspaceInfo } from '../shared/workspace'
 import { ForgeMark, SidebarToggleIcon } from './icons'
+
+/** App version from the existing app:get-info channel; null outside Electron or on failure. */
+function useAppVersion(): string | null {
+  const [version, setVersion] = useState<string | null>(null)
+  useEffect(() => {
+    const api = forgeApi?.app
+    if (!api) return
+    let active = true
+    api.getInfo().then(
+      (info) => {
+        if (active && typeof info?.version === 'string' && info.version) setVersion(info.version)
+      },
+      () => {
+        // Badge simply stays hidden; Settings surfaces runtime-info errors.
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [])
+  return version
+}
 
 interface TitleBarProps {
   sidebarOpen: boolean
@@ -10,7 +34,7 @@ interface TitleBarProps {
 }
 
 /**
- * Top header bar: sidebar toggle, branding, milestone stage, and active workspace/file.
+ * Top header bar: sidebar toggle, branding, app version, and active workspace/file.
  * Native window controls are handled by the OS window frame.
  */
 export function TitleBar({
@@ -20,6 +44,7 @@ export function TitleBar({
   isDirty,
   onToggleSidebar,
 }: TitleBarProps) {
+  const version = useAppVersion()
   return (
     <header className="titlebar">
       <div className="titlebar-left">
@@ -36,7 +61,11 @@ export function TitleBar({
           <ForgeMark size={13} />
         </span>
         <span className="brand-name">Forge AI</span>
-        <span className="brand-stage">Milestone 2</span>
+        {version ? (
+          <span className="brand-stage" title={`Forge AI version ${version}`}>
+            v{version}
+          </span>
+        ) : null}
         {workspace ? (
           <span className="titlebar-workspace-chip" title={workspace.path}>
             {workspace.name}

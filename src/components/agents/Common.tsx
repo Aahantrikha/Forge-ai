@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { isNotAvailable, type UiError } from '../../app/view-models/errors'
-import { paginate, needsPaging, DEFAULT_PAGE_SIZE } from '../../app/view-models/paging'
+import { paginate, needsPaging, pageAfterGrowth, DEFAULT_PAGE_SIZE } from '../../app/view-models/paging'
 
 /** Shows an IPC / validation error verbatim (code + message). Never hidden. */
 export function ErrorBanner({ error, onDismiss }: { error: UiError | null; onDismiss?: () => void }) {
@@ -29,7 +29,7 @@ export function NotAvailable({ what }: { what: string }) {
 }
 
 export function Loading({ label = 'Loading…' }: { label?: string }) {
-  return <div className="ag-muted">{label}</div>
+  return <div className="ag-muted" role="status" aria-live="polite">{label}</div>
 }
 
 export function Empty({ children }: { children: ReactNode }) {
@@ -160,12 +160,22 @@ export function PagedList<T>({
   items,
   render,
   pageSize = DEFAULT_PAGE_SIZE,
+  followLatest = false,
 }: {
   items: readonly T[]
   render: (items: T[]) => ReactNode
   pageSize?: number
+  followLatest?: boolean
 }) {
   const [page, setPage] = useState(0)
+  const previousCount = useRef(items.length)
+  useLayoutEffect(() => {
+    const previous = previousCount.current
+    previousCount.current = items.length
+    if (followLatest && items.length > previous) {
+      setPage((current) => pageAfterGrowth(current, previous, items.length, pageSize))
+    }
+  }, [followLatest, items.length, pageSize])
   if (!needsPaging(items.length)) return <>{render([...items])}</>
   const current = paginate(items, page, pageSize)
   return (

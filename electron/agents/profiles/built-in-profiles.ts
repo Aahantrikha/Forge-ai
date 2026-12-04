@@ -58,6 +58,11 @@ export function definitionFromRoleProfile(role: RoleProfile): AgentProfileDefini
     const mapped = LEGACY_TOOL_MAP[tool]
     if (mapped) tools.add(mapped)
   }
+  // Worker communication is a Forge-owned capability. The runtime binds the
+  // sender and task from its authenticated execution ticket; profiles may
+  // still be narrowed by omitting it from a stored custom profile.
+  tools.add('send_message')
+  tools.add('read_messages')
   const writableGlobs = [...role.filesystemPermissions.writableOwnership]
   const readOnly = writableGlobs.length === 0 && ![...tools].some((tool) => PROFILE_WRITE_TOOLS.includes(tool))
   return parseAgentProfileDefinition({

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Agent, ExecutionJobView, StructuredCommand, ToolName } from '../../src/shared/domain'
+import { ReadAgentMessagesToolArgsSchema, SendAgentMessageToolArgsSchema, type Agent, type AgentMessage, type ExecutionJobView, type StructuredCommand, type ToolName } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { Repositories } from '../persistence/repositories'
 import { PathGuard, PathGuardError } from '../security/path-guard'
@@ -18,7 +18,7 @@ const MAX_SEARCH_RESULTS = 100
 const MAX_COMMAND_OUTPUT = 16 * 1024
 const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules'])
 
-const TOOL_NAME_MAP: Record<ForgeToolName, ToolName> = {
+const TOOL_NAME_MAP: Partial<Record<ForgeToolName, ToolName>> = {
   read_file: 'read_file',
   list_directory: 'list_directory',
   search_codebase: 'search_codebase',
@@ -42,7 +42,7 @@ export interface ForgeToolExecutorOptions {
    * `dispatch` is REQUIRED (review R-3): it lets the executor recognise an
    * agent bound to a dispatch attempt, whose missing narrowing entry fails CLOSED.
    */
-  repositories: Pick<Repositories, 'agents' | 'worktrees'> & { dispatch: Pick<Repositories['dispatch'], 'getByAgentId'> }
+  repositories: Pick<Repositories, 'agents' | 'worktrees' | 'messages' | 'tasks'> & { dispatch: Pick<Repositories['dispatch'], 'getByAgentId'> }
   toolRegistry?: ToolRegistry
   /** Late-bound so the composition root can wire AgentRuntime after construction. */
   getCommandRunner: () => CommandRunner | null
@@ -50,6 +50,8 @@ export interface ForgeToolExecutorOptions {
   narrowing?: AgentToolNarrowingRegistry
   /** Where profile / scope refusals are published. Defaults to the process-wide channel. */
   refusals?: ToolRefusalChannel
+  /** Best-effort event publication after the message is durably recorded. */
+  onMessageCreated?: (message: AgentMessage) => void
 }
 
 /** Why a worker's Forge tool call was refused by profile or scope enforcement. */
@@ -310,7 +312,7 @@ export function normalizeRelativePath(input: string): string {
 export function isProtectedPath(relativePath: string): boolean {
   const segments = relativePath.split(/[\\/]+/).filter(Boolean)
   if (segments.some((segment) => segment.toLowerCase() === '.git')) return true
-  const base = (segments.at(-1) ?? '').toLowerCase()
+  const base = (segments[segments.length - 1] ?? '').toLowerCase()
   if (/^\.env($|\.)/.test(base) && !base.endsWith('.example')) return true
   if (/\.(pem|key|pfx|p12|keystore)$/.test(base)) return true
   if (/^id_(rsa|dsa|ecdsa|ed25519)$/.test(base)) return true
@@ -343,7 +345,7 @@ export class ForgeToolExecutor {
     const args = rawArgs as Record<string, unknown>
     const scope = this.resolveScope(binding)
     try {
-      return await this.dispatchTool(tool, args, scope)
+      return await this.dispatchTool(tool, args, scope, binding)
     } catch (error) {
       const kind = scope.agent ? refusalKindOf(error) : null
       if (scope.agent && kind) {
@@ -360,7 +362,7 @@ export class ForgeToolExecutor {
     }
   }
 
-  private async dispatchTool(tool: ForgeToolName, args: Record<string, unknown>, scope: Scope): Promise<string> {
+  private async dispatchTool(tool: ForgeToolName, args: Record<string, unknown>, scope: Scope, binding: SessionBinding): Promise<string> {
     if (scope.agent) this.assertProfileAllows(scope.agent, tool)
     if (scope.agent && SIDE_EFFECT_TOOLS.has(tool)) this.assertWorktreeRoot(scope.agent, scope.root)
 
@@ -377,7 +379,77 @@ export class ForgeToolExecutor {
         return this.editFile(scope, args)
       case 'run_command':
         return this.runCommand(scope, args)
+      case 'send_message':
+        return this.sendMessage(scope, args, binding)
+      case 'read_messages':
+        return this.readMessages(scope, args, binding)
     }
+  }
+
+  private sendMessage(scope: Scope, args: Record<string, unknown>, binding: SessionBinding): string {
+    const parsed = SendAgentMessageToolArgsSchema.safeParse(args)
+    if (!parsed.success) throw invalid('Message fields are invalid or exceed the allowed length.')
+    const sender = scope.agent
+    if (!sender || binding.agentId !== sender.id || binding.workflowId !== sender.workflowId) {
+      throw denied('Only the authenticated worker session may send an agent message.')
+    }
+    const taskId = binding.taskId ?? sender.assignedTaskId
+    if (binding.taskId && sender.assignedTaskId !== binding.taskId) {
+      throw denied('Worker session does not own the selected task.')
+    }
+    if (taskId) {
+      const task = this.options.repositories.tasks.getById(taskId)
+      if (!task || task.workflowId !== sender.workflowId) throw denied('Worker task is outside its workflow.')
+    }
+    const { receiverId, type, content, correlationId } = parsed.data
+    if (receiverId) {
+      const receiver = this.options.repositories.agents.getById(receiverId)
+      if (!receiver || receiver.workflowId !== sender.workflowId || receiver.id === sender.id) {
+        throw denied('Receiver must be another agent in the same workflow.')
+      }
+      if (receiver.status === 'completed' || receiver.status === 'failed' || receiver.status === 'terminated') {
+        throw denied('Receiver is terminal and cannot read a direct message.')
+      }
+      if (this.options.repositories.messages.isInboxClosed(receiver.id)) {
+        throw denied('Receiver has finished its inbox and cannot read a direct message.')
+      }
+    }
+    const message = this.options.repositories.messages.create({
+      workflowId: sender.workflowId,
+      senderId: sender.id,
+      receiverId: receiverId ?? null,
+      type,
+      // Preserve the originating task for the human timeline; broadcasts are
+      // made workflow-visible by the inbox query, regardless of this task ID.
+      taskId,
+      content,
+      correlationId: correlationId ?? null,
+    })
+    try {
+      this.options.onMessageCreated?.(message)
+    } catch {
+      // Persisted communication is authoritative; an event subscriber cannot undo it.
+    }
+    return `Message recorded (${message.id}).`
+  }
+
+  private readMessages(scope: Scope, args: Record<string, unknown>, binding: SessionBinding): string {
+    const parsed = ReadAgentMessagesToolArgsSchema.safeParse(args)
+    if (!parsed.success) throw invalid('Message read arguments are invalid.')
+    const agent = scope.agent
+    if (!agent || binding.agentId !== agent.id || binding.workflowId !== agent.workflowId) {
+      throw denied('Only the authenticated worker session may read agent messages.')
+    }
+    const taskId = binding.taskId ?? agent.assignedTaskId
+    if (binding.taskId && agent.assignedTaskId !== binding.taskId) {
+      throw denied('Worker session does not own the selected task.')
+    }
+    if (taskId) {
+      const task = this.options.repositories.tasks.getById(taskId)
+      if (!task || task.workflowId !== agent.workflowId) throw denied('Worker task is outside its workflow.')
+    }
+    const page = this.options.repositories.messages.listVisiblePage(agent.id, agent.workflowId, parsed.data.cursor ?? 0)
+    return JSON.stringify(page)
   }
 
   private resolveScope(binding: SessionBinding): Scope {
@@ -431,6 +503,7 @@ export class ForgeToolExecutor {
   private authorize(scope: Scope, tool: ForgeToolName, input: string): { resolved: string; relative: string } {
     if (!scope.agent) return this.authorizePath(scope, tool, input)
     try {
+      if (!TOOL_NAME_MAP[tool]) throw denied('Tool does not authorize a filesystem path.')
       return this.authorizePath(scope, tool, input)
     } catch (error) {
       // Every worker path refusal is a classified, published scope refusal.
@@ -455,7 +528,9 @@ export class ForgeToolExecutor {
         ...scope.agent,
         filesystemPermissions: { ...scope.agent.filesystemPermissions, roots: [guard.getRoot()] },
       }
-      resolved = this.toolRegistry.authorize(agent, TOOL_NAME_MAP[tool], candidate) ?? ''
+      const permission = TOOL_NAME_MAP[tool]
+      if (!permission) throw denied('Tool does not authorize a filesystem path.')
+      resolved = this.toolRegistry.authorize(agent, permission, candidate) ?? ''
       if (!resolved) throw denied('Path could not be authorized.')
     } else {
       try {
@@ -519,9 +594,7 @@ export class ForgeToolExecutor {
 
   private readFile(scope: Scope, args: Record<string, unknown>): string {
     const { resolved, relative } = this.authorize(scope, 'read_file', stringArg(args, 'path'))
-    const stats = this.statExisting(resolved)
-    if (!stats.isFile()) throw invalid('Path is not a file.')
-    const fd = fs.openSync(resolved, 'r')
+    const { fd, stats } = openSingleLinkFile(new PathGuard(scope.root).getRoot(), resolved)
     try {
       const buffer = Buffer.alloc(Math.min(stats.size, MAX_READ_BYTES))
       const read = fs.readSync(fd, buffer, 0, buffer.length, 0)
@@ -579,13 +652,18 @@ export class ForgeToolExecutor {
         if (isProtectedPath(relative)) continue
         scanned += 1
         let text: string
+        let fd: number | undefined
         try {
-          if (fs.statSync(full).size > MAX_SEARCH_FILE_BYTES) continue
-          const buffer = fs.readFileSync(full)
+          const opened = openSingleLinkFile(guard.getRoot(), full)
+          fd = opened.fd
+          if (opened.stats.size > MAX_SEARCH_FILE_BYTES) continue
+          const buffer = fs.readFileSync(fd)
           if (buffer.subarray(0, 8_192).includes(0)) continue
           text = buffer.toString('utf8')
         } catch {
           continue
+        } finally {
+          if (fd !== undefined) fs.closeSync(fd)
         }
         const lines = text.split('\n')
         for (let index = 0; index < lines.length && results.length < MAX_SEARCH_RESULTS; index += 1) {
@@ -619,7 +697,7 @@ export class ForgeToolExecutor {
     if (stats.size > MAX_WRITE_BYTES) throw invalid('File is too large to edit.')
     // Do not read (and disclose to the model) a file that also exists under another name.
     if (stats.nlink > 1) throw denied('Target has multiple hard links; refusing to edit it.')
-    const current = readSingleLinkFile(resolved)
+    const current = readSingleLinkFile(new PathGuard(scope.root).getRoot(), resolved)
     const first = current.indexOf(oldText)
     if (first < 0) throw new ForgeErrorImpl('CONFLICT', '"oldText" was not found in the file.')
     if (current.indexOf(oldText, first + 1) >= 0) {
@@ -737,13 +815,55 @@ export class ForgeToolExecutor {
 }
 
 /** Reads a file through one handle, refusing it if it has more than one hard link. */
-function readSingleLinkFile(resolved: string): string {
-  const fd = fs.openSync(resolved, 'r')
+function readSingleLinkFile(root: string, resolved: string): string {
+  const { fd } = openSingleLinkFile(root, resolved)
   try {
-    if (fs.fstatSync(fd).nlink !== 1) throw denied('Target has multiple hard links; refusing to edit it.')
     return fs.readFileSync(fd, 'utf8')
   } finally {
     fs.closeSync(fd)
+  }
+}
+
+function isWithinDirectory(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate)
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
+}
+
+/**
+ * The authorization check happens before opening a path, so a concurrent
+ * process could replace a checked path with an outside symlink in between.
+ * Verify the canonical target after opening and compare its file identity to
+ * the open descriptor. If the pathname changed again after verification,
+ * reads still use the already-open descriptor to the verified file object.
+ * Reject every multi-link file because NTFS aliases can cross the workspace
+ * boundary even when the canonical pathname is inside it.
+ */
+function openSingleLinkFile(root: string, resolved: string): { fd: number; stats: fs.Stats } {
+  const fd = fs.openSync(resolved, 'r')
+  try {
+    const stats = fs.fstatSync(fd)
+    if (!stats.isFile()) throw invalid('Path is not a file.')
+    if (stats.nlink !== 1) throw denied('Target has multiple hard links; refusing to read it.')
+    let canonicalRoot: string
+    let canonicalTarget: string
+    let pathStats: fs.Stats
+    try {
+      canonicalRoot = fs.realpathSync.native(root)
+      canonicalTarget = fs.realpathSync.native(resolved)
+      pathStats = fs.statSync(canonicalTarget)
+    } catch {
+      throw denied('File changed while it was being opened; refusing to read it.')
+    }
+    if (!isWithinDirectory(canonicalRoot, canonicalTarget)) {
+      throw denied('Target resolves outside the authorized workspace.')
+    }
+    if (stats.dev !== pathStats.dev || stats.ino !== pathStats.ino) {
+      throw denied('File changed while it was being opened; refusing to read it.')
+    }
+    return { fd, stats }
+  } catch (error) {
+    fs.closeSync(fd)
+    throw error
   }
 }
 

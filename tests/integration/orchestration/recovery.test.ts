@@ -161,4 +161,36 @@ describe('startup recovery after a simulated crash (temp DB file, close + reopen
     expect(report.abandonedAttempts).toEqual([])
     expect(h.task('a').status).toBe('running')
   })
+
+  it('recovers a stale concurrent attempt while preserving its live sibling lease', async () => {
+    const dir = tempDir()
+    const h = makeHarness({ dbDir: dir })
+    h.addTask({ id: 'stale-sibling', maxAttempts: 3, fileOwnership: ['stale.ts'] })
+    h.addTask({ id: 'live-sibling', maxAttempts: 3, fileOwnership: ['live.ts'] })
+    h.approveAndStart()
+    h.context.repositories.tasks.transitionStatus('stale-sibling', 'pending', 'ready')
+    h.context.repositories.tasks.transitionStatus('live-sibling', 'pending', 'ready')
+    const ledger = new DispatchLedger({ database: h.context.database, repositories: h.context.repositories, clock: h.clock })
+    const stale = ledger.claim({ taskId: 'stale-sibling', attempt: 1, assignment: assignment(), leaseOwner: 'crashed-worker' })
+    const live = ledger.claim({ taskId: 'live-sibling', attempt: 1, assignment: assignment(), leaseOwner: 'live-worker' })
+    expect(stale.created).toBe(true)
+    expect(live.created).toBe(true)
+
+    const report = new RecoveryManager({
+      database: h.context.database,
+      repositories: h.context.repositories,
+      clock: h.clock,
+      isOwnerAlive: (owner) => owner === 'live-worker',
+    }).recover()
+
+    expect(report.abandonedAttempts).toEqual([stale.attempt!.id])
+    expect(report.retriedTasks).toEqual(['stale-sibling'])
+    expect(report.workflowsRecomputed).toEqual([h.workflowId])
+    expect(h.context.repositories.dispatch.getById(stale.attempt!.id)?.state).toBe('abandoned')
+    expect(h.context.repositories.dispatch.getById(live.attempt!.id)?.state).toBe('claimed')
+    expect(h.context.repositories.dispatch.listActive().map((attempt) => attempt.id)).toEqual([live.attempt!.id])
+    expect(h.task('stale-sibling')).toMatchObject({ status: 'ready', attemptCount: 1 })
+    expect(h.task('live-sibling').status).toBe('running')
+    expect(h.context.repositories.workflows.getById(h.workflowId)?.status).toBe('executing')
+  })
 })

@@ -1,71 +1,65 @@
 # Forge AI
 
-Local-first desktop AI software engineering platform. Forge AI turns a natural-language
-objective into a supervised workflow where specialized agents plan, implement, test and
-review code in isolated Git worktrees, with the developer approving material actions.
-Zero-cost models are the default; paid providers are opt-in.
+Forge AI is a local-first Windows desktop app for planning and supervising AI-assisted software work. It turns a project goal into a reviewed plan, assigns tasks to configured agent profiles, executes work in Git worktrees, and records verification and integration evidence.
 
-Stack: Electron + React + TypeScript (Vite).
+## Current delivery
 
-## Status — M3 agent runtime complete, M4 local execution next
+This branch contains a materially functional supervised MVP: project registration and planning; plan review and approval; agent profiles and task assignment; workflow controls and execution; task activity, logs, diffs, verification results, integration review, and merge approvals. The UI uses the typed Forge IPC bridge to reach main-process services. A control whose backend capability is unavailable is surfaced as unavailable rather than simulated.
 
-The current release is the working single-agent baseline plus the new foundation:
+Chat is read-only. Planner execution rejects tool attempts. Worker file and command operations use Forge-owned policy checks. Merge approval is bound to the reviewed source and target revisions and diff. These are application-level controls, not an OS sandbox. Credential redaction is pattern-based defense in depth.
 
-- **Desktop shell & security foundation**: context isolation, sandboxing, no renderer
-  Node access, build-time CSP, native menu, navigation/popup guards, and a typed IPC
-  whitelist (`src/shared/ipc.ts`, `electron/preload.ts`) with no raw `ipcRenderer`.
-- **Workspace & project management**: directory picker, bounded file tree, live
-  filesystem watching, recent workspaces, in-app file editing and saving.
-- **OpenCode integration**: provider-level `AgentAdapter`, local engine lifecycle, real
-  SSE streaming, tool activity events, free-model prioritization and cancellation.
-- **Persistence & coordination foundation**: Zod domain schemas, SQLite with versioned
-  migrations and 12 repositories, a durable typed event bus, structured logging and
-  validated IPC arguments (`src/shared/domain`, `electron/persistence`,
-  `electron/coordination`, `electron/ipc/validation.ts`).
-- **Model gateway**: provider-neutral `ProviderAdapter` registry and `ModelGateway` with
-  independent persisted sessions, real OpenCode streaming/cancel, timeout/retry, token
-  usage accounting, enriched events and typed model IPC (`electron/models`).
-- **Agent runtime**: validated role profiles, dynamic role manifests, `AgentFactory`,
-  `AgentRegistry`, `AgentRuntime`, scoped `ToolRegistry`, `PathGuard`, lifecycle/heartbeat
-  sweeps, concurrency/recursion/token budgets and typed agent IPC (`electron/agents`,
-  `electron/security`).
+The live pipeline test has completed a two-task project through planning, execution, review and merge using OpenCode. Independent acceptance of the installed Windows application is tracked in [the release checkpoint](docs/release-readiness/PRODUCTION_READINESS_CHECKPOINT.md).
 
-The platform transformation is planned in milestones M0–M8 in `IMPLEMENTATION_PLAN.md`:
-M0 audit (complete) → M1 persistence/foundation (complete) → M2 model gateway (complete) → M3 agent runtime (complete) →
-M4 worktree execution → M5 orchestration → M6 coordination → M7 verification/approvals →
-M8 Agent Workspace. See `ARCHITECTURE.md` for the target design.
+## Run on Windows
 
-## Architecture
+Install a current Node.js release with built-in `node:sqlite`, npm, and Git. The Windows development checks have run with Node.js 26.13.1. Run these commands from a PowerShell prompt in this repository.
 
-```
-src/
-  shared/            # IPC contract, CSP, bridge types — the only main↔renderer seam
-  app/               # navigation model, agent registry
-  components/        # shell components (title bar, rail, sidebar, status bar)
-  views/             # chat / workspace / history / settings screens
-  styles/            # design tokens & shell styles
-electron/
-  main.ts            # window lifecycle, security config, whitelisted IPC handlers
-  preload.ts         # contextBridge: exposes ONLY the typed ForgeApi surface
+```powershell
+npm ci
+node node_modules/electron/install.js
+$env:FORGE_USER_DATA_DIR = Join-Path $env:TEMP 'forge-ai-profile'
+npm run dev
 ```
 
-## Documentation
+Electron 45.5's npm package does not populate its desktop runtime during `npm ci`; the explicit install command downloads the matching runtime for development. The Windows package build can also fetch its own Electron distribution.
 
-- `ARCHITECTURE.md` — target system design and migration from the baseline
-- `AGENT_PROTOCOL.md` — dynamic agents, lifecycle, messaging and verification
-- `SECURITY_MODEL.md` — trust boundaries, permissions and approvals
-- `SCALABILITY_ROADMAP.md` — Developer/Professional/Enterprise evolution
-- `IMPLEMENTATION_PLAN.md` — M0–M8 milestones, files, dependencies and acceptance
-- `DATABASE_SCHEMA.md` — entities, relations and repository interfaces
-- `IPC_CONTRACTS.md` — typed renderer↔main channel registry
-- `TESTING_STRATEGY.md` — test pyramid and per-milestone gates
-- `CHANGELOG.md` — milestone results and decisions
+`FORGE_USER_DATA_DIR` must be an absolute path. It keeps a development or smoke-test run's database, logs, artifacts, worktrees, and OpenCode state in an isolated profile. Leave it unset only when you intentionally want to use the normal Forge AI profile under `%APPDATA%\Forge AI`.
 
-## Scripts
+To create a Windows installer after installing dependencies:
 
-- `npm run dev` — development (Vite HMR + Electron).
-- `npm run build` — typecheck, production build, installer (electron-builder).
-- `npm run lint` — ESLint.
-- `npm test` — Vitest unit/integration tests.
-- `npm run test:watch` — Vitest watch mode.
-- `npm run rebuild` — rebuild native modules for Electron (requires Visual Studio C++ Build Tools).
+```powershell
+npm run build
+```
+
+The installer is written under `release\<version>`. The app requires a configured OpenCode provider/model for real planning and agent execution. Free models are preferred; paid models are opt-in. If the local OpenCode server cannot start or authenticate, Forge reports an error and stops the affected operation.
+
+## First workflow
+
+1. Open the Agents workspace and register the repository you want Forge to work on.
+2. Enter the engineering goal and create a plan.
+3. Review the tasks, dependencies, file ownership and acceptance criteria. Assign each implementation task a profile whose tools and writable paths cover the change.
+4. Open **Delivery Settings**, select the same project and configure its **Verification profile**. Use a command that checks the project, such as `node` with the argument `check.cjs` if the repository contains that test script. Enter each argument on its own line. Save the profile, choose **Approve commands…**, and review the native confirmation.
+5. Approve the plan and start execution. Follow the tasks and inspect their diffs, command results and independent reviews. If verification reports that a command could not start, correct the profile in Delivery Settings and approve its new version. Forge can verify the existing worker commit.
+6. Review any integration conflicts and the exact proposed changes. Approve the merge, execute it, then open the delivery report.
+
+Keep important repositories committed or backed up before authorizing agent work. Agent worktrees are Git isolation, not an operating-system security boundary.
+
+## Development checks
+
+```powershell
+npx tsc --noEmit
+npm run lint
+npx vite build
+npm test
+```
+
+The default test suite uses temporary databases and repositories. The real-provider pipeline test is gated and may consume provider quota:
+
+```powershell
+$env:FORGE_USER_DATA_DIR = Join-Path $env:TEMP 'forge-ai-integration-profile'
+$env:FORGE_OPENCODE_INTEGRATION = '1'
+$env:FORGE_OPENCODE_MODEL = '1'
+npx vitest run tests/integration/pipeline/real-pipeline.test.ts
+```
+
+Use a disposable repository and isolated profile for manual or real-provider trials. Never point test runs at the real application database.

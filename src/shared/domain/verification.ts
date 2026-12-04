@@ -11,6 +11,23 @@ import { IdSchema, ProjectIdSchema, TaskIdSchema, TimestampSchema, WorkflowIdSch
 
 export const MAX_VERIFICATION_COMMANDS = 20
 export const MAX_VERIFICATION_TIMEOUT_MS = 60 * 60 * 1000
+
+/**
+ * Task W (review B1): a command list may only be approved if the human can see
+ * every byte of it in the native dialog. These bounds are enforced by the W
+ * IPC schema and again by the approval handler before any dialog is shown.
+ */
+export const MAX_DISPLAYABLE_VERIFICATION_COMMANDS = 12
+export const MAX_DISPLAYABLE_VERIFICATION_ARGS = 24
+export const MAX_DISPLAYABLE_VERIFICATION_ARG_CHARS = 256
+export const MAX_DISPLAYABLE_VERIFICATION_LINE_CHARS = 512
+
+/** JSON-quotes argv so control characters/newlines are visible and no bytes are lost. */
+export function renderVerificationCommand(command: Pick<VerificationCommand, 'executable' | 'args' | 'timeoutMs'>): string {
+  const argv = [command.executable, ...command.args].map((part) => JSON.stringify(part)).join(' ')
+  return `${argv}  (timeout ${command.timeoutMs}ms)`
+}
+
 const SafeTextSchema = z.string().refine((value) => !value.includes('\0'), 'Contains a null byte')
 
 export const VerificationCommandSchema = z

@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AGENTS, getAgent, type AgentId } from '../app/agents'
+import { useAsyncData } from '../app/forge-events'
+import { chatModelSelection } from '../app/view-models/model-picker'
 import { EmptyState } from '../components/EmptyState'
 import { AgentActivityCard } from '../components/AgentActivityCard'
 import { MarkdownMessage } from '../components/MarkdownMessage'
+import { ModelCatalogStatus, ModelPicker, ModelPricingBadge } from '../components/agents/ModelPicker'
 import {
   ChatIcon,
   ChevronDownIcon,
@@ -15,7 +18,6 @@ import {
 } from '../components/icons'
 import type {
   AgentEvent,
-  AgentModel,
   AgentSession,
   AgentToolActivity,
 } from '../shared/agent'
@@ -70,12 +72,17 @@ export function ChatView({
 }: ChatViewProps) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
-  const [models, setModels] = useState<AgentModel[]>([])
+  const openCodeApi = selectedAgent === 'opencode' ? forgeApi?.agent : null
+  const models = useAsyncData(openCodeApi ? () => openCodeApi.listModels('opencode') : null, openCodeApi ? 'chat-models' : null)
+  const availableModels = models.error ? null : models.data
+  const modelCatalog = useMemo(() => availableModels ? [{ providerId: 'opencode', models: availableModels }] : null, [availableModels])
+  const selected = useMemo(() => chatModelSelection(selectedModel, availableModels), [selectedModel, availableModels])
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [isGenerating, setIsGenerating] = useState(false)
   const [draft, setDraft] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
 
+  const modelButtonRef = useRef<HTMLButtonElement | null>(null)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const noticeTimer = useRef<number | null>(null)
   const activeSessionRef = useRef(activeSession)
@@ -149,33 +156,6 @@ export function ChatView({
       onSelectAgent('opencode')
     }
   }, [selectedAgent, onSelectAgent])
-
-  // Load models when OpenCode is active
-  useEffect(() => {
-    if (!forgeApi?.agent || selectedAgent !== 'opencode') return
-
-    let active = true
-    void forgeApi.agent
-      .listModels('opencode')
-      .then((modelList) => {
-        if (!active) return
-        setModels(modelList)
-        // Pick the first free model as default if available
-        if (!modelList.some((model) => model.id === selectedModel)) {
-          const defaultFree = modelList.find((m) => m.isFree)
-          if (defaultFree) {
-            onSelectModel(defaultFree.id)
-          }
-        }
-      })
-      .catch(() => {
-        // Model list error
-      })
-
-    return () => {
-      active = false
-    }
-  }, [selectedAgent, selectedModel, onSelectModel])
 
   // Restore persisted messages whenever the active chat session changes.
   useEffect(() => {
@@ -352,6 +332,12 @@ export function ChatView({
       return
     }
 
+    if (selected.unavailable) {
+      setModelPickerOpen(true)
+      showNotice('The selected model is unavailable. Choose another model to send your message.')
+      return
+    }
+
     let session = activeSession
     try {
       if (!session || session.workspacePath !== workspace.path) {
@@ -458,8 +444,10 @@ export function ChatView({
     }
   }
 
-  const currentModelObj = models.find((m) => m.id === selectedModel)
-  const isFreeModel = currentModelObj ? currentModelObj.isFree : true
+  const closeModelPicker = () => {
+    setModelPickerOpen(false)
+    modelButtonRef.current?.focus()
+  }
 
   return (
     <section className="view" aria-label="Chat">
@@ -495,6 +483,7 @@ export function ChatView({
                     onClick={() => {
                       onSelectAgent(entry.id)
                       setPickerOpen(false)
+                      setModelPickerOpen(false)
                     }}
                   >
                     <span className="picker-item-top">
@@ -505,7 +494,7 @@ export function ChatView({
                     </span>
                     <span className="picker-item-note">
                       {entry.status === 'available'
-                        ? 'Connected via OpenCode TypeScript SDK · Free models active'
+                        ? 'Connected via OpenCode TypeScript SDK'
                         : `${entry.integration} · not connected yet`}
                     </span>
                   </button>
@@ -518,63 +507,44 @@ export function ChatView({
           {selectedAgent === 'opencode' && (
             <div className="model-picker">
               {modelPickerOpen ? (
-                <div className="picker-backdrop" onClick={() => setModelPickerOpen(false)} />
+                <div className="picker-backdrop" onClick={closeModelPicker} />
               ) : null}
               <button
+                ref={modelButtonRef}
                 type="button"
                 className="model-btn"
                 onClick={() => setModelPickerOpen((open) => !open)}
                 title="Select model"
+                aria-haspopup="dialog"
+                aria-expanded={modelPickerOpen}
               >
-                <span className="model-btn-label">
-                  {currentModelObj ? currentModelObj.name : selectedModel.split('/')[1] || selectedModel}
-                </span>
-                <span className={isFreeModel ? 'badge-free' : 'badge-paid'}>
-                  {isFreeModel ? 'FREE' : 'PAID'}
-                </span>
+                <span className="model-btn-label">{selected.label || 'Choose model'}</span>
+                {selected.unavailable ? <span className="ag-pill ag-tone-warn">Unavailable</span> : null}
+                {selected.pricing ? <ModelPricingBadge pricing={selected.pricing} /> : null}
                 <ChevronDownIcon size={12} />
               </button>
               {modelPickerOpen && (
-                <div className="model-dropdown">
-                  <div className="model-dropdown-section-title">Free Models (Zero API Cost)</div>
-                  {models
-                    .filter((m) => m.isFree)
-                    .map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        className={`model-dropdown-item${m.id === selectedModel ? ' selected' : ''}`}
-                        onClick={() => {
-                          onSelectModel(m.id)
-                          setModelPickerOpen(false)
-                        }}
-                      >
-                        <span>{m.name}</span>
-                        <span className="badge-free">FREE</span>
-                      </button>
-                    ))}
-                  {models.some((m) => !m.isFree) && (
-                    <>
-                      <div className="model-dropdown-section-title">Paid Models (External Providers)</div>
-                      {models
-                        .filter((m) => !m.isFree)
-                        .slice(0, 8)
-                        .map((m) => (
-                          <button
-                            key={m.id}
-                            type="button"
-                            className={`model-dropdown-item${m.id === selectedModel ? ' selected' : ''}`}
-                            onClick={() => {
-                              onSelectModel(m.id)
-                              setModelPickerOpen(false)
-                            }}
-                          >
-                            <span>{m.name}</span>
-                            <span className="badge-paid">PAID</span>
-                          </button>
-                        ))}
-                    </>
-                  )}
+                <div
+                  className="model-dropdown"
+                  role="dialog"
+                  aria-label="Select chat model"
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && !event.defaultPrevented) closeModelPicker()
+                  }}
+                >
+                  {!openCodeApi ? <div className="ag-muted">The model catalog is unavailable in browser preview.</div> : null}
+                  <ModelCatalogStatus loading={models.loading} hasData={modelCatalog !== null} error={models.error} onRetry={models.reload} />
+                  <ModelPicker
+                    label="Chat model"
+                    catalog={modelCatalog}
+                    keyFormat="agent-model"
+                    value={selectedModel}
+                    autoFocus
+                    onChange={(id) => {
+                      onSelectModel(id)
+                      closeModelPicker()
+                    }}
+                  />
                 </div>
               )}
             </div>
@@ -697,7 +667,7 @@ export function ChatView({
             <button
               type="button"
               className="composer-btn composer-send"
-              disabled={!draft.trim()}
+              disabled={!draft.trim() || (selectedAgent === 'opencode' && selected.unavailable)}
               onClick={() => void handleSend()}
               title="Send prompt"
               aria-label="Send message"
@@ -707,7 +677,11 @@ export function ChatView({
           )}
         </div>
         <p className="composer-hint">
-          Enter to send · Shift+Enter for new line · {isFreeModel ? 'Free model (0 API cost)' : 'Paid model'}
+          {selectedAgent === 'opencode' && selected.unavailable ? (
+            <button type="button" className="ag-link" onClick={() => setModelPickerOpen(true)}>
+              Choose an available model to send a message
+            </button>
+          ) : 'Enter to send · Shift+Enter for new line'}
         </p>
       </div>
     </section>
@@ -758,7 +732,7 @@ export function ChatSidebar({ onNewChat, activeSession, newChatDisabled = false 
             icon={<ChatIcon size={26} />}
             title="Session Active"
             body="Sessions are live and stream directly through the OpenCode TypeScript SDK."
-            hint="Multi-session persistence & history list arrive in Milestone 8 (SQLite)."
+            hint="Chats are stored locally and available from History. Additional provider integrations are planned."
           />
         </div>
       </div>

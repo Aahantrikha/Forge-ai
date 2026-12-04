@@ -6,6 +6,7 @@ import type { LocalExecutionService } from '../execution/local-execution-service
 import type { Repositories } from '../persistence/repositories'
 import type { ApprovalService } from '../security/approval-service'
 import { FORGE_VERIFIER_AGENT, formatCommand } from '../security/approval-service'
+import { redactCredentialText } from '../security/credential-redaction'
 import { samePath } from './git'
 
 /**
@@ -61,8 +62,6 @@ function normalizeExecutableName(value: string): string {
 function tail(text: string): string {
   return text.length > OUTPUT_TAIL_CHARS ? `…${text.slice(-OUTPUT_TAIL_CHARS)}` : text
 }
-
-const IMPACT = /^Runs "(.+)" in (.+) with the agent's scoped permissions\.$/su
 
 export class VerificationCommandRunner {
   constructor(private readonly options: CommandRunnerOptions) {}
@@ -181,7 +180,7 @@ export class VerificationCommandRunner {
       const artifact = this.options.repositories.artifacts.getById(artifactId)
       if (!artifact) return ''
       const content = fs.readFileSync(artifact.filePath, 'utf8')
-      return tail(content)
+      return tail(redactCredentialText(content))
     } catch {
       return ''
     }
@@ -203,9 +202,9 @@ export class VerificationCommandRunner {
     if (pending.agentId !== agent.id || pending.workflowId !== agent.workflowId || (pending.taskId ?? null) !== (agent.assignedTaskId ?? null)) {
       deny('approval was not requested by this verifier agent')
     }
-    const match = IMPACT.exec(pending.impact)
-    if (!match) return deny('unrecognized approval payload')
-    const [, resolvedExecutable, resolvedCwd] = match
+    const location = this.options.approvals.getQuietCommandLocation(agent.id, pending.id)
+    if (!location) return deny('unrecognized approval payload')
+    const { executable: resolvedExecutable, cwd: resolvedCwd } = location
     if (normalizeExecutableName(resolvedExecutable) !== normalizeExecutableName(command.executable)) {
       deny('resolved executable does not match the approved profile command')
     }

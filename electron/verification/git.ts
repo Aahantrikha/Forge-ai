@@ -117,6 +117,10 @@ export interface GitRunOptions {
   timeoutMs?: number
   /** Forge commit identity (merges). */
   identity?: boolean
+  /** Explicit author/committer timestamp, used for reproducible internal commits. */
+  identityDate?: string
+  /** Commit whose tree supplies repository attributes for this command. */
+  attributeSource?: string
   /**
    * 'neutral' (default, INSPECTION calls: diff, cat-file, merge-tree, rev-parse...):
    * repository .gitattributes and the user's global attributes file are ignored, so
@@ -131,6 +135,9 @@ export interface GitRunOptions {
 /** Runs `git -C cwd <args>` with hardened config. */
 export function runGit(cwd: string, args: readonly string[], options: GitRunOptions = {}): Promise<GitResult> {
   assertLocalOnly(args)
+  if (options.attributeSource !== undefined && !COMMIT_SHA.test(options.attributeSource)) {
+    throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Git attribute source must be a full commit hash.', {})
+  }
   const neutral = (options.attributes ?? 'neutral') === 'neutral'
   const hardening = [
     '-c', `core.hooksPath=${emptyHooksDirectory()}`,
@@ -155,13 +162,18 @@ export function runGit(cwd: string, args: readonly string[], options: GitRunOpti
     GIT_MERGE_AUTOEDIT: 'no',
     LC_ALL: 'C',
   }
-  if (neutral) env.GIT_ATTR_SOURCE = EMPTY_TREE[objectFormat(cwd)]
+  if (options.attributeSource) env.GIT_ATTR_SOURCE = options.attributeSource
+  else if (neutral) env.GIT_ATTR_SOURCE = EMPTY_TREE[objectFormat(cwd)]
   else delete env.GIT_ATTR_SOURCE
   if (options.identity) {
     env.GIT_AUTHOR_NAME = FORGE_GIT_IDENTITY.name
     env.GIT_AUTHOR_EMAIL = FORGE_GIT_IDENTITY.email
     env.GIT_COMMITTER_NAME = FORGE_GIT_IDENTITY.name
     env.GIT_COMMITTER_EMAIL = FORGE_GIT_IDENTITY.email
+    if (options.identityDate) {
+      env.GIT_AUTHOR_DATE = options.identityDate
+      env.GIT_COMMITTER_DATE = options.identityDate
+    }
   }
   return new Promise((resolve, reject) => {
     execFile(
@@ -200,6 +212,26 @@ export async function isAncestor(cwd: string, ancestor: string, descendant: stri
   if (result.exitCode === 0) return true
   if (result.exitCode === 1) return false
   throw new GitCommandError('git merge-base --is-ancestor failed', result, { cwd, ancestor, descendant })
+}
+
+/**
+ * Refuses configured custom merge drivers before any merge operation. The
+ * config query returns key names only; Forge never reads, logs, or executes a
+ * configured driver command. Built-in text/binary/union behavior remains
+ * available when no `merge.*.driver` override exists.
+ */
+export async function assertNoConfiguredMergeDrivers(cwd: string): Promise<void> {
+  const configured = await runGit(
+    cwd,
+    ['config', '--name-only', '--get-regexp', '^merge[.].*[.]driver$'],
+    { allowFailure: true }
+  )
+  if (configured.exitCode === 0 && configured.stdout.trim().length > 0) {
+    throw new ForgeErrorImpl('PERMISSION_DENIED', 'Forge refuses to run configured Git merge drivers.', {})
+  }
+  if (configured.exitCode !== 1) {
+    throw new ForgeErrorImpl('INTERNAL', 'Forge could not verify the Git merge-driver policy.', {})
+  }
 }
 
 /** `git status --porcelain` entries (tracked changes AND untracked files). */

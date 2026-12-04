@@ -47,6 +47,18 @@ export type PlanningEngineFailureReason =
   | 'generation_failed'
   | 'invalid_model_output'
 
+/** Fixed, model-free classification for the known OpenCode free-usage refusal. */
+export const PLANNER_USAGE_LIMIT_CODE = 'generation_failed: usage_limit_exceeded'
+export const PLANNER_USAGE_LIMIT_MESSAGE =
+  "The model provider's free usage limit has been reached. Subscribe to Go or switch to a model with available usage, then retry planning."
+
+function isKnownUsageLimitError(error: ForgeErrorImpl): boolean {
+  if (error.code !== 'PROVIDER_ERROR') return false
+  // Inspect only to select fixed guidance. The provider message is never copied
+  // into diagnostics, persisted workflow state, or a renderer-facing error.
+  return /free usage exceeded/i.test(error.message) && /\bsubscribe to go\b/i.test(error.message)
+}
+
 export class PlanningEngineError extends ForgeErrorImpl {
   readonly stage: PlanningEngineFailureReason
   readonly reason: PlanningEngineFailureReason
@@ -99,7 +111,10 @@ function zodIssues(error: z.ZodError): string[] {
 
 function dependencyError(error: unknown, stage: PlanningEngineFailureReason): PlanningEngineError {
   if (error instanceof ForgeErrorImpl) {
-    return new PlanningEngineError(error.code, stage, [`${error.code} during ${stage}.`])
+    const codes = stage === 'generation_failed' && isKnownUsageLimitError(error)
+      ? [PLANNER_USAGE_LIMIT_CODE]
+      : [`${stage}: ${error.code.toLowerCase()}`]
+    return new PlanningEngineError(error.code, stage, [`${error.code} during ${stage}.`], {}, codes)
   }
   return new PlanningEngineError('INTERNAL', stage, [`Operation failed during ${stage}.`])
 }

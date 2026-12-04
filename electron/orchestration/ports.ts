@@ -11,6 +11,12 @@ import {
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import { redact } from '../observability/logger'
 import type { Repositories } from '../persistence/repositories'
+import {
+  releaseDependencyContextRefs,
+  resolveTaskWorktreeBase,
+  sweepStaleDependencyContextRefs,
+  type DependencyContextRef,
+} from './dependency-worktree-base'
 
 /**
  * Ports consumed by the execution core. Implementations are bound by the
@@ -83,6 +89,8 @@ export interface ProvisionedWorktree {
 
 /** One worktree per attempt owner. */
 export interface WorktreeProvisioner {
+  /** Optional startup cleanup for provider-specific transient refs. */
+  initialize?(): Promise<void>
   provision(workflowId: string, taskId: string, role: string): Promise<ProvisionedWorktree>
   release(worktreeId: string): Promise<void>
 }
@@ -176,6 +184,7 @@ export interface WorktreeManagerLike {
 export interface WorktreeSourceResolution {
   sourceRepository: string
   baseRef?: string
+  dependencyContextRefs?: DependencyContextRef[]
 }
 
 /**
@@ -185,35 +194,67 @@ export interface WorktreeSourceResolution {
  * never destroyed without the manager's approval flow.
  */
 export class WorktreeManagerProvisioner implements WorktreeProvisioner {
+  private initialized: Promise<void> | null = null
+
   constructor(
     private readonly manager: WorktreeManagerLike,
-    private readonly resolveSource: (workflowId: string) => WorktreeSourceResolution
+    private readonly resolveSource: (workflowId: string, taskId: string) => Promise<WorktreeSourceResolution> | WorktreeSourceResolution,
+    private readonly sourceRepositories: () => readonly string[] = () => []
   ) {}
 
   /** Resolves the source repository from the workflow's project and base commit. */
   static fromRepositories(
     manager: WorktreeManagerLike,
-    repositories: Pick<Repositories, 'workflows' | 'projects'>
+    repositories: Pick<Repositories, 'workflows' | 'projects' | 'tasks' | 'dispatch' | 'verification'>
   ): WorktreeManagerProvisioner {
-    return new WorktreeManagerProvisioner(manager, (workflowId) => {
+    return new WorktreeManagerProvisioner(manager, async (workflowId, taskId) => {
       const workflow = repositories.workflows.getById(workflowId)
       if (!workflow) throw new ForgeErrorImpl('NOT_FOUND', 'Workflow not found.', { workflowId })
       const project = repositories.projects.getById(workflow.projectId)
       if (!project) throw new ForgeErrorImpl('NOT_FOUND', 'Project not found.', { projectId: workflow.projectId })
-      return { sourceRepository: project.path, baseRef: workflow.baseCommit ?? undefined }
-    })
+      // Age-aware sweeping is safe even when another Forge process is actively
+      // preparing a context: fresh refs are never removed.
+      await sweepStaleDependencyContextRefs(project.path).catch(() => undefined)
+      const resolved = await resolveTaskWorktreeBase(repositories, workflow, taskId, project.path)
+      return { sourceRepository: project.path, baseRef: resolved.baseCommit, dependencyContextRefs: resolved.contextRefs }
+    }, () => repositories.projects.list().map((project) => project.path))
+  }
+
+  async initialize(): Promise<void> {
+    if (!this.initialized) {
+      this.initialized = (async () => {
+        for (const sourceRepository of this.sourceRepositories()) {
+          // Startup cleanup is best-effort across saved projects. A deleted or
+          // non-Git project must not prevent other workflows from starting.
+          await sweepStaleDependencyContextRefs(sourceRepository).catch(() => undefined)
+        }
+      })()
+    }
+    try {
+      await this.initialized
+    } catch (error) {
+      this.initialized = null
+      throw error
+    }
   }
 
   async provision(workflowId: string, taskId: string, role: string): Promise<ProvisionedWorktree> {
     void role
-    const source = this.resolveSource(workflowId)
-    const worktree = await this.manager.create({
-      workflowId,
-      taskId,
-      sourceRepository: source.sourceRepository,
-      ...(source.baseRef ? { baseRef: source.baseRef } : {}),
-    })
-    return { worktreeId: worktree.id, path: worktree.path }
+    await this.initialize()
+    const source = await this.resolveSource(workflowId, taskId)
+    try {
+      const worktree = await this.manager.create({
+        workflowId,
+        taskId,
+        sourceRepository: source.sourceRepository,
+        ...(source.baseRef ? { baseRef: source.baseRef } : {}),
+      })
+      return { worktreeId: worktree.id, path: worktree.path }
+    } finally {
+      if (source.dependencyContextRefs?.length) {
+        await releaseDependencyContextRefs(source.sourceRepository, source.dependencyContextRefs).catch(() => undefined)
+      }
+    }
   }
 
   async release(worktreeId: string): Promise<void> {

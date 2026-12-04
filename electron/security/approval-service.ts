@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Approval, ApprovalAction, ApprovalStatus, StructuredCommand } from '../../src/shared/domain'
 import type { TypedEventBus } from '../coordination/event-bus'
 import type { Repositories } from '../persistence/repositories'
+import { redactCommandParts, redactCredentialText } from './credential-redaction'
 
 const DEFAULT_APPROVAL_TTL_MS = 15 * 60 * 1000
 
@@ -65,7 +66,8 @@ function sha256(payload: unknown): string {
  * The string is only used for display and audit records; execution never parses it.
  */
 export function formatCommand(command: StructuredCommand): string {
-  const parts = [command.executable, ...command.args]
+  const safe = redactCommandParts(command.executable, command.args)
+  const parts = [safe.executable, ...safe.args]
   return parts
     .map((part) => {
       const escaped = part.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
@@ -90,8 +92,10 @@ function normalizeScope(scope: ApprovalScope | undefined): ApprovalScope {
  * different operation or scope requires a fresh human decision.
  */
 export class ApprovalService {
-  /** agentId -> requestedBy label for requests that must not prompt a human (see registerQuietRequester). */
-  private readonly quietRequesters = new Map<string, string>()
+  private readonly quietRequesters = new Map<string, {
+    label: string
+    commands: Map<string, Pick<StructuredCommand, 'executable' | 'cwd'>>
+  }>()
 
   constructor(
     readonly repositories: Repositories,
@@ -110,10 +114,16 @@ export class ApprovalService {
     if (!agentId || !label.startsWith('verifier:') || !this.isForgeVerifier(agentId)) {
       throw new Error('Quiet approval requesters must be Forge verification-runner agents.')
     }
-    this.quietRequesters.set(agentId, label)
+    const registration = { label, commands: new Map<string, Pick<StructuredCommand, 'executable' | 'cwd'>>() }
+    this.quietRequesters.set(agentId, registration)
     return () => {
-      if (this.quietRequesters.get(agentId) === label) this.quietRequesters.delete(agentId)
+      if (this.quietRequesters.get(agentId) === registration) this.quietRequesters.delete(agentId)
     }
+  }
+
+  /** Exact, process-local resolver output for a currently registered verifier. */
+  getQuietCommandLocation(agentId: string, approvalId: string): Pick<StructuredCommand, 'executable' | 'cwd'> | null {
+    return this.quietRequesters.get(agentId)?.commands.get(approvalId) ?? null
   }
 
   /**
@@ -194,23 +204,26 @@ export class ApprovalService {
     const proposedCommand = formatCommand(input.command)
     const registered = input.agentId ? this.quietRequesters.get(input.agentId) : undefined
     // Re-checked per request: a registered id whose record no longer looks like a verifier prompts normally.
-    const quietLabel = registered && input.agentId && this.isForgeVerifier(input.agentId) ? registered : undefined
+    const quiet = registered && input.agentId && this.isForgeVerifier(input.agentId) ? registered : undefined
     const approval = this.repositories.approvals.create({
       workflowId: input.workflowId,
       taskId: input.taskId ?? null,
       agentId: input.agentId ?? null,
       actionType: 'command_execution',
       requestedAction: `Execute command: ${proposedCommand}`,
-      reason: input.reason ?? 'Sensitive command execution requires explicit human approval.',
+      reason: redactCredentialText(input.reason ?? 'Sensitive command execution requires explicit human approval.'),
       proposedCommand,
-      impact: `Runs "${input.command.executable}" in ${input.command.cwd} with the agent's scoped permissions.`,
+      impact: redactCredentialText(`Runs "${input.command.executable}" in ${input.command.cwd} with the agent's scoped permissions.`),
       actionPayloadHash: hash,
-      requestedBy: quietLabel ?? input.requestedBy ?? input.agentId ?? 'user',
+      requestedBy: quiet?.label ?? input.requestedBy ?? input.agentId ?? 'user',
       expiresAt: input.expiresAt ?? Date.now() + DEFAULT_APPROVAL_TTL_MS,
     })
 
     // Verifier requests are decided by the verification runner, never by a dialog.
-    if (quietLabel) return approval
+    if (quiet) {
+      quiet.commands.set(approval.id, { executable: input.command.executable, cwd: input.command.cwd })
+      return approval
+    }
     this.emit(approval, 'approval:required', {
       approvalId: approval.id,
       actionType: approval.actionType,
@@ -224,20 +237,20 @@ export class ApprovalService {
 
   requestForWorktreeCleanup(input: WorktreeCleanupApprovalInput): Approval {
     const hash = this.hashWorktreeCleanup(input)
-    const affectedFiles = [...(input.modified ?? []), ...(input.untracked ?? []), ...(input.conflicted ?? [])]
-    const proposedCommand = `git worktree remove ${input.force ? '--force ' : ''}${input.path} && git branch ${input.force ? '-D' : '-d'} ${input.branch}`
+    const affectedFiles = [...(input.modified ?? []), ...(input.untracked ?? []), ...(input.conflicted ?? [])].map(redactCredentialText)
+    const proposedCommand = redactCredentialText(`git worktree remove ${input.force ? '--force ' : ''}${input.path} && git branch ${input.force ? '-D' : '-d'} ${input.branch}`)
     const approval = this.repositories.approvals.create({
       workflowId: input.workflowId,
       taskId: input.taskId ?? null,
       agentId: input.agentId ?? null,
       actionType: 'worktree_cleanup',
-      requestedAction: `Remove worktree: ${input.worktreeId} (${input.branch})`,
+      requestedAction: redactCredentialText(`Remove worktree: ${input.worktreeId} (${input.branch})`),
       reason: input.force
         ? 'Force cleanup will discard uncommitted or untracked work and delete an unmerged branch.'
         : 'Worktree cleanup requires explicit human approval.',
       affectedFiles,
       proposedCommand,
-      impact: `Removes ${input.path}, deletes branch ${input.branch}, and discards ${affectedFiles.length} changed path(s).`,
+      impact: redactCredentialText(`Removes ${input.path}, deletes branch ${input.branch}, and discards ${affectedFiles.length} changed path(s).`),
       actionPayloadHash: hash,
       requestedBy: input.requestedBy ?? input.agentId ?? 'user',
       expiresAt: input.expiresAt ?? Date.now() + DEFAULT_APPROVAL_TTL_MS,

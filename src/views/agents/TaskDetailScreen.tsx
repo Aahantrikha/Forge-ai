@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAsyncData, useRefreshTick } from '../../app/forge-events'
-import type { CheckView, ReviewView } from '../../app/view-models/contract'
+import type { CheckView, LogEntryView, ReviewView } from '../../app/view-models/contract'
+import { buildMessageTimelineRows, mergeChronologicalMessages, workflowMessagePageRequest } from '../../app/view-models/messages'
+import type { AgentMessage } from '../../shared/domain'
 import {
   MAX_LOG_ENTRIES,
-  applyLogsPage,
+  catchUpLogTail,
   createRequestGate,
-  cursorFor,
   initialLogsState,
+  isAtLogBottom,
+  loadLogPages,
   retryMode,
   shouldQueue,
   type LogsMode,
@@ -50,6 +53,12 @@ export function TaskDetailScreen({ nav }: { nav: AgentNav }) {
         <ErrorBanner error={detail.error} />
         {detail.loading && !view ? <Loading label="Loading task detail…" /> : null}
       </Section>
+
+      <TaskMessagesSection
+        key={workflowId ?? 'no-workflow'}
+        workflowId={workflowId}
+        tasks={(workflow.data?.tasks ?? []).map((task) => ({ id: task.id, title: task.title, objective: task.objective }))}
+      />
 
       {view ? (
         <>
@@ -148,6 +157,119 @@ export function TaskDetailScreen({ nav }: { nav: AgentNav }) {
   )
 }
 
+function TaskMessagesSection({
+  workflowId,
+  tasks,
+}: {
+  workflowId: string | null
+  tasks: Array<{ id: string; title: string | null; objective: string }>
+}) {
+  const [agents, setAgents] = useState<Array<{ id: string; role: string; assignedTaskId: string | null }>>([])
+  const [messages, setMessages] = useState<AgentMessage[]>([])
+  const [error, setError] = useState<UiError | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [beforeCursor, setBeforeCursor] = useState<number | null>(null)
+  const [hasOlder, setHasOlder] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const tick = useRefreshTick(workflowId ? [`workflow:${workflowId}`] : [])
+  const requestGeneration = useRef(0)
+  const beforeCursorRef = useRef<number | null>(null)
+  const hasOlderRef = useRef(false)
+  const hasLoadedFirstPage = useRef(false)
+
+  useEffect(() => {
+    if (!workflowId) {
+      setAgents([])
+      setMessages([])
+      setBeforeCursor(null)
+      setHasOlder(false)
+      beforeCursorRef.current = null
+      hasOlderRef.current = false
+      hasLoadedFirstPage.current = false
+      return
+    }
+    let current = true
+    const requestId = ++requestGeneration.current
+    setLoading(true)
+    setError(null)
+    void Promise.all([
+      forgeClient.listAgents(workflowId),
+      forgeClient.listMessagePage(workflowMessagePageRequest(workflowId)),
+    ])
+      .then(([nextAgents, page]) => {
+        if (!current || requestId !== requestGeneration.current) return
+        setAgents(nextAgents)
+        setMessages((previous) => mergeChronologicalMessages(previous, page.messages))
+        if (!hasLoadedFirstPage.current) {
+          hasLoadedFirstPage.current = true
+          beforeCursorRef.current = page.nextCursor
+          hasOlderRef.current = page.hasMore
+          setBeforeCursor(page.nextCursor)
+          setHasOlder(page.hasMore)
+        }
+      })
+      .catch((caught) => {
+        if (current && requestId === requestGeneration.current) setError(toUiError(caught))
+      })
+      .finally(() => {
+        if (current && requestId === requestGeneration.current) setLoading(false)
+      })
+    return () => {
+      current = false
+    }
+  }, [workflowId, tick])
+
+  const loadOlder = async () => {
+    if (!workflowId || !hasOlderRef.current || beforeCursorRef.current === null || loadingOlder) return
+    setLoadingOlder(true)
+    setError(null)
+    try {
+      const page = await forgeClient.listMessagePage(
+        workflowMessagePageRequest(workflowId, beforeCursorRef.current)
+      )
+      setMessages((current) => mergeChronologicalMessages(page.messages, current))
+      beforeCursorRef.current = page.nextCursor
+      hasOlderRef.current = page.hasMore
+      setBeforeCursor(page.nextCursor)
+      setHasOlder(page.hasMore)
+    } catch (caught) {
+      setError(toUiError(caught))
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
+
+  const rows = buildMessageTimelineRows(messages, agents, tasks)
+  return (
+    <Section title={`Workflow agent messages (${messages.length}${hasOlder ? ' shown' : ''})`}>
+      <ErrorBanner error={error} />
+      {loading && messages.length === 0 ? <Loading label="Loading agent messages…" /> : null}
+      {!loading && messages.length === 0 ? <Empty>No messages recorded for this workflow.</Empty> : null}
+      {hasOlder && beforeCursor !== null ? (
+        <button type="button" className="btn btn-sm" onClick={() => void loadOlder()} disabled={loadingOlder}>
+          {loadingOlder ? 'Loading older messages…' : 'Load older messages'}
+        </button>
+      ) : null}
+      {messages.length > 0 ? (
+        <ol className="ag-timeline">
+          {rows.map(({ message, senderLabel, receiverLabel, taskLabel }) => (
+            <li key={message.id}>
+              <div className="ag-row">
+                <span className="ag-strong">{senderLabel}</span>
+                <span className="ag-muted">→ {receiverLabel}</span>
+                <span className="ag-pill ag-tone-neutral">{message.type}</span>
+                {taskLabel ? <span className="ag-small ag-muted">task: {taskLabel}</span> : null}
+                <span className="ag-small ag-muted">{formatTimestamp(message.createdAt)}</span>
+              </div>
+              <div className="ag-small">{message.content}</div>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </Section>
+  )
+}
+
 export function ChecksTable({ checks }: { checks: CheckView[] }) {
   if (checks.length === 0) return <Empty>No checks recorded.</Empty>
   return (
@@ -159,7 +281,7 @@ export function ChecksTable({ checks }: { checks: CheckView[] }) {
           <th>Command</th>
           <th>Exit</th>
           <th>Duration</th>
-          <th>Output excerpt</th>
+          <th>Output / details</th>
         </tr>
       </thead>
       <tbody>
@@ -231,14 +353,17 @@ function LogsSection({ taskId }: { taskId: string }) {
   const [state, setState] = useState<LogsState>(() => initialLogsState(taskId))
   const [error, setError] = useState<UiError | null>(null)
   const [loading, setLoading] = useState(false)
+  const [following, setFollowing] = useState(true)
   const [gate] = useState(createRequestGate)
   const stateRef = useRef(state)
   const inFlight = useRef(false)
   const pendingRefresh = useRef(false)
-  const requestRef = useRef<(mode: LogsMode) => Promise<void>>(async () => undefined)
+  const disposed = useRef(false)
+  const requestRef = useRef<(mode: LogsMode, catchUp?: boolean) => Promise<void>>(async () => undefined)
 
   const request = useCallback(
-    async (mode: LogsMode) => {
+    async (mode: LogsMode, catchUp = false) => {
+      if (disposed.current) return
       const current = stateRef.current
       if (current.taskId !== taskId) return
       if (inFlight.current) {
@@ -246,26 +371,31 @@ function LogsSection({ taskId }: { taskId: string }) {
         if (shouldQueue(mode)) pendingRefresh.current = true
         return
       }
-      const cursor = cursorFor(current, mode)
       const token = gate.begin(taskId)
       inFlight.current = true
       setLoading(true)
       try {
-        const page = await forgeClient.getTaskLogs({ taskId, limit: LOG_PAGE, ...(cursor !== null ? { cursor } : {}) })
-        if (!gate.isCurrent(token)) return
-        const next = applyLogsPage(stateRef.current, mode, cursor, page)
-        stateRef.current = next
-        setState(next)
+        const fetchPage = (cursor: string | number | null) =>
+          forgeClient.getTaskLogs({ taskId, limit: LOG_PAGE, ...(cursor !== null ? { cursor } : {}) })
+        const isCurrent = () => !disposed.current && gate.isCurrent(token)
+        const onPage = (next: LogsState) => {
+          stateRef.current = next
+          setState(next)
+        }
+        const loaded = catchUp
+          ? await catchUpLogTail(current, mode, fetchPage, isCurrent, onPage, () => new Promise((resolve) => window.setTimeout(resolve, 200)))
+          : await loadLogPages(current, mode, fetchPage, 1, isCurrent, onPage)
+        if (loaded === null || disposed.current || !gate.isCurrent(token)) return
         setError(null)
       } catch (caught) {
-        if (gate.isCurrent(token)) setError(toUiError(caught))
+        if (!disposed.current && gate.isCurrent(token)) setError(toUiError(caught))
       } finally {
-        if (gate.isCurrent(token)) {
+        if (!disposed.current && gate.isCurrent(token)) {
           inFlight.current = false
           setLoading(false)
           if (pendingRefresh.current) {
             pendingRefresh.current = false
-            void requestRef.current(retryMode(stateRef.current))
+            void requestRef.current(retryMode(stateRef.current), true)
           }
         }
       }
@@ -277,6 +407,16 @@ function LogsSection({ taskId }: { taskId: string }) {
     requestRef.current = request
   }, [request])
 
+  useEffect(() => {
+    disposed.current = false
+    return () => {
+      disposed.current = true
+      gate.reset(null)
+      pendingRefresh.current = false
+      inFlight.current = false
+    }
+  }, [gate])
+
   // Task change: invalidate every outstanding request, reset, load page 1.
   useEffect(() => {
     gate.reset(taskId)
@@ -286,6 +426,7 @@ function LogsSection({ taskId }: { taskId: string }) {
     stateRef.current = fresh
     setState(fresh)
     setError(null)
+    setFollowing(true)
     void request('first')
   }, [gate, request, taskId])
 
@@ -297,7 +438,7 @@ function LogsSection({ taskId }: { taskId: string }) {
   useEffect(() => {
     if (lastTick.current === tick) return
     lastTick.current = tick
-    void request(retryMode(stateRef.current))
+    void request(retryMode(stateRef.current), true)
   }, [request, tick])
 
   const entries = state.entries
@@ -308,7 +449,7 @@ function LogsSection({ taskId }: { taskId: string }) {
       title="Logs"
       actions={
         error ? (
-          <button type="button" className="btn btn-sm" onClick={() => void request(retryMode(stateRef.current))} disabled={loading}>
+          <button type="button" className="btn btn-sm" onClick={() => void request(retryMode(stateRef.current), true)} disabled={loading}>
             Retry
           </button>
         ) : undefined
@@ -325,16 +466,9 @@ function LogsSection({ taskId }: { taskId: string }) {
       {entries.length > 0 ? (
         <PagedList
           items={entries}
+          followLatest={following}
           render={(page) => (
-            <pre className="ag-pre ag-logs">
-              {page.map((entry, index) => (
-                <div key={`${entry.sequence ?? index}-${index}`} className={entry.stream === 'stderr' ? 'ag-log-err' : undefined}>
-                  {entry.at ? `${new Date(entry.at).toLocaleTimeString()} ` : ''}
-                  {entry.stream ? `[${entry.stream}] ` : ''}
-                  {entry.text}
-                </div>
-              ))}
-            </pre>
+            <LiveLogPre entries={page} following={following} onFollowingChange={setFollowing} />
           )}
         />
       ) : null}
@@ -344,5 +478,38 @@ function LogsSection({ taskId }: { taskId: string }) {
         </button>
       ) : null}
     </Section>
+  )
+}
+
+function LiveLogPre({
+  entries,
+  following,
+  onFollowingChange,
+}: {
+  entries: LogEntryView[]
+  following: boolean
+  onFollowingChange: (following: boolean) => void
+}) {
+  const pre = useRef<HTMLPreElement>(null)
+  useLayoutEffect(() => {
+    if (following && pre.current) pre.current.scrollTop = pre.current.scrollHeight
+  }, [entries, following])
+  return (
+    <pre
+      ref={pre}
+      className="ag-pre ag-logs"
+      onScroll={(event) => {
+        const element = event.currentTarget
+        onFollowingChange(isAtLogBottom(element.scrollTop, element.scrollHeight, element.clientHeight))
+      }}
+    >
+      {entries.map((entry, index) => (
+        <div key={`${entry.sequence ?? index}-${index}`} className={entry.stream === 'stderr' ? 'ag-log-err' : undefined}>
+          {entry.at ? `${new Date(entry.at).toLocaleTimeString()} ` : ''}
+          {entry.stream ? `[${entry.stream}] ` : ''}
+          {entry.text}
+        </div>
+      ))}
+    </pre>
   )
 }

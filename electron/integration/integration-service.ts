@@ -12,13 +12,15 @@ import type {
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
+import { scrubText } from '../security/public-text'
 import { boundedReason, systemClock, type Clock, type EventPublisher } from '../orchestration/ports'
 import { EventOutbox, runInTransaction } from '../orchestration/task-state-machine'
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
 import type { VerificationArtifactStore } from '../verification/artifact-store'
 import type { CommandRunResult, VerificationCommandRunner } from '../verification/command-runner'
 import { computeDiffFacts, isNonRegularChange } from '../verification/diff-facts'
-import { COMMIT_SHA, resolveCommit, runGit, statusEntries } from '../verification/git'
+import { inspectCommittedDiff, safeDiffPath } from '../verification/diff-publication'
+import { assertNoConfiguredMergeDrivers, COMMIT_SHA, resolveCommit, runGit, statusEntries } from '../verification/git'
 import { assertUserActor, type VerificationProfileService } from '../verification/verification-profile-service'
 
 export const INTEGRATION_ACTOR = 'forge-integration'
@@ -239,10 +241,15 @@ export class IntegrationService {
     }
 
     try {
+      await assertNoConfiguredMergeDrivers(repoPath)
       // (b) merge each verified head in dependency order.
       for (const task of order) {
         const passed = verified.get(task.id)!
         const message = `Forge: integrate task ${task.id}\n\n${task.objective.slice(0, 200)}\nVerified head ${passed.headCommit} (verification run ${passed.id})`
+        // extensions.worktreeConfig can add merge drivers visible only from
+        // this linked worktree, so recheck its effective config immediately
+        // before each merge as well as the source repository above.
+        await assertNoConfiguredMergeDrivers(worktree.path)
         // Writes the integration worktree: normal attribute handling (eol/filters) so commands run on what the user will get.
         const merge = await runGit(worktree.path, ['merge', '--no-ff', '--no-edit', '--no-verify', '-m', message, passed.headCommit], {
           identity: true,
@@ -279,22 +286,23 @@ export class IntegrationService {
 
       // (e) integration diff base..integrationHead.
       const facts = await computeDiffFacts(worktree.path, baseCommit, head)
-      const artifact = this.options.artifacts.write({
+      const publishedDiff = await inspectCommittedDiff(worktree.path, facts)
+      const artifact = publishedDiff === null ? null : this.options.artifacts.write({
         workflowId,
         kind: 'diff',
         name: `integration-${workflowId}-${head.slice(0, 12)}.diff`,
         content: facts.unified,
       })
-      integration.updateRun(run.id, { diffHash: facts.diffHash, diffArtifactId: artifact.id })
-      this.repos.verification.updateRun(verification.id, { diffHash: facts.diffHash, diffArtifactId: artifact.id, changedFiles: facts.changedFiles })
+      integration.updateRun(run.id, { diffHash: facts.diffHash, diffArtifactId: artifact?.id ?? null })
+      this.repos.verification.updateRun(verification.id, { diffHash: facts.diffHash, diffArtifactId: artifact?.id ?? null, changedFiles: facts.changedFiles.map(safeDiffPath) })
       const nonRegular = facts.files.filter(isNonRegularChange)
       this.repos.verification.addCheck({
         runId: verification.id,
         kind: 'diff',
         name: 'integration diff',
         status: nonRegular.length ? 'failed' : 'passed',
-        artifactId: artifact.id,
-        details: { diffHash: facts.diffHash, fileCount: facts.files.length, overlaps, nonRegular: nonRegular.map((file) => `${file.path} (${file.newMode})`) },
+        artifactId: artifact?.id ?? null,
+        details: { diffHash: facts.diffHash, patchWithheld: publishedDiff === null, fileCount: facts.files.length, overlaps, nonRegular: nonRegular.map((file) => `${file.path} (${file.newMode})`) },
       })
       if (nonRegular.length > 0) {
         const reason = `integrated tree contains non-regular files (symlink/gitlink): ${nonRegular.map((file) => file.path).join(', ')}`
@@ -393,13 +401,13 @@ export class IntegrationService {
       this.repos.verification.addCheck({
         runId,
         kind: 'command',
-        name: result.command.name,
+        name: scrubText(result.command.name, 1_000),
         status: result.status === 'passed' ? 'passed' : result.status === 'failed' ? 'failed' : 'error',
         exitCode: result.exitCode,
         durationMs: result.durationMs,
         executionId: result.executionId,
         artifactId: result.outputArtifactId,
-        details: { command: result.display, ...(result.error ? { error: boundedReason(result.error) } : {}) },
+        details: { command: scrubText(result.display, 4_000), ...(result.error ? { error: boundedReason(result.error) } : {}) },
       })
     }
   }

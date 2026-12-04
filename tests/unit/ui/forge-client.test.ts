@@ -25,6 +25,15 @@ describe('forgeClient without the Electron bridge', () => {
 })
 
 describe('forgeClient with a B+C-only bridge (no task-W namespaces)', () => {
+  it('forwards bounded workflow message-page requests through the typed bridge', async () => {
+    const page = { messages: [], nextCursor: 12, hasMore: true }
+    const bridge = { messages: { listPage: vi.fn(async () => page) } }
+    const { forgeClient } = await loadClient(bridge)
+
+    await expect(forgeClient.listMessagePage({ workflowId: 'w1', limit: 50 })).resolves.toEqual(page)
+    expect(bridge.messages.listPage).toHaveBeenCalledWith({ workflowId: 'w1', limit: 50 })
+  })
+
   it('routes B+C calls to the bridge with exactly the contract request shapes', async () => {
     const bridge = {
       workflow: {
@@ -94,7 +103,14 @@ describe('forgeClient with task-W namespaces present', () => {
       task: { getLogs: vi.fn(async () => ({ entries: ['a'], nextCursor: null })), retry: vi.fn(async () => ({})) },
       report: { get: vi.fn(async () => ({ markdown: '# Done', json: { ok: true } })) },
       settings: { getDefaultModel: vi.fn(async () => ({ providerId: 'p', modelId: 'm' })), setDefaultModel: vi.fn(async (m: unknown) => m) },
-      verification: { approveProfile: vi.fn(async () => ({ profile: { id: 'v', status: 'approved', commands: [] } })) },
+      verification: {
+        // W contract: approve takes { projectId, version }; the client resolves the version and re-reads the state from main.
+        getProfile: vi
+          .fn()
+          .mockResolvedValueOnce({ profile: { id: 'v', version: 3, status: 'pending_approval', commands: [] }, approved: false, proposed: [] })
+          .mockResolvedValueOnce({ profile: { id: 'v', version: 3, status: 'approved', commands: [] }, approved: true, proposed: [] }),
+        approveProfile: vi.fn(async () => ({ approved: true, version: 3 })),
+      },
     }
     const { forgeClient } = await loadClient(bridge)
     expect(forgeClient.isAvailable('forge:merge:approve')).toBe(true)
@@ -108,14 +124,17 @@ describe('forgeClient with task-W namespaces present', () => {
     expect(bridge.merge.reject).toHaveBeenCalledWith({ workflowId: 'w1', reason: 'not now' })
     expect(await forgeClient.getMerge('w1')).toBeNull()
     expect((await forgeClient.getTaskLogs({ taskId: 't1', limit: 200 })).entries[0].text).toBe('a')
-    expect(bridge.task.getLogs).toHaveBeenCalledWith({ taskId: 't1', limit: 200 })
+    // W contract: { taskId, attemptId?, cursor? } — the page size is fixed by main.
+    expect(bridge.task.getLogs).toHaveBeenCalledWith({ taskId: 't1' })
+    await forgeClient.getTaskLogs({ taskId: 't1', cursor: 42 })
+    expect(bridge.task.getLogs).toHaveBeenLastCalledWith({ taskId: 't1', cursor: '42' })
     await forgeClient.retryTask('t1')
     expect(bridge.task.retry).toHaveBeenCalledWith({ taskId: 't1' })
     expect(await forgeClient.getReport('w1')).toEqual({ markdown: '# Done', json: { ok: true } })
     expect(await forgeClient.getDefaultModel()).toEqual({ providerId: 'p', modelId: 'm' })
     expect(await forgeClient.setDefaultModel({ providerId: 'p', modelId: 'n' })).toEqual({ providerId: 'p', modelId: 'n' })
     expect((await forgeClient.approveVerificationProfile('proj', 'v')).profile?.status).toBe('approved')
-    expect(bridge.verification.approveProfile).toHaveBeenCalledWith({ projectId: 'proj', profileId: 'v' })
+    expect(bridge.verification.approveProfile).toHaveBeenCalledWith({ projectId: 'proj', version: 3 })
   })
 })
 

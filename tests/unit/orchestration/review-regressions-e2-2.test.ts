@@ -141,10 +141,9 @@ describe('M-2 regression: conservative glob intersection', () => {
     expect(widenings).toEqual([])
   })
 
-  // ADJUSTED per lead decision R-1: the common shapes are now proven
-  // (dir/** ∩ **/*.ext, ** ∩ X), and a pair that still cannot be proven while
-  // both sides are non-empty is a configuration error instead of a silent no-op.
-  it('ASSESS (R-1): realistic tester / TS-only profiles intersect correctly; an unprovable overlap is reported, never silent', () => {
+  // The runtime can enforce overlapping sets directly, even when their
+  // intersection cannot be represented as one glob expression.
+  it('ASSESS (R-1): unrepresentable overlaps remain writable only inside both scopes; disjoint prefixes conflict', () => {
     const lost: string[] = []
     for (const a of globs) {
       for (const b of globs) {
@@ -164,17 +163,25 @@ describe('M-2 regression: conservative glob intersection', () => {
       { toolPermissions: ['read_file', 'write_file'], filesystem: { writableGlobs: ['**/*.test.ts'], readOnly: false } },
       { fileOwnership: ['src/**'] }
     )
-    expect(permissions.writableOwnership).toEqual(['src/*.test.ts', 'src/**/*.test.ts'])
+    expect(permissions.writableOwnership).toEqual(['src/**'])
+    expect(permissions.narrowing.writableGlobSets).toEqual([['src/**'], ['**/*.test.ts']])
     expect(permissions.writableScopeConflict).toBeNull()
-    // Every pair that is still unprovable surfaces as a configuration conflict.
+    expect(isWritableUnderNarrowing('src/a.test.ts', permissions.narrowing)).toBe(true)
+    expect(isWritableUnderNarrowing('src/a.js', permissions.narrowing)).toBe(false)
+    // Unrepresentable pairs with a sampled real intersection are not misreported as disjoint.
     for (const pair of lost) {
       const [task, profile] = pair.split(' ∩ ')
+      if (!files.some((file) => matches(task, file) && matches(profile, file))) continue
       const conflict = computeEffectivePermissions(
         { toolPermissions: ['write_file'], filesystem: { writableGlobs: [profile], readOnly: false } },
         { fileOwnership: [task] }
       ).writableScopeConflict
-      expect(conflict, pair).not.toBeNull()
+      expect(conflict, pair).toBeNull()
     }
+    expect(computeEffectivePermissions(
+      { toolPermissions: ['write_file'], filesystem: { writableGlobs: ['docs/**'], readOnly: false } },
+      { fileOwnership: ['src/**'] }
+    ).writableScopeConflict).not.toBeNull()
   })
 
   it('ASSESS (R-1, end to end): a tester profile (**/*.test.ts) on a src/** task writes src/a.test.ts and Forge commits it', async () => {
@@ -234,7 +241,7 @@ describe('m-1 regression: cancelPending only touches pending approvals', () => {
 })
 
 describe('m-5 regression: refusal threshold', () => {
-  it('ASSESS: exactly 5 refusals still SUCCEED (implementer chose "> 5"; the lead asked for failure "after 5 refusals")', async () => {
+  it('tolerates exactly five blocked tool calls (the sixth fails under the confirmed policy)', async () => {
     const h = await harness()
     const profile = h.createProfile({ filesystem: { writableGlobs: ['src/api/**'], readOnly: false } })
     h.addTask({ id: 'task-five', fileOwnership: ['src/**'] })

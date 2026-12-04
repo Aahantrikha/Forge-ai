@@ -5,6 +5,7 @@ import { IpcChannels } from '../../../src/shared/ipc'
 import { decodeIpcError, encodeIpcError } from '../../../src/shared/ipc-errors'
 import { ForgeErrorImpl } from '../../../src/shared/errors'
 import type {
+  AgentMessagePage,
   AgentProfile,
   AgentProfileVersionSummary,
   AssignmentCandidate,
@@ -21,6 +22,7 @@ import { sanitizeRemote } from '../../../electron/orchestration/git-repository'
 import { scrubText, toPublicForgeError } from '../../../electron/ipc/forge-errors'
 import { IpcArgs, IpcValidationError } from '../../../electron/ipc/validation'
 import { WORKFLOW_IPC_CHANNELS } from '../../../electron/ipc/workflow-ipc'
+import { PIPELINE_IPC_CHANNELS } from '../../../electron/ipc/pipeline-ipc'
 import { Harness, git, plannerOutput, type IpcInvokeError } from './harness'
 
 const GOAL = 'Ship a payments feature'
@@ -73,14 +75,31 @@ describe('IPC wiring (BC-5)', () => {
       expect(preload).toContain(`IpcChannels.${key}`)
       expect(h.handlers.has(channel)).toBe(true)
     }
-    expect(main).toContain('registerWorkflowIpc(ipcMain')
+    expect(main).toContain('registerWorkflowIpc(rendererIpc')
     // No generic passthrough was added to the preload.
     expect(preload).not.toMatch(/invoke:\s*\(channel/)
     expect(preload).not.toContain('exposeInMainWorld(\'ipcRenderer\'')
-    expect(WORKFLOW_IPC_CHANNELS).toHaveLength(29)
+    expect(WORKFLOW_IPC_CHANNELS).toHaveLength(31)
+    expect(WORKFLOW_IPC_CHANNELS).toContain('forge:message:list-page')
     for (const name of ['create-plan', 'cancel-planning', 'list', 'get', 'get-plan', 'approve-plan', 'reject-plan', 'start-execution', 'pause', 'resume', 'cancel', 'renew-execution-approval']) {
       expect(WORKFLOW_IPC_CHANNELS).toContain(`forge:workflow:${name}`)
     }
+  })
+
+  it('task W: W channels are disjoint from the B+C set, whitelisted and validated; without the pipeline dispatch stays disabled', async () => {
+    const workflowChannels = new Set<string>(WORKFLOW_IPC_CHANNELS)
+    for (const channel of PIPELINE_IPC_CHANNELS) {
+      expect(workflowChannels.has(channel)).toBe(false)
+      const key = Object.entries(IpcChannels).find(([, value]) => value === channel)![0]
+      expect(Object.keys(IpcArgs)).toContain(key)
+    }
+    expect(PIPELINE_IPC_CHANNELS).toHaveLength(18)
+    // This harness composes B+C WITHOUT createScheduler: the zero-capacity scheduler and an honest flag.
+    expect(h.services.control.dispatchEnabled).toBe(false)
+    const projectId = await h.registerProject()
+    h.respondWith(plannerOutput(GOAL))
+    const created = await h.invoke<CreatePlanCommandResult>(IpcChannels.workflowCreatePlan, { projectId, goal: GOAL })
+    expect((await h.invoke<PlanReadModel>(IpcChannels.workflowGetPlan, { workflowId: created.workflowId })).dispatchEnabled).toBe(false)
   })
 
   it('project:register takes no arguments; the path comes only from the main-process picker', async () => {
@@ -192,6 +211,58 @@ describe('profiles, assignments and their typed events', () => {
       forgeEvents.length = 0
     })
 
+    it('lists persisted task messages and rejects cross-workflow task queries', async () => {
+      const task = plan.tasks[0]
+      const createAgent = (id: string, assignedTaskId: string) => h.context.repositories.agents.create({
+        id,
+        workflowId: created.workflowId,
+        role: id,
+        systemInstructions: '',
+        modelConfig: { providerId: 'opencode', modelId: 'test' },
+        assignedTaskId,
+        workingDirectory: h.repo,
+      })
+      const sender = createAgent('agent-sender', task.id)
+      const receiver = createAgent('agent-receiver', task.id)
+      const posted = h.context.repositories.messages.create({
+        workflowId: created.workflowId,
+        taskId: task.id,
+        senderId: sender.id,
+        receiverId: receiver.id,
+        type: 'handoff',
+        content: 'Review the parser output before continuing.',
+      })
+      expect(await h.invoke(IpcChannels.messageList, { workflowId: created.workflowId, taskId: task.id })).toEqual([posted])
+      await expectIpcError(h.invoke(IpcChannels.messageList, { workflowId: created.workflowId, taskId: 'task-from-another-workflow' }), 'NOT_FOUND')
+    })
+
+    it('pages workflow messages in stable chronological slices and caps the requested page size', async () => {
+      const taskId = plan.tasks[0].id
+      const persisted = Array.from({ length: 4 }, (_, index) => h.context.repositories.messages.create({
+        workflowId: created.workflowId,
+        taskId,
+        senderId: 'agent-sender',
+        receiverId: null,
+        type: 'status',
+        content: `status-${index}`,
+      }))
+
+      const latest = await h.invoke<AgentMessagePage>(IpcChannels.messageListPage, { workflowId: created.workflowId, limit: 2 })
+      expect(latest.messages.map((message) => message.id)).toEqual(persisted.slice(2).map((message) => message.id))
+      expect(latest.hasMore).toBe(true)
+      expect(latest.nextCursor).not.toBeNull()
+
+      const older = await h.invoke<AgentMessagePage>(IpcChannels.messageListPage, {
+        workflowId: created.workflowId,
+        beforeCursor: latest.nextCursor!,
+        limit: 2,
+      })
+      expect(older.messages.map((message) => message.id)).toEqual(persisted.slice(0, 2).map((message) => message.id))
+      expect(older).toMatchObject({ hasMore: false, nextCursor: null })
+      await expectIpcError(h.invoke(IpcChannels.messageListPage, { workflowId: 'missing-workflow' }), 'NOT_FOUND')
+      await expectIpcError(h.invoke(IpcChannels.messageListPage, { workflowId: created.workflowId, limit: 51 }), 'INVALID_ARGUMENT')
+    })
+
     it('suggest / accept-suggestion / assign-manual / revoke / list map onto typed assignment events', async () => {
       const [api] = plan.tasks
       const suggestions = await h.invoke<AssignmentCandidate[]>(IpcChannels.assignmentSuggest, { taskId: api.id, limit: 3 })
@@ -204,19 +275,21 @@ describe('profiles, assignments and their typed events', () => {
         version: suggestions[0].version,
       })
       expect(accepted).toMatchObject({ mode: 'assisted', source: 'ai_suggestion_accepted', actor: 'user', suggestedRole: 'backend' })
+      const apiScopedQa = h.services.profiles.duplicate('builtin:qa', { name: 'QA' })
+      h.services.profiles.update(apiScopedQa.id, { filesystem: { writableGlobs: ['electron/api/**'], readOnly: false } })
       await expectIpcError(
-        h.invoke(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: 'builtin:qa', actor: 'policy' }),
+        h.invoke(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: apiScopedQa.id, actor: 'policy' }),
         'INVALID_ARGUMENT'
       )
-      const manual = await h.invoke<TaskAssignment>(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: 'builtin:qa', rationale: 'qa first' })
-      expect(manual).toMatchObject({ mode: 'manual', actor: 'user', profileId: 'builtin:qa' })
+      const manual = await h.invoke<TaskAssignment>(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: apiScopedQa.id, rationale: 'qa first' })
+      expect(manual).toMatchObject({ mode: 'manual', actor: 'user', profileId: apiScopedQa.id })
 
       const created = forgeEvents.filter((event) => event.type === 'assignment:created')
       expect(created).toHaveLength(2)
       expect(created[1]).toMatchObject({
         workflowId: plan.workflow.id,
         taskId: api.id,
-        payload: { assignmentId: manual.id, profileId: 'builtin:qa', profileVersion: 1, mode: 'manual', source: 'user', supersededAssignmentId: accepted.id },
+        payload: { assignmentId: manual.id, profileId: apiScopedQa.id, profileVersion: 2, mode: 'manual', source: 'user', supersededAssignmentId: accepted.id },
       })
 
       const revoked = await h.invoke<TaskAssignment>(IpcChannels.assignmentRevoke, { taskId: api.id, reason: 'wrong profile' })

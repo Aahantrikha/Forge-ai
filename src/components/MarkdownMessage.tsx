@@ -101,6 +101,15 @@ function renderInline(text: string): React.ReactNode[] {
   return tokens
 }
 
+function tableCells(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '')
+  return trimmed.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, '|'))
+}
+
+function isTableSeparator(line: string): boolean {
+  return /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line)
+}
+
 /**
  * Lightweight, safe markdown message renderer supporting streaming text,
  * code blocks with syntax styling and copy functionality, headers, lists, and inline formatting.
@@ -136,9 +145,34 @@ export function MarkdownMessage({ content }: MarkdownMessageProps) {
       }
     }
 
-    for (const line of textLines) {
+    for (let lineIndex = 0; lineIndex < textLines.length; lineIndex += 1) {
+      const line = textLines[lineIndex]
       const trimmed = line.trim()
-      if (trimmed.startsWith('# ')) {
+      if (lineIndex + 1 < textLines.length && trimmed.includes('|') && isTableSeparator(textLines[lineIndex + 1])) {
+        flushList()
+        const headers = tableCells(trimmed)
+        const rows: string[][] = []
+        lineIndex += 2
+        while (lineIndex < textLines.length && textLines[lineIndex].trim().includes('|')) {
+          rows.push(tableCells(textLines[lineIndex]))
+          lineIndex += 1
+        }
+        lineIndex -= 1
+        segments.push(
+          <table key={`table_${segIdx++}`} className="ag-table markdown-table">
+            <thead>
+              <tr>{headers.map((cell, index) => <th key={index} scope="col">{renderInline(cell)}</th>)}</tr>
+            </thead>
+            <tbody>
+              {rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {headers.map((_, cellIndex) => <td key={cellIndex}>{renderInline(row[cellIndex] ?? '')}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )
+      } else if (trimmed.startsWith('# ')) {
         flushList()
         segments.push(<h2 key={`h1_${segIdx++}`} className="markdown-h1">{renderInline(trimmed.slice(2))}</h2>)
       } else if (trimmed.startsWith('## ')) {

@@ -26,3 +26,12 @@ export function paginate<T>(items: readonly T[], page: number, pageSize = DEFAUL
 export function needsPaging(count: number): boolean {
   return count > PAGE_THRESHOLD
 }
+
+/** Keep a live list on its newest page only while the reader is following it. */
+export function pageAfterGrowth(page: number, previousCount: number, nextCount: number, pageSize = DEFAULT_PAGE_SIZE): number {
+  if (nextCount <= previousCount) return page
+  const size = Math.max(1, Math.floor(pageSize))
+  const previousLast = Math.max(0, Math.ceil(previousCount / size) - 1)
+  const nextLast = Math.max(0, Math.ceil(nextCount / size) - 1)
+  return !needsPaging(previousCount) || page >= previousLast ? nextLast : page
+}

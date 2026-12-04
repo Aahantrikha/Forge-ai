@@ -8,6 +8,7 @@ import {
   type PlanReadModel,
   type PlanTaskOwnership,
   type WorkflowStatus,
+  type WorkflowStartExecutionResult,
 } from '../../shared/domain'
 import { profileRef } from './format'
 
@@ -75,26 +76,59 @@ const TERMINAL: readonly WorkflowStatus[] = ['completed', 'failed', 'cancelled']
  * so buttons are only enabled when main can accept them. Main still enforces
  * every rule and shows the native confirmation; this is display only.
  */
-export function planActions(plan: Pick<PlanReadModel, 'workflow' | 'approved' | 'executionApproved' | 'unassignedTaskIds' | 'approval'>): PlanActions {
+export function planActions(plan: Pick<PlanReadModel, 'workflow' | 'approved' | 'executionApproved' | 'unassignedTaskIds' | 'approval' | 'dispatchEnabled'>): PlanActions {
   const status = plan.workflow.status
   const awaiting = status === 'awaiting_approval'
   const started = STARTED.includes(status)
   const terminal = TERMINAL.includes(status)
   const canApprove = awaiting && !plan.approved
   const canReject = awaiting
-  const canStart = awaiting && plan.approved
+  const unassigned = plan.unassignedTaskIds.length
+  const canStart = awaiting && plan.approved && unassigned === 0
   const canRenew = started && !plan.executionApproved
   let gate: string
   if (terminal) gate = `Workflow is ${status}.`
   else if (status === 'planning') gate = 'Planning is still running.'
   else if (awaiting && !plan.approved) {
-    gate = plan.approval && !plan.approval.current ? 'Plan changed since the last approval — approve again.' : 'Plan needs approval.'
-  } else if (awaiting && plan.unassignedTaskIds.length > 0) gate = `${plan.unassignedTaskIds.length} task(s) still unassigned.`
-  else if (awaiting) gate = 'Plan approved — ready to start execution.'
-  else if (canRenew) gate = 'Assignments changed — re-confirm the assignment set before new tasks start.'
+    gate = plan.approval && !plan.approval.current ? 'The plan needs a current approval. Review it and approve again.' : 'Plan needs approval.'
+  } else if (awaiting && unassigned > 0) {
+    gate = `Plan approved. Assign ${unassigned === 1 ? 'the remaining task' : `${unassigned} remaining tasks`} before confirming execution.`
+  } else if (awaiting && plan.dispatchEnabled === false) {
+    gate = 'Plan approved and tasks assigned. You can confirm readiness. Dispatch is unavailable in this build.'
+  } else if (awaiting) gate = 'Plan approved and tasks assigned. Confirm execution to proceed.'
+  else if (canRenew) gate = 'Assignments changed. Confirm the current assignment set again.'
   else if (started) gate = 'Execution approved for the current assignment set.'
   else gate = `Workflow is ${status}.`
   return { canApprove, canReject, canStart, canRenew, canEditAssignments: awaiting || started, gate }
+}
+
+export function executionStartNotice(result: WorkflowStartExecutionResult): { tone: 'good' | 'warn' | 'info'; text: string } {
+  if (result.started === false) {
+    return {
+      tone: 'warn',
+      text: result.reason === 'unassigned_tasks'
+        ? 'Assign every remaining task before confirming execution.'
+        : 'Execution confirmation was declined.',
+    }
+  }
+
+  const ready = result.readyTaskIds.length
+  const blocked = result.blockedTaskIds.length
+  const counts = `${ready} ready, ${blocked} blocked.`
+  if (result.dispatchEnabled !== true) {
+    return { tone: 'warn', text: `Execution readiness confirmed. Dispatch is unavailable in this build. ${counts}` }
+  }
+  if (result.dispatchedCount > 0) {
+    const count = result.dispatchedCount
+    return { tone: 'good', text: `Execution started. ${count} ${count === 1 ? 'task dispatched' : 'tasks dispatched'}. ${counts}` }
+  }
+  return { tone: 'info', text: `Execution confirmed. No tasks dispatched yet. ${counts} Open the Execution board for task status.` }
+}
+
+export function dispatchStatus(dispatchEnabled: boolean | undefined, loading: boolean): { tone: 'info' | 'warn'; text: string } {
+  if (dispatchEnabled === true) return { tone: 'info', text: 'Agent dispatch enabled' }
+  if (dispatchEnabled === false) return { tone: 'warn', text: 'Agent dispatch unavailable in this build' }
+  return { tone: 'info', text: loading ? 'Checking agent dispatch capability…' : 'Agent dispatch capability unknown' }
 }
 
 export function validateGoal(goal: string): string | null {

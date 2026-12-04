@@ -15,7 +15,7 @@ export interface IpcMainLike {
 
 export interface WorkflowIpcDependencies {
   services: WorkflowServices
-  repositories: Pick<Repositories, 'workflows' | 'agentProfiles' | 'tasks'>
+  repositories: Pick<Repositories, 'workflows' | 'agentProfiles' | 'tasks' | 'messages'>
   /** Opens the native folder picker in main. Returns null when cancelled. */
   pickProjectDirectory: () => Promise<string | null>
   log?: ErrorLogger
@@ -35,6 +35,8 @@ export const WORKFLOW_IPC_CHANNELS = [
   IpcChannels.workflowResume,
   IpcChannels.workflowCancel,
   IpcChannels.workflowRenewExecutionApproval,
+  IpcChannels.messageList,
+  IpcChannels.messageListPage,
   IpcChannels.profileList,
   IpcChannels.profileGet,
   IpcChannels.profileCreate,
@@ -103,7 +105,30 @@ export function registerWorkflowIpc(ipc: IpcMainLike, deps: WorkflowIpcDependenc
   route(IpcChannels.workflowGet, IpcArgs.workflowGet, ([request]) =>
     services.review.getWorkflowDetail(request.workflowId, services.createPlan.isPlanning(request.workflowId))
   )
-  route(IpcChannels.workflowGetPlan, IpcArgs.workflowGetPlan, ([request]) => services.review.getPlan(request.workflowId))
+  route(IpcChannels.workflowGetPlan, IpcArgs.workflowGetPlan, ([request]) => ({
+    ...services.review.getPlan(request.workflowId),
+    // Task W: report whether main runs the real dispatch pipeline.
+    dispatchEnabled: services.control.dispatchEnabled,
+  }))
+  route(IpcChannels.messageList, IpcArgs.messageList, ([request]) => {
+    if (!repositories.workflows.getById(request.workflowId)) {
+      throw new ForgeErrorImpl('NOT_FOUND', 'Workflow does not exist.', { workflowId: request.workflowId })
+    }
+    if (request.taskId) {
+      const task = repositories.tasks.getById(request.taskId)
+      if (!task || task.workflowId !== request.workflowId) {
+        throw new ForgeErrorImpl('NOT_FOUND', 'Task does not belong to this workflow.', { taskId: request.taskId })
+      }
+      return repositories.messages.listByTask(request.workflowId, request.taskId)
+    }
+    return repositories.messages.listByWorkflow(request.workflowId)
+  })
+  route(IpcChannels.messageListPage, IpcArgs.messageListPage, ([request]) => {
+    if (!repositories.workflows.getById(request.workflowId)) {
+      throw new ForgeErrorImpl('NOT_FOUND', 'Workflow does not exist.', { workflowId: request.workflowId })
+    }
+    return repositories.messages.listWorkflowPage(request.workflowId, request.beforeCursor, request.limit)
+  })
   route(IpcChannels.workflowApprovePlan, IpcArgs.workflowApprovePlan, ([request]) =>
     services.review.approve(request.workflowId, request.planFingerprint)
   )

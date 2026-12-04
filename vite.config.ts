@@ -1,9 +1,12 @@
 import { defineConfig } from 'vite'
 import type { Plugin } from 'vite'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import electron from 'vite-plugin-electron/simple'
 import react from '@vitejs/plugin-react'
 import { cspMeta, DEV_CSP_CONTENT, PROD_CSP_CONTENT } from './src/shared/csp'
+
+const configDirectory = path.dirname(fileURLToPath(import.meta.url))
 
 /**
  * CSP injection (§9): injected at build time so the looser development policy
@@ -30,18 +33,11 @@ export default defineConfig({
       main: {
         // Shortcut of `build.lib.entry`.
         entry: 'electron/main.ts',
-        vite: {
-          build: {
-            rollupOptions: {
-              external: ['better-sqlite3'],
-            },
-          },
-        },
       },
       preload: {
         // Shortcut of `build.rollupOptions.input`.
         // Preload scripts may contain Web assets, so use the `build.rollupOptions.input` instead `build.lib.entry`.
-        input: path.join(__dirname, 'electron/preload.ts'),
+        input: path.join(configDirectory, 'electron/preload.ts'),
       },
       // NOTE: the `renderer` node-polyfill option from the starter template is
       // intentionally removed — the renderer must not have Node access (§9).

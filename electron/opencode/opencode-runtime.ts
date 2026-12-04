@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { EventDraft, EventType } from '../../src/shared/domain'
+import type { AgentMessage, EventDraft, EventType } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { Repositories } from '../persistence/repositories'
 import { buildServerConfig, type ExecutionProfileName } from './execution-profiles'
@@ -14,8 +14,9 @@ export interface OpencodeRuntimeOptions {
   /** Forge-owned directory (under userData). Nothing from a user repository lives here. */
   rootDirectory: string
   /** `dispatch` lets the tool executor fail closed for attempt-bound agents without narrowing (E2 R-3). */
-  repositories: Pick<Repositories, 'agents' | 'worktrees' | 'dispatch'>
+  repositories: Pick<Repositories, 'agents' | 'worktrees' | 'dispatch' | 'messages' | 'tasks'>
   recordSecurity: (record: SecurityRecord) => void
+  onMessageCreated?: (message: AgentMessage) => void
   binaryPath?: string
   pollIntervalMs?: number
 }
@@ -80,6 +81,7 @@ export class OpencodeRuntime {
     this.executor = new ForgeToolExecutor({
       repositories: options.repositories,
       getCommandRunner: () => this.commandRunner,
+      onMessageCreated: options.onMessageCreated,
     })
     this.mediator = new PermissionMediator({
       getClient: () => this.supervisor.current()?.client ?? null,
@@ -190,11 +192,19 @@ export class OpencodeRuntime {
     return path.join(this.options.rootDirectory, 'sessions', profile)
   }
 
+  /** Synchronous, idempotent kill path used when a bounded shutdown runs out of time. */
+  forceStop(reason = 'Forge is exiting.'): void {
+    this.disposed = true
+    this.mediator.stop()
+    this.mediator.releaseAll(reason)
+    this.supervisor.forceStop()
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true
     this.mediator.stop()
     this.mediator.releaseAll('The OpenCode runtime was disposed.')
-    this.supervisor.stop()
+    await this.supervisor.stop()
     await this.toolServer.stop()
   }
 }

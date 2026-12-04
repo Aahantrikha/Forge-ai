@@ -9,7 +9,7 @@ import { ExecutionScheduler } from '../../../electron/orchestration/scheduler'
 import { WorkflowStateMachine } from '../../../electron/orchestration/workflow-state-machine'
 import { ApprovalService } from '../../../electron/security/approval-service'
 import { ForgeErrorImpl } from '../../../src/shared/errors'
-import { createGitFixture, removeDirectoryWithRetry } from '../git-worktrees/git-fixture'
+import { createGitFixture, removeDirectoryWithRetry, runGit as runFixtureGit } from '../git-worktrees/git-fixture'
 import { FakeApprovalGate, FakeAssignments, FakeExecutor, assignment } from '../../unit/orchestration/execution-harness'
 
 interface Env {
@@ -58,7 +58,18 @@ describe('WorktreeManagerProvisioner over the existing WorktreeManager (temp git
     env.context.repositories.tasks.create({ id: 'task-1', workflowId: env.workflowId, objective: 'x', taskType: 'coding' })
 
     const first = await env.provisioner.provision(env.workflowId, 'task-1', 'coding')
+    const pinnedBase = env.context.repositories.worktrees.getById(first.worktreeId)!.baseCommit
+    expect(env.context.repositories.workflows.getById(env.workflowId)?.baseCommit).toBe(pinnedBase)
+
+    // Move repository HEAD after the initial legacy fallback. Later attempts
+    // must keep the first base persisted on the workflow.
+    fs.writeFileSync(path.join(env.source, 'README.md'), 'advanced project head\n')
+    await runFixtureGit(env.source, 'add', 'README.md')
+    await runFixtureGit(env.source, 'commit', '--quiet', '-m', 'advance main after workflow started')
+    expect((await runFixtureGit(env.source, 'rev-parse', 'HEAD')).trim()).not.toBe(pinnedBase)
+
     const second = await env.provisioner.provision(env.workflowId, 'task-1', 'coding')
+    expect(env.context.repositories.worktrees.getById(second.worktreeId)!.baseCommit).toBe(pinnedBase)
     expect(first.worktreeId).not.toBe(second.worktreeId)
     expect(first.path).not.toBe(second.path)
     for (const wt of [first, second]) {

@@ -94,6 +94,8 @@ export type SkipReason =
   | 'global_cap'
   | 'profile_cap'
   | 'file_conflict'
+  /** Task W: the pre-claim gate (ExecutionStartGate) refused new claims for this workflow. */
+  | 'start_gate'
 
 export interface SchedulingInput {
   /** Dispatch candidates in deterministic order (see computeReadySet). */
@@ -241,6 +243,14 @@ export interface ExecutionSchedulerOptions {
   shutdownTimeoutMs?: number
   /** Called with non-fatal background errors (release failures, tick errors). */
   onError?: (error: unknown, context: string) => void
+  /**
+   * Task W: pre-claim gate, consulted immediately before EVERY claim (bound to
+   * B+C's ExecutionStartGate). Fails closed: false or a throw => no new claim
+   * for that workflow; attempts already running are not affected.
+   */
+  claimGate?: { isApproved(workflowId: string): boolean }
+  /** Task W: attempt lifecycle hook (claimed / settled). Observability only; never throws into the core. */
+  onAttempt?: (phase: 'started' | 'finished', attempt: DispatchAttempt) => void
 }
 
 export interface TickResult {
@@ -417,6 +427,11 @@ export class ExecutionScheduler {
     const dispatched: DispatchAttempt[] = []
     const skipped = [...decision.skipped]
     for (const choice of decision.dispatch) {
+      // Pre-claim gate, re-read synchronously right before each claim (no await in between).
+      if (!this.claimAllowed(workflowId)) {
+        skipped.push({ taskId: choice.taskId, reason: 'start_gate', detail: 'execution start approval does not match the current plan + assignments' })
+        continue
+      }
       try {
         const claim = this.ledger.claim({
           taskId: choice.taskId,
@@ -430,6 +445,7 @@ export class ExecutionScheduler {
         }
         if (!claim.created || !claim.attempt) continue
         dispatched.push(claim.attempt)
+        this.notifyAttempt('started', claim.attempt.id)
         const task = this.options.repositories.tasks.getById(choice.taskId)!
         this.launch(claim.attempt, task, choice.assignment)
       } catch (error) {
@@ -441,6 +457,28 @@ export class ExecutionScheduler {
     const backoffs = skipped.filter((skip) => skip.reason === 'backoff').map((skip) => Number(skip.detail))
     if (backoffs.length > 0) this.scheduleWakeup(workflowId, Math.min(...backoffs) - now)
     return { dispatched, skipped, promoted, blocked }
+  }
+
+  /** Fail closed: no gate configured => allowed (E1 default); a throwing gate => refused. */
+  private claimAllowed(workflowId: string): boolean {
+    const gate = this.options.claimGate
+    if (!gate) return true
+    try {
+      return gate.isApproved(workflowId) === true
+    } catch (error) {
+      this.reportError(error, 'claim-gate')
+      return false
+    }
+  }
+
+  private notifyAttempt(phase: 'started' | 'finished', attemptId: string): void {
+    if (!this.options.onAttempt) return
+    try {
+      const attempt = this.options.repositories.dispatch.getById(attemptId)
+      if (attempt) this.options.onAttempt(phase, attempt)
+    } catch (error) {
+      this.reportError(error, 'attempt-hook')
+    }
   }
 
   private applyReadySet(workflowId: string): { promoted: string[]; blocked: string[] } {
@@ -501,6 +539,9 @@ export class ExecutionScheduler {
     this.inFlight.set(attempt.id, entry)
     entry.promise = this.runAttempt(entry, task, assignment).finally(() => {
       this.inFlight.delete(attempt.id)
+      // Only a settled attempt is reported; one left active by shutdown is recovered at the next start.
+      const settled = this.options.repositories.dispatch.getById(attempt.id)
+      if (settled && !['claimed', 'provisioning', 'running'].includes(settled.state)) this.notifyAttempt('finished', attempt.id)
       try {
         this.workflows.recompute(attempt.workflowId)
       } catch (error) {

@@ -14,8 +14,7 @@ import { AgentRuntime } from './agents/agent-runtime'
 import { LocalExecutionService } from './execution/local-execution-service'
 import { WorktreeManager } from './execution/worktree-manager'
 import { IpcArgs, validateArgs } from './ipc/validation'
-import { registerWorkflowIpc } from './ipc/workflow-ipc'
-import { createWorkflowServices } from './orchestration/workflow-services'
+import { registerWorkflowIpc, type IpcMainLike } from './ipc/workflow-ipc'
 import { isPlannerProviderEvent } from './orchestration/create-plan-command'
 import { createDialogConfirmation } from './orchestration/human-confirmation'
 import { ModelGateway } from './models/model-gateway'
@@ -26,6 +25,28 @@ import { ApprovalService } from './security/approval-service'
 import { promptForApproval } from './security/approval-prompt'
 import { CommandPolicy } from './security/command-policy'
 import { createForgeContext, disposeForgeContext } from './context'
+import { AgentActivityRouter } from './ipc/agent-activity'
+import { assertRendererAgentAccess } from './ipc/legacy-agent-access'
+import { registerApprovalPrompts } from './ipc/approval-routing'
+import { DefaultModelSettings } from './ipc/default-model-settings'
+import { registerPipelineIpc } from './ipc/pipeline-ipc'
+import { resolveUserDataOverride } from './ipc/user-data'
+import { resolveRendererTarget } from './security/renderer-target'
+import { createPipelineServices } from './orchestration/workflow-services'
+import { OpencodeReviewer, type ReviewerAdapter } from './verification/opencode-reviewer'
+import type { AgentEvent } from '../src/shared/agent'
+
+// Task W: FORGE_USER_DATA_DIR (absolute) redirects userData BEFORE anything
+// below opens the database, the log or the OpenCode runtime. Used by smoke
+// tests so they never touch the real %APPDATA%\Forge AI\forge.db.
+const userDataOverride = resolveUserDataOverride(process.env)
+if (userDataOverride) app.setPath('userData', userDataOverride)
+
+// Recovery assumes that no other process is using this userData directory.
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0)
+  process.exit(0)
+}
 
 const logPath = path.join(app.getPath('userData'), 'electron-debug.log')
 try {
@@ -55,13 +76,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 //
 process.env.APP_ROOT = path.join(__dirname, '..')
 
-// 🚧 Use ['ENV_NAME'] avoid vite:define plugin - Vite@2.x
-export const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
+// Packaged apps must never load a renderer URL from process environment. The
+// preload bridge has privileged IPC access, so only unpackaged loopback dev
+// servers may be selected here.
+const rendererTarget = resolveRendererTarget(app.isPackaged, process.env['VITE_DEV_SERVER_URL'])
+export const VITE_DEV_SERVER_URL = rendererTarget.kind === 'dev-server' ? rendererTarget.url : undefined
 const isDevelopment = !!VITE_DEV_SERVER_URL
 export const MAIN_DIST = path.join(process.env.APP_ROOT, 'dist-electron')
 export const RENDERER_DIST = path.join(process.env.APP_ROOT, 'dist')
 
-process.env.VITE_PUBLIC = path.join(process.env.APP_ROOT, 'public')
+process.env.VITE_PUBLIC = isDevelopment ? path.join(process.env.APP_ROOT, 'public') : RENDERER_DIST
 
 /**
  * Security posture (Forge AI spec §9), configured ONCE and reported verbatim
@@ -110,16 +134,59 @@ const opencodeRuntime = new OpencodeRuntime({
     })
     forge.events.emit(securityRecordToEvent(record))
   },
+  onMessageCreated: (message) => {
+    forge.events.emit({
+      type: 'message:received',
+      workflowId: message.workflowId,
+      agentId: message.receiverId,
+      taskId: message.taskId,
+      payload: {
+        messageId: message.id,
+        senderId: message.senderId,
+        receiverId: message.receiverId,
+        type: message.type,
+      },
+    })
+  },
 })
-modelGateway
-  .getRegistry()
-  .register(new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event), opencodeRuntime))
+const opencodeAdapter = new OpencodeAdapter((event) => modelGateway.ingestProviderEvent(event), opencodeRuntime)
+modelGateway.getRegistry().register(opencodeAdapter)
 const agentService = new AgentService(() => win, modelGateway, chatHistoryService)
+
+// Task W: the independent reviewer runs on the hardened OpenCode stack (read-only
+// `chat` profile rooted at the task worktree). Its sessions are Forge-internal:
+// their raw output never leaves main.
+const reviewerSessions = new Set<string>()
+const reviewerListeners = new Set<(event: AgentEvent) => void>()
+const reviewerAdapter: ReviewerAdapter = {
+  createSession: async (options) => {
+    const session = await opencodeAdapter.createSession(options)
+    reviewerSessions.add(session.id)
+    return session
+  },
+  submitPrompt: (options) => opencodeAdapter.submitPrompt(options),
+  cancel: (sessionId) => opencodeAdapter.cancel(sessionId),
+}
+const activityRouter = new AgentActivityRouter({
+  sendActivity: (event) => {
+    if (win && !win.isDestroyed()) win.webContents.send(IpcChannels.forgeEvent, event)
+  },
+  sendChat: (event) => agentService.broadcastEvent(event),
+  isInternalSession: (sessionId) => reviewerSessions.has(sessionId),
+})
 modelGateway.setEventSink((event) => {
-  // Planner sessions (workflow-bound, no agent) stream raw model output that
-  // must never reach the renderer: only the validated, persisted plan does.
+  for (const listener of reviewerListeners) {
+    try {
+      listener(event)
+    } catch {
+      // a reviewer listener failure never affects routing
+    }
+  }
+  // Planner output is dropped (only the validated plan reaches the renderer),
+  // reviewer output stays in main, worker (task agent) events become bounded,
+  // redacted agent:activity events, and chat events go to the chat view.
   if (isPlannerProviderEvent(event)) return
-  agentService.broadcastEvent(event)
+  activityRouter.route(event)
 })
 const agentRegistry = new AgentRegistry()
 const agentFactory = new AgentFactory(forge.repositories, modelGateway, forge.events, forge.logger)
@@ -130,20 +197,14 @@ const trustedSpawnRequestBuilder = new TrustedSpawnRequestBuilder(forge.reposito
 const artifactDirectory = path.join(userDataPath, 'artifacts')
 const approvalService = new ApprovalService(forge.repositories, forge.events)
 const commandPolicy = new CommandPolicy(approvalService)
-// M5.2-H: trusted create-plan, plan review/approval (bound to E1's
-// PlanApprovalGate), profiles and assignments. Seeds built-in profiles and
-// fails planning runs orphaned by a previous process (both idempotent).
-// Plan approval, execution start and running-workflow assignment changes are
-// confirmed by the human in a native dialog owned by main (same model as the
-// approval:required flow below); the renderer can only ask.
-const workflowServices = createWorkflowServices({
-  context: forge,
-  gateway: modelGateway,
-  confirmation: createDialogConfirmation(
-    (options, parent) => (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options)),
-    () => (win && !win.isDestroyed() ? win : null)
-  ),
-})
+// Plan approval, execution start, running-workflow assignment changes, task
+// retry, verification-profile and merge approvals are confirmed by the human in
+// a native dialog owned by main; the renderer can only ask.
+const humanConfirmation = createDialogConfirmation(
+  (options, parent) => (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options)),
+  () => (win && !win.isDestroyed() ? win : null)
+)
+const defaultModelSettings = new DefaultModelSettings(userDataPath, modelGateway)
 const worktreeManager = new WorktreeManager({
   repositories: forge.repositories,
   events: forge.events,
@@ -177,26 +238,58 @@ const agentRuntime = new AgentRuntime(
 // CommandPolicy -> ApprovalService -> LocalExecutionService path as every other command.
 opencodeRuntime.setCommandRunner((agentId, command, options) => agentRuntime.runCommand(agentId, command, options))
 const heartbeatSweep = setInterval(() => agentRuntime.sweepStale(), 30_000)
+
+// Task W composition: B+C workflow services + the REAL execution core
+// (createExecutionServices: AgentTaskExecutor, WorktreeManagerProvisioner, D1
+// assignment lookup, B+C plan approval gate, ExecutionStartGate checked before
+// every claim) + F verification / integration / merge + the PipelineCoordinator.
+// Startup recovery and orphan reaping run inside createPipelineServices BEFORE
+// the scheduler exists; the monitor and the coordinator start in whenReady.
+// Called exactly once, before any agent can be spawned.
+const pipelineServices = createPipelineServices({
+  context: forge,
+  gateway: modelGateway,
+  confirmation: humanConfirmation,
+  plannerModelId: () => defaultModelSettings.getOpenCodeModelId(),
+  runtime: agentRuntime,
+  models: modelGateway,
+  worktreeManager,
+  execution: localExecutionService,
+  commandPolicy,
+  approvals: approvalService,
+  reviewer: {
+    review: (request) => {
+      return new OpencodeReviewer({
+        adapter: reviewerAdapter,
+        subscribe: (listener) => {
+          reviewerListeners.add(listener)
+          return () => reviewerListeners.delete(listener)
+        },
+        modelId: defaultModelSettings.getOpenCodeModelId(),
+      }).review(request)
+    },
+  },
+  defaultModel: defaultModelSettings.liveRef(),
+  securityMonitor: opencodeRuntime.mediator,
+  artifactDirectory: path.join(artifactDirectory, 'verification'),
+})
+const workflowServices = pipelineServices
+
 forge.events.on('*', (event) => win?.webContents.send(IpcChannels.forgeEvent, event))
 
 // Approvals are decided only here, in the trusted main process. The renderer
 // still receives the read-only approval event for display, but exposing a
-// decide API would let a compromised renderer approve its own actions.
-forge.events.on('approval:required', (event) => {
-  const approvalId =
-    event.correlationId ??
-    (typeof event.payload.approvalId === 'string' ? event.payload.approvalId : null)
-  if (!approvalId) return
-  const approval = forge.repositories.approvals.getById(approvalId)
-  if (!approval || approval.status !== 'pending') return
-
-  void promptForApproval(approval, dialog, win)
-    .then((decision) => {
-      approvalService.decide(approval.id, decision, 'user', null, approval.actionPayloadHash)
-    })
-    .catch((error: unknown) => {
-      debugLog(`approval prompt failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
+// decide API would let a compromised renderer approve its own actions. Command
+// approvals raised by task agents (run_command) take exactly this path; F's
+// quiet verifier approvals (requestedBy "verifier:…") are skipped.
+const disposeApprovalPrompts = registerApprovalPrompts({
+  events: forge.events,
+  approvals: forge.repositories.approvals,
+  prompt: (approval) => promptForApproval(approval, dialog, win),
+  decide: (approval, decision) => {
+    approvalService.decide(approval.id, decision, 'user', null, approval.actionPayloadHash)
+  },
+  onError: (error) => debugLog(`approval prompt failed: ${error instanceof Error ? error.message : String(error)}`),
 })
 
 function isSameDirectory(a: string, b: string): boolean {
@@ -209,9 +302,24 @@ function isSameDirectory(a: string, b: string): boolean {
   }
 }
 
+const pendingRendererCalls = new Set<Promise<unknown>>()
+let acceptingRendererCalls = true
+let pipelineStartup: Promise<unknown> | undefined
+
+const rendererIpc: IpcMainLike = {
+  handle(channel, listener) {
+    ipcMain.handle(channel, (event, ...args: unknown[]) => {
+      if (!acceptingRendererCalls) throw new ForgeErrorImpl('CONFLICT', 'Forge is closing.')
+      const call = Promise.resolve().then(() => listener(event, ...args))
+      pendingRendererCalls.add(call)
+      return call.finally(() => pendingRendererCalls.delete(call))
+    })
+  },
+}
+
 function registerIpcHandlers() {
   // Application info (used by the settings screen + status bar).
-  ipcMain.handle(IpcChannels.appGetInfo, (): AppInfo => ({
+  rendererIpc.handle(IpcChannels.appGetInfo, (): AppInfo => ({
     version: app.getVersion(),
     electronVersion: process.versions.electron ?? 'unknown',
     platform: process.platform,
@@ -220,57 +328,57 @@ function registerIpcHandlers() {
   }))
 
   // Workspace controls — every argument is validated at the trust boundary.
-  ipcMain.handle(IpcChannels.workspaceOpenFolder, () => workspaceService.openFolder())
-  ipcMain.handle(IpcChannels.workspaceOpenFile, () => workspaceService.openFile())
-  ipcMain.handle(IpcChannels.workspaceReadFile, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.workspaceOpenFolder, () => workspaceService.openFolder())
+  rendererIpc.handle(IpcChannels.workspaceOpenFile, () => workspaceService.openFile())
+  rendererIpc.handle(IpcChannels.workspaceReadFile, (_event, ...args: unknown[]) => {
     const [filePath] = validateArgs(IpcArgs.readFile, args, IpcChannels.workspaceReadFile)
     return workspaceService.readFile(filePath)
   })
-  ipcMain.handle(IpcChannels.workspaceSaveFile, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.workspaceSaveFile, (_event, ...args: unknown[]) => {
     const [filePath, content, expected] = validateArgs(IpcArgs.saveFile, args, IpcChannels.workspaceSaveFile)
     return workspaceService.saveFile(filePath, content, expected)
   })
-  ipcMain.handle(IpcChannels.workspaceGetFileState, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.workspaceGetFileState, (_event, ...args: unknown[]) => {
     const [filePath] = validateArgs(IpcArgs.getFileState, args, IpcChannels.workspaceGetFileState)
     return workspaceService.getFileState(filePath)
   })
-  ipcMain.handle(IpcChannels.workspaceCreateEntry, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.workspaceCreateEntry, (_event, ...args: unknown[]) => {
     const [parentPath, name, type] = validateArgs(IpcArgs.createEntry, args, IpcChannels.workspaceCreateEntry)
     return workspaceService.createEntry(parentPath, name, type)
   })
-  ipcMain.handle(IpcChannels.workspaceRenameEntry, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.workspaceRenameEntry, (_event, ...args: unknown[]) => {
     const [entryPath, newName] = validateArgs(IpcArgs.renameEntry, args, IpcChannels.workspaceRenameEntry)
     return workspaceService.renameEntry(entryPath, newName)
   })
-  ipcMain.handle(IpcChannels.workspaceDeleteEntry, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.workspaceDeleteEntry, (_event, ...args: unknown[]) => {
     const [entryPath] = validateArgs(IpcArgs.deleteEntry, args, IpcChannels.workspaceDeleteEntry)
     return workspaceService.deleteEntry(entryPath)
   })
-  ipcMain.handle(IpcChannels.workspaceSelectDirectory, () => workspaceService.selectDirectory())
-  ipcMain.handle(IpcChannels.workspaceGetCurrent, () => workspaceService.getWorkspaceInfo())
-  ipcMain.handle(IpcChannels.workspaceGetRecents, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.workspaceSelectDirectory, () => workspaceService.selectDirectory())
+  rendererIpc.handle(IpcChannels.workspaceGetCurrent, () => workspaceService.getWorkspaceInfo())
+  rendererIpc.handle(IpcChannels.workspaceGetRecents, (_event, ...args: unknown[]) => {
     validateArgs(IpcArgs.getRecents, args, IpcChannels.workspaceGetRecents)
     return workspaceService.getRecentPaths()
   })
-  ipcMain.handle(IpcChannels.workspaceSetCurrent, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.workspaceSetCurrent, (_event, ...args: unknown[]) => {
     const [dirPath] = validateArgs(IpcArgs.setCurrent, args, IpcChannels.workspaceSetCurrent)
     return workspaceService.setCurrent(dirPath)
   })
-  ipcMain.handle(IpcChannels.workspaceGetTree, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.workspaceGetTree, (_event, ...args: unknown[]) => {
     const [customRoot] = validateArgs(IpcArgs.getTree, args, IpcChannels.workspaceGetTree)
     return workspaceService.getTree(customRoot)
   })
 
   // Agent controls — provider-level facade; dynamic agents arrive in M3.
-  ipcMain.handle(IpcChannels.agentCheckAuth, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentCheckAuth, (_event, ...args: unknown[]) => {
     const [agentId] = validateArgs(IpcArgs.checkAuth, args, IpcChannels.agentCheckAuth)
     return agentService.checkAuth(agentId)
   })
-  ipcMain.handle(IpcChannels.agentListModels, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentListModels, (_event, ...args: unknown[]) => {
     const [agentId] = validateArgs(IpcArgs.listModels, args, IpcChannels.agentListModels)
     return agentService.listModels(agentId)
   })
-  ipcMain.handle(IpcChannels.agentCreateSession, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentCreateSession, (_event, ...args: unknown[]) => {
     const [agentId, options] = validateArgs(IpcArgs.createSession, args, IpcChannels.agentCreateSession)
     // The chat session's readable root is the workspace main itself has open,
     // never an arbitrary directory named by the renderer.
@@ -280,113 +388,118 @@ function registerIpcHandlers() {
     }
     return agentService.createSession(agentId, { ...options, workspacePath: current.path })
   })
-  ipcMain.handle(IpcChannels.agentSubmitPrompt, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentSubmitPrompt, (_event, ...args: unknown[]) => {
     const [agentId, options] = validateArgs(IpcArgs.submitPrompt, args, IpcChannels.agentSubmitPrompt)
     return agentService.submitPrompt(agentId, options)
   })
-  ipcMain.handle(IpcChannels.agentCancel, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentCancel, (_event, ...args: unknown[]) => {
     const [agentId, sessionId, workspacePath] = validateArgs(IpcArgs.cancel, args, IpcChannels.agentCancel)
     return agentService.cancel(agentId, sessionId, workspacePath)
   })
 
   // Persisted chat history — every argument is validated at the trust boundary.
-  ipcMain.handle(IpcChannels.chatListSessions, () => chatHistoryService.listSessions())
-  ipcMain.handle(IpcChannels.chatGetSession, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.chatListSessions, () => chatHistoryService.listSessions())
+  rendererIpc.handle(IpcChannels.chatGetSession, (_event, ...args: unknown[]) => {
     const [sessionId] = validateArgs(IpcArgs.chatGetSession, args, IpcChannels.chatGetSession)
     const session = chatHistoryService.getSession(sessionId)
     return session ? { ...session, messages: chatHistoryService.getMessages(sessionId) } : null
   })
-  ipcMain.handle(IpcChannels.chatGetMessages, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.chatGetMessages, (_event, ...args: unknown[]) => {
     const [sessionId] = validateArgs(IpcArgs.chatGetMessages, args, IpcChannels.chatGetMessages)
     return chatHistoryService.getMessages(sessionId)
   })
-  ipcMain.handle(IpcChannels.chatSaveMessage, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.chatSaveMessage, (_event, ...args: unknown[]) => {
     const [input] = validateArgs(IpcArgs.chatSaveMessage, args, IpcChannels.chatSaveMessage)
     return chatHistoryService.saveMessage(input)
   })
 
   // Dynamic agent runtime channels — every argument is validated at the trust boundary.
-  ipcMain.handle(IpcChannels.agentSpawn, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentSpawn, (_event, ...args: unknown[]) => {
     const [intent] = validateArgs(IpcArgs.agentSpawn, args, IpcChannels.agentSpawn)
     // Renderer supplies intent only; cwd, profile, model, and limits are rebuilt
     // here from trusted persisted workflow/project state and built-in profiles.
     return agentRuntime.spawn(trustedSpawnRequestBuilder.build(intent))
   })
-  ipcMain.handle(IpcChannels.agentList, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentList, (_event, ...args: unknown[]) => {
     const [workflowId] = validateArgs(IpcArgs.agentList, args, IpcChannels.agentList)
     return agentRuntime.list(workflowId)
   })
-  ipcMain.handle(IpcChannels.agentInspect, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentInspect, (_event, ...args: unknown[]) => {
     const [agentId] = validateArgs(IpcArgs.agentInspect, args, IpcChannels.agentInspect)
     return agentRuntime.get(agentId)
   })
-  ipcMain.handle(IpcChannels.agentExecute, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentExecute, (_event, ...args: unknown[]) => {
     const [agentId, prompt] = validateArgs(IpcArgs.agentExecute, args, IpcChannels.agentExecute)
+    assertRendererAgentAccess(forge.repositories.agents, agentId)
     return agentRuntime.execute(agentId, prompt)
   })
-  ipcMain.handle(IpcChannels.agentTerminate, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.agentTerminate, (_event, ...args: unknown[]) => {
     const [agentId] = validateArgs(IpcArgs.agentTerminate, args, IpcChannels.agentTerminate)
+    assertRendererAgentAccess(forge.repositories.agents, agentId)
     return agentRuntime.terminate(agentId)
   })
 
   // Model gateway channels — provider catalog and persisted usage.
-  ipcMain.handle(IpcChannels.modelList, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.modelList, (_event, ...args: unknown[]) => {
     const [providerId] = validateArgs(IpcArgs.modelList, args, IpcChannels.modelList)
     return modelGateway.listModels(providerId)
   })
-  ipcMain.handle(IpcChannels.modelUsage, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.modelUsage, (_event, ...args: unknown[]) => {
     const [workflowId] = validateArgs(IpcArgs.modelUsage, args, IpcChannels.modelUsage)
     return modelGateway.getUsage(workflowId)
   })
 
   // Worktree channels — paths and git operations stay inside WorktreeManager.
-  ipcMain.handle(IpcChannels.worktreeCreate, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.worktreeCreate, (_event, ...args: unknown[]) => {
     const [input] = validateArgs(IpcArgs.worktreeCreate, args, IpcChannels.worktreeCreate)
     return worktreeManager.create(input)
   })
-  ipcMain.handle(IpcChannels.worktreeList, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.worktreeList, (_event, ...args: unknown[]) => {
     validateArgs(IpcArgs.worktreeList, args, IpcChannels.worktreeList)
     return worktreeManager.list()
   })
-  ipcMain.handle(IpcChannels.worktreeInspect, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.worktreeInspect, (_event, ...args: unknown[]) => {
     const [worktreeId] = validateArgs(IpcArgs.worktreeInspect, args, IpcChannels.worktreeInspect)
     return worktreeManager.inspect(worktreeId)
   })
-  ipcMain.handle(IpcChannels.worktreeDiff, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.worktreeDiff, (_event, ...args: unknown[]) => {
     const [worktreeId] = validateArgs(IpcArgs.worktreeDiff, args, IpcChannels.worktreeDiff)
     return worktreeManager.getDiff(worktreeId)
   })
-  ipcMain.handle(IpcChannels.worktreeCleanup, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.worktreeCleanup, (_event, ...args: unknown[]) => {
     const [worktreeId, input] = validateArgs(IpcArgs.worktreeCleanup, args, IpcChannels.worktreeCleanup)
     return worktreeManager.requestCleanup(worktreeId, input ?? {})
   })
 
   // Execution channels — all starts are routed through AgentRuntime so scope,
   // heartbeat and lifecycle handling cannot be bypassed by a raw service call.
-  ipcMain.handle(IpcChannels.executionStart, async (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.executionStart, async (_event, ...args: unknown[]) => {
     const [request] = validateArgs(IpcArgs.executionStart, args, IpcChannels.executionStart)
     if (!request.agentId) {
       throw new ForgeErrorImpl('INVALID_ARGUMENT', 'agentId is required for execution.', { request })
     }
+    assertRendererAgentAccess(forge.repositories.agents, request.agentId)
     return agentRuntime.runCommand(request.agentId, request.command, {
       tool: request.tool,
       timeoutMs: request.timeoutMs,
       ...(request.approvalId ? { approvalId: request.approvalId } : {}),
     })
   })
-  ipcMain.handle(IpcChannels.executionStatus, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.executionStatus, (_event, ...args: unknown[]) => {
     const [executionId] = validateArgs(IpcArgs.executionStatus, args, IpcChannels.executionStatus)
     return localExecutionService.get(executionId)
   })
-  ipcMain.handle(IpcChannels.executionCancel, (_event, ...args: unknown[]) => {
+  rendererIpc.handle(IpcChannels.executionCancel, (_event, ...args: unknown[]) => {
     const [executionId] = validateArgs(IpcArgs.executionCancel, args, IpcChannels.executionCancel)
+    const execution = forge.repositories.executions.getById(executionId)
+    if (execution?.agentId) assertRendererAgentAccess(forge.repositories.agents, execution.agentId)
     agentRuntime.cancelExecution(executionId)
   })
 
   // Workflow / plan / profile / assignment / project channels (M5.2-H). Each
   // channel has an explicit handler with a strict zod tuple (IpcArgs) and
   // structured ForgeError mapping; see electron/ipc/workflow-ipc.ts.
-  registerWorkflowIpc(ipcMain, {
+  registerWorkflowIpc(rendererIpc, {
     services: workflowServices,
     repositories: forge.repositories,
     // Project registration reuses the workspace folder-picker flow; the
@@ -394,6 +507,67 @@ function registerIpcHandlers() {
     pickProjectDirectory: async () => (await workspaceService.openFolder())?.workspace.path ?? null,
     log: (event, fields) => forge.logger.warn(event, fields),
   })
+
+  // Task W channels (verification / task detail / integration / merge /
+  // approvals / report / settings); see electron/ipc/pipeline-ipc.ts.
+  registerPipelineIpc(rendererIpc, {
+    services: pipelineServices,
+    repositories: forge.repositories,
+    confirmation: humanConfirmation,
+    settings: defaultModelSettings,
+    events: forge.events,
+    log: (event, fields) => forge.logger.warn(event, fields),
+  })
+}
+
+const SHUTDOWN_TIMEOUT_MS = 15_000
+let shutdownPromise: Promise<void> | null = null
+
+/**
+ * Stop new calls and wait for every database user before a clean close.
+ * If a producer stalls, exit the process with SQLite still open so a
+ * pending callback cannot run against a closed connection.
+ */
+function shutdown(): Promise<void> {
+  if (shutdownPromise) return shutdownPromise
+  acceptingRendererCalls = false
+  shutdownPromise = (async () => {
+    clearInterval(heartbeatSweep)
+    disposeApprovalPrompts()
+    activityRouter.dispose()
+
+    const pipeline = pipelineServices.dispose()
+    const steps = Promise.allSettled([
+      pipeline,
+      localExecutionService.dispose(),
+      workspaceService.dispose(),
+      agentService.dispose(),
+      opencodeRuntime.dispose(),
+      pipelineStartup,
+      ...pendingRendererCalls,
+    ])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const settled = await Promise.race([
+      steps,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), SHUTDOWN_TIMEOUT_MS)
+      }),
+    ])
+    if (timer) clearTimeout(timer)
+    if (settled === null) {
+      opencodeRuntime.forceStop('Forge shutdown timed out.')
+      debugLog('Shutdown timed out with active work.')
+      return
+    }
+    // A rejected pipeline or resource shutdown cannot prove it drained.
+    if (settled.slice(0, 5).some((result) => result.status === 'rejected')) {
+      opencodeRuntime.forceStop('Forge shutdown failed.')
+      debugLog('A resource failed to shut down cleanly.')
+      return
+    }
+    disposeForgeContext(forge)
+  })()
+  return shutdownPromise
 }
 
 function setupApplicationMenu() {
@@ -490,7 +664,7 @@ function setupApplicationMenu() {
 
 function createWindow() {
   debugLog('createWindow called')
-  const iconPath = path.join(process.env.APP_ROOT, 'public', 'forge.svg')
+  const iconPath = path.join(process.env.VITE_PUBLIC, 'forge.png')
 
   // Keep native OS window frame intact — frame: true provides native OS window controls
   win = new BrowserWindow({
@@ -537,29 +711,38 @@ function createWindow() {
     debugLog(`webContents did-fail-load: ${errorCode} - ${errorDescription}`)
   })
 
-  if (VITE_DEV_SERVER_URL) {
-    debugLog(`Loading dev URL: ${VITE_DEV_SERVER_URL}`)
-    win.loadURL(VITE_DEV_SERVER_URL)
+  if (rendererTarget.kind === 'dev-server') {
+    debugLog(`Loading dev URL: ${rendererTarget.url}`)
+    win.loadURL(rendererTarget.url)
   } else {
     debugLog(`Loading file: ${path.join(RENDERER_DIST, 'index.html')}`)
     win.loadFile(path.join(RENDERER_DIST, 'index.html'))
   }
 }
 
-// Quit when all windows are closed, except on macOS. There, it's common
-// for applications and their menu bar to stay active until the user quits
-// explicitly with Cmd + Q.
+// Every quit path (File > Quit, Ctrl+Q, OS logoff) emits before-quit, not
+// necessarily window-all-closed. Prevent the default once, finish the bounded
+// shutdown, then exit. `shutdownPromise` makes this run exactly once.
+let quitHandled = false
+app.on('before-quit', (event) => {
+  // Keep a second quit signal from bypassing the still-running shutdown.
+  event.preventDefault()
+  if (quitHandled) return
+  quitHandled = true
+  void shutdown().finally(() => app.exit())
+})
+
+// Close the window on macOS without disposing: the app stays active there
+// until the user explicitly quits (before-quit above).
 app.on('window-all-closed', () => {
-  clearInterval(heartbeatSweep)
-  void workflowServices.dispose()
-  workspaceService.dispose()
-  void agentService.dispose()
-  localExecutionService.dispose()
-  disposeForgeContext(forge)
-  if (process.platform !== 'darwin') {
-    app.quit()
-    win = null
-  }
+  win = null
+  if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return
+  if (win.isMinimized()) win.restore()
+  win.focus()
 })
 
 app.on('activate', () => {
@@ -573,4 +756,7 @@ app.whenReady().then(() => {
   setupApplicationMenu()
   registerIpcHandlers()
   createWindow()
+  // Starts the stuck-attempt monitor and the pipeline coordinator (re-drives
+  // persisted verification / integration work) and re-ticks running workflows.
+  pipelineStartup = pipelineServices.start().catch((error: unknown) => debugLog(`pipeline start failed: ${String(error)}`))
 })

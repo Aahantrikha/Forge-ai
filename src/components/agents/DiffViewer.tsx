@@ -34,6 +34,7 @@ export function DiffViewer({ diff, truncated, diffHash }: { diff: string; trunca
               <button
                 type="button"
                 className={`ag-diff-file${active === file ? ' active' : ''}`}
+                aria-pressed={active === file}
                 onClick={() => setSelected(fileKey(index, file.path))}
                 title={file.path}
               >

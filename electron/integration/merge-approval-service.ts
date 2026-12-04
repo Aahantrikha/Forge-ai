@@ -173,6 +173,9 @@ export class MergeApprovalService {
     const sourceRef = `refs/heads/${run.branch}`
     const sourceHeadSha = await resolveCommit(repoPath, sourceRef)
     if (!sourceHeadSha) throw new ForgeErrorImpl('NOT_FOUND', 'Integration branch does not exist.', { sourceRef })
+    if (sourceHeadSha !== run.headCommit) {
+      throw new ForgeErrorImpl('CONFLICT', 'The integration branch no longer points to the verified source commit.', { sourceRef })
+    }
     const targetHeadSha = await resolveCommit(repoPath, `refs/heads/${targetBranch}`)
     if (!targetHeadSha) throw new ForgeErrorImpl('NOT_FOUND', 'Target branch does not exist.', { targetBranch })
     const diffHash = (await computeDiffFacts(repoPath, run.baseCommit, sourceHeadSha)).diffHash
@@ -289,40 +292,92 @@ export class MergeApprovalService {
       })
     }
 
-    // Single use: consume first; a failure afterwards requires a new approval.
-    const consumed = this.tx(() => {
-      const used = this.options.approvals.consume(record.approvalId, record.bindingHash, 'git_merge')
-      if (!used) return null
-      return this.repos.integration.transitionMergeApproval(record.id, 'approved', 'consumed')
-    })
-    if (!consumed) throw new ForgeErrorImpl('CONFLICT', 'Merge approval was already used.', { mergeApprovalId })
+    const mode: MergeResult['mode'] = target ? 'merge_in_worktree' : 'fast_forward'
+    const commitSha = mergeTree ? await this.prepareMergeCommit(record, binding, mergeTree) : binding.sourceHeadSha
+    const intent = { commitSha, mode, worktreePath: target?.path ?? null }
 
-    let mergeCommitSha: string
-    let mode: MergeResult['mode']
-    if (target && mergeTree) {
-      mergeCommitSha = await this.mergeIntoCheckedOutTarget(record, target.path, binding, mergeTree)
-      mode = 'merge_in_worktree'
-    } else {
-      // Fast-forward only, compare-and-swap on the old value: never rewrites history.
-      await runGit(binding.repoPath, ['update-ref', '-m', `forge: fast-forward ${binding.targetBranch} to integration ${binding.sourceHeadSha}`, `refs/heads/${binding.targetBranch}`, binding.sourceHeadSha, binding.targetHeadSha])
-      mergeCommitSha = binding.sourceHeadSha
-      mode = 'fast_forward'
-    }
-
+    // Record the exact intended ref value in the same transaction as consumption.
+    // Restart recovery can confirm this result without re-running a merge.
     this.tx(() => {
-      this.repos.integration.transitionMergeApproval(record.id, 'consumed', 'consumed', {
-        mergeCommitSha,
-        mergeMode: mode,
-        mergeWorktreePath: target?.path ?? null,
+      const used = this.options.approvals.consume(record.approvalId, record.bindingHash, 'git_merge')
+      const consumed = used && this.repos.integration.transitionMergeApproval(record.id, 'approved', 'consumed')
+      if (!consumed) throw new ForgeErrorImpl('CONFLICT', 'Merge approval was already used.', { mergeApprovalId })
+      this.repos.integration.recordMergeIntent(record.id, intent)
+    })
+
+    try {
+      if (target) {
+        await this.advanceCheckedOutTarget(record, target.path, binding, commitSha)
+      } else {
+        const checkedOut = (await listWorktrees(binding.repoPath)).some((entry) => entry.branch === `refs/heads/${binding.targetBranch}`)
+        if (checkedOut) throw new ForgeErrorImpl('CONFLICT', 'The target branch was checked out after confirmation.', { mergeApprovalId })
+        // Compare-and-swap on the old ref prevents rewriting a moved branch.
+        await runGit(binding.repoPath, ['update-ref', '-m', `forge: fast-forward ${binding.targetBranch} to integration ${binding.sourceHeadSha}`, `refs/heads/${binding.targetBranch}`, commitSha, binding.targetHeadSha])
+      }
+    } catch (error) {
+      // The subprocess can fail or be interrupted after Git updates the ref.
+      const confirmed = await this.reconcileConsumed(record)
+      if (confirmed) return confirmed
+      throw error
+    }
+    const confirmed = await this.reconcileConsumed(record)
+    if (confirmed) return confirmed
+    throw new ForgeErrorImpl('CONFLICT', 'Git did not leave the target at the approved result. Inspect the target and renew the approval.', { mergeApprovalId })
+  }
+
+  /** Reconcile interrupted merge state from Git. Recovery never mutates Git. */
+  async recoverInterrupted(onError?: (error: unknown) => void): Promise<void> {
+    for (const record of this.repos.integration.listUnconfirmedMergeApprovals()) {
+      try {
+        await this.reconcileConsumed(record)
+      } catch (error) {
+        if (!onError) throw error
+        onError(error)
+      }
+    }
+  }
+
+  private async reconcileConsumed(record: MergeApproval): Promise<MergeResult | null> {
+    const intent = this.repos.integration.getMergeIntent(record.id)
+    const binding = record.binding
+    const approval = this.repos.approvals.getById(record.approvalId)
+    if (!intent || approval?.status !== 'consumed' || approval.actionType !== 'git_merge' || approval.decidedBy !== USER_ACTOR
+      || approval.actionPayloadHash !== record.bindingHash
+      || hashMergeBinding(record.workflowId, record.integrationRunId, binding) !== record.bindingHash) {
+      return null
+    }
+    const head = await resolveCommit(binding.repoPath, `refs/heads/${binding.targetBranch}`)
+    if (head !== intent.commitSha) {
+      const reason = head === binding.targetHeadSha
+        ? 'The target is still at the approved starting commit. Request a new merge approval.'
+        : 'The target changed before the approved result could be confirmed.'
+      this.repos.integration.transitionMergeApproval(record.id, 'consumed', 'stale', { staleReason: reason })
+      return null
+    }
+    const workflow = this.repos.workflows.getById(record.workflowId)
+    const run = this.repos.integration.latestRun(record.workflowId)
+    if (workflow?.status !== 'awaiting_merge_approval' || run?.id !== record.integrationRunId || run.status !== 'ready') return null
+    this.tx(() => {
+      const completed = this.repos.integration.transitionMergeApproval(record.id, 'consumed', 'consumed', {
+        mergeCommitSha: intent.commitSha,
+        mergeMode: intent.mode,
+        mergeWorktreePath: intent.worktreePath,
       })
+      if (!completed) throw new ForgeErrorImpl('CONFLICT', 'Merge result changed concurrently.', { mergeApprovalId: record.id })
       this.repos.integration.updateRun(record.integrationRunId, { status: 'merged' })
       this.workflows.transition(record.workflowId, 'awaiting_merge_approval', 'completed', {
         actor: USER_ACTOR,
-        reason: `merged into ${binding.targetBranch} as ${mergeCommitSha} (${mode})`,
+        reason: `merged into ${binding.targetBranch} as ${intent.commitSha} (${intent.mode})`,
         patch: { completedAt: this.clock.now() },
       })
+      this.outbox.defer(this.repos.events.append({
+        workflowId: record.workflowId,
+        type: 'merge:completed',
+        correlationId: record.id,
+        payload: { mergeApprovalId: record.id, mergeSha: intent.commitSha, mode: intent.mode, targetBranch: binding.targetBranch },
+      }))
     })
-    return { mergeApprovalId: record.id, mergeCommitSha, mode, targetBranch: binding.targetBranch, worktreePath: target?.path ?? null }
+    return { mergeApprovalId: record.id, mergeCommitSha: intent.commitSha, mode: intent.mode, targetBranch: binding.targetBranch, worktreePath: intent.worktreePath }
   }
 
   /**
@@ -357,6 +412,8 @@ export class MergeApprovalService {
     }
     const dirty = await statusEntries(worktreePath)
     if (dirty.length > 0) refuse(`The target branch "${binding.targetBranch}" is checked out at ${worktreePath} with uncommitted changes. Commit or stash them.`, { changes: dirty.length })
+    const branch = await runGit(worktreePath, ['symbolic-ref', '--quiet', 'HEAD'], { allowFailure: true })
+    if (branch.stdout.trim() !== `refs/heads/${binding.targetBranch}`) refuse('The approved branch is no longer checked out in this worktree.')
     if ((await resolveCommit(worktreePath, 'HEAD')) !== binding.targetHeadSha) refuse('The target worktree HEAD is not the approved target head.')
     for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD']) {
       if (await resolveCommit(worktreePath, marker)) refuse(`The target worktree has an operation in progress (${marker}).`)
@@ -370,17 +427,20 @@ export class MergeApprovalService {
     }
   }
 
-  /**
-   * Creates the merge commit off-tree (both parents, Forge identity) and
-   * advances the checked-out branch with a fast-forward-only update after a
-   * final safety re-check (R7). On failure nothing is reset: git's
-   * fast-forward refuses before writing, and Forge never runs reset/abort
-   * over user files.
-   */
-  private async mergeIntoCheckedOutTarget(record: MergeApproval, worktreePath: string, binding: MergeBinding, tree: string): Promise<string> {
+  /** Creates and validates the merge commit without modifying refs or worktrees. */
+  private async prepareMergeCommit(record: MergeApproval, binding: MergeBinding, tree: string): Promise<string> {
     const message = `Forge: merge workflow ${record.workflowId}\n\nIntegration ${binding.sourceRef} @ ${binding.sourceHeadSha}\nDiff sha256 ${binding.diffHash}\nApproved by ${USER_ACTOR} (approval ${record.approvalId})`
     const commit = (await runGit(binding.repoPath, ['commit-tree', tree, '-p', binding.targetHeadSha, '-p', binding.sourceHeadSha, '-m', message], { identity: true })).stdout.trim()
     if (!COMMIT_SHA.test(commit)) throw new ForgeErrorImpl('INTERNAL', 'commit-tree returned no commit.', {})
+    const parents = (await runGit(binding.repoPath, ['rev-list', '--parents', '-n', '1', commit])).stdout.trim().split(/\s+/).slice(1)
+    if (parents[0] !== binding.targetHeadSha || parents[1] !== binding.sourceHeadSha) {
+      throw new ForgeErrorImpl('INTERNAL', 'Unexpected merge commit parents.', { commit, parents })
+    }
+    return commit
+  }
+
+  /** Advances the checked-out branch by fast-forward after a final safety check. */
+  private async advanceCheckedOutTarget(record: MergeApproval, worktreePath: string, binding: MergeBinding, commit: string): Promise<void> {
     // R7: re-check immediately before touching the worktree.
     await this.assertTargetWorktreeSafe(record.id, worktreePath, binding)
     // Writes the USER's worktree: normal attribute handling (eol, filters) exactly like the user's own git; hooks stay disabled.
@@ -394,11 +454,6 @@ export class MergeApprovalService {
         commit,
       })
     }
-    const parents = (await runGit(worktreePath, ['rev-list', '--parents', '-n', '1', commit])).stdout.trim().split(/\s+/).slice(1)
-    if (parents[0] !== binding.targetHeadSha || parents[1] !== binding.sourceHeadSha) {
-      throw new ForgeErrorImpl('INTERNAL', 'Unexpected merge commit parents.', { commit, parents })
-    }
-    return commit
   }
 
   /** Re-reads the bound values; any difference => stale + APPROVAL_REQUIRED; a moved target => target_moved_reintegrate. */

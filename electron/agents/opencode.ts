@@ -502,27 +502,30 @@ export class OpencodeAdapter implements ProviderAdapter {
           }
         >
         for (const [modelKey, modelInfo] of Object.entries(providerModels)) {
-          const cost = modelInfo.cost ?? { input: 0, output: 0 }
-          const isFree = (cost.input === 0 && cost.output === 0)
+          const reported = modelInfo.cost
+          const validPrice = (price: unknown): price is number => typeof price === 'number' && Number.isFinite(price) && price >= 0
+          const cost = reported && validPrice(reported.input) && validPrice(reported.output) ? {
+            input: reported.input,
+            output: reported.output,
+            ...(validPrice(reported.cache?.read) ? { cacheRead: reported.cache.read } : {}),
+            ...(validPrice(reported.cache?.write) ? { cacheWrite: reported.cache.write } : {}),
+          } : undefined
+          const isFree = Boolean(cost && Object.values(cost).every((price) => price === 0))
 
           results.push({
             id: `${provider.id}/${modelKey}`,
             name: modelInfo.name || modelKey,
             providerId: provider.id,
             isFree,
-            cost: {
-              input: cost.input ?? 0,
-              output: cost.output ?? 0,
-              cacheRead: cost.cache?.read,
-              cacheWrite: cost.cache?.write,
-            },
+            pricing: cost ? (isFree ? 'free' : 'paid') : 'unknown',
+            ...(cost ? { cost } : {}),
             contextLimit: modelInfo.limit?.context,
           })
         }
       }
     }
 
-    // Sort: built-in opencode provider free models first, then other free models, then paid
+    // Sort: built-in opencode provider free models first, then other free models, then active catalog models by name
     results.sort((a, b) => {
       const aBuiltin = a.providerId === 'opencode' && a.isFree
       const bBuiltin = b.providerId === 'opencode' && b.isFree

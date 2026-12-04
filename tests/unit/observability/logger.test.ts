@@ -32,6 +32,33 @@ describe('redact', () => {
 })
 
 describe('StructuredLogger', () => {
+  it('rotates a log on reopen and replaces the previous backup', () => {
+    const file = tempLogFile()
+    fs.writeFileSync(file + '.1', 'older generation')
+    const existing = Buffer.alloc(5 * 1024 * 1024 - 150, 32)
+    fs.writeFileSync(file, existing)
+    const logger = new StructuredLogger(file)
+    logger.info('workspace:selected', { name: '界'.repeat(64) })
+    logger.info('workspace:closed')
+
+    expect(fs.readFileSync(file + '.1').equals(existing)).toBe(true)
+    const events = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line).event)
+    expect(events).toEqual(['workspace:selected', 'workspace:closed'])
+  })
+
+  it('keeps a small valid diagnostic record when a single event is oversized', () => {
+    const file = tempLogFile()
+    const logger = new StructuredLogger(file)
+    logger.warn('provider:failed', { detail: '界'.repeat(30000), timestamp: 'overridden' })
+    const line = fs.readFileSync(file, 'utf8')
+    const record = JSON.parse(line)
+    expect(record.event).toBe('provider:failed')
+    expect(record.timestamp).not.toBe('overridden')
+    expect(record.omittedEntryBytes).toBeGreaterThan(90000)
+    expect(line.length).toBeLessThan(512)
+    expect(record.detail).toBeUndefined()
+  })
+
   it('writes newline-delimited JSON with redacted fields', () => {
     const file = tempLogFile()
     const logger = new StructuredLogger(file)

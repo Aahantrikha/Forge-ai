@@ -160,7 +160,7 @@ export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, optio
   })
   const worktrees = new WorktreeManager({ repositories, events, logger, approvals, rootDirectory: path.join(base, 'worktrees') })
   const attemptResults = new MapAttemptResults()
-  const profiles = new VerificationProfileService({ database, repositories, approvals })
+  const profiles = new VerificationProfileService({ database, repositories, approvals, commandPolicy: policy })
   const runner = new VerificationCommandRunner({ repositories, approvals, execution })
   const artifacts = new VerificationArtifactStore(repositories, path.join(base, 'verification-artifacts'))
   const reviewer = new FakeReviewer()

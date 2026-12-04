@@ -3,11 +3,17 @@
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/out/scheme.json.json",
   "appId": "ai.forge.desktop",
   "asar": true,
+  "npmRebuild": false,
+  "asarUnpack": [
+    "node_modules/opencode-ai/bin/**/*"
+  ],
   "productName": "Forge AI",
+  "afterPack": "build/nsis-owned-files.mjs",
   "directories": {
     "output": "release/${version}"
   },
   "files": [
+    "package.json",
     "dist",
     "dist-electron"
   ],
@@ -18,6 +24,21 @@
     "artifactName": "${productName}-Mac-${version}-Installer.${ext}"
   },
   "win": {
+    "icon": "build/forge.ico",
+    "files": [
+      "package.json",
+      "dist",
+      "dist-electron",
+      "!node_modules/opencode-ai/bin/opencode.exe",
+      "!node_modules/opencode-windows-x64/**",
+      "!node_modules/opencode-windows-x64-baseline/**"
+    ],
+    "extraResources": [
+      {
+        "from": "node_modules/opencode-windows-x64-baseline/bin/opencode.exe",
+        "to": "opencode/opencode.exe"
+      }
+    ],
     "target": [
       {
         "target": "nsis",
@@ -32,7 +53,8 @@
     "oneClick": false,
     "perMachine": false,
     "allowToChangeInstallationDirectory": true,
-    "deleteAppDataOnUninstall": false
+    "deleteAppDataOnUninstall": false,
+    "include": "build/nsis-installer.nsh"
   },
   "linux": {
     "target": [

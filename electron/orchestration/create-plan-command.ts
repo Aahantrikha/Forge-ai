@@ -11,14 +11,18 @@ import type { GatewayCreateSessionOptions, ModelGateway } from '../models/model-
 import type { StructuredLogger } from '../observability/logger'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
-import { PlanningEngine, PlanningEngineError } from '../planning/planning-engine'
+import {
+  PlanningEngine,
+  PlanningEngineError,
+  PLANNER_USAGE_LIMIT_CODE,
+  PLANNER_USAGE_LIMIT_MESSAGE,
+} from '../planning/planning-engine'
 import type { PlanningConfig } from '../planning/planning-config'
 import { dependencyIssueCodes } from '../planning/planner-io'
 import type { ProjectContextBuilder } from '../planning/project-context-builder'
 import { readRepositoryHead } from './git-repository'
 import { planFingerprint, type PlanMaterializationService } from './plan-materialization-service'
 import { validatePlanArtifact } from './plan-validator'
-import { boundedReason } from './ports'
 import type { ProjectRegistry } from './project-registry'
 
 /**
@@ -51,8 +55,8 @@ export interface CreatePlanCommandOptions {
   contextBuilder: Pick<ProjectContextBuilder, 'build'>
   materializer: Pick<PlanMaterializationService, 'materialize'>
   planningConfig?: PlanningConfig
-  /** Main-owned planner model (e.g. "opencode/big-pickle"); defaults to the provider default. */
-  plannerModelId?: string
+  /** Read at session creation so a saved model change applies to the next plan. */
+  plannerModelId?: string | (() => string)
   timeoutMs?: number
   logger?: Pick<StructuredLogger, 'info' | 'warn' | 'error'>
   now?: () => number
@@ -104,11 +108,11 @@ export function safePlanningCodes(error: PlanningEngineError): string[] {
 function failureReason(error: unknown): { reason: string; stage: string | null; issues: string[] } {
   if (error instanceof PlanningEngineError) {
     const issues = safePlanningCodes(error)
+    if (issues.includes(PLANNER_USAGE_LIMIT_CODE)) {
+      return { reason: PLANNER_USAGE_LIMIT_MESSAGE, stage: error.stage, issues }
+    }
     const reason = `Planning failed during ${error.stage}${issues.length ? `: ${issues.slice(0, 3).join('; ')}` : '.'}`
     return { reason, stage: error.stage, issues }
-  }
-  if (error instanceof ForgeErrorImpl) {
-    return { reason: boundedReason(`Planning failed: ${error.message}`), stage: null, issues: [] }
   }
   return { reason: 'Planning failed: internal error.', stage: null, issues: [] }
 }
@@ -221,13 +225,15 @@ export class CreatePlanCommand {
     try {
       this.throwIfCancelled(run, workflow.id)
       // Step 3: always a NEW planner session (persisted planner sessions are never resumed).
+      const configured = this.options.plannerModelId
+      const modelId = typeof configured === 'function' ? configured() : configured
       const sessionOptions: GatewayCreateSessionOptions = {
         providerId: PLANNER_PROVIDER,
         executionProfile: PLANNER_EXECUTION_PROFILE,
         workspacePath: root,
         workflowId: workflow.id,
         title: `Forge planner ${workflow.id}`,
-        ...(this.options.plannerModelId ? { modelId: this.options.plannerModelId } : {}),
+        ...(modelId ? { modelId } : {}),
       }
       const session = await this.options.gateway.createSession(sessionOptions)
       sessionId = session.id
@@ -279,13 +285,17 @@ export class CreatePlanCommand {
       if (cancelled) throw new PlanningCancelledError(workflow.id)
       if (error instanceof PlanningEngineError) {
         // Re-thrown without the engine's free-text issues: only stage + safe codes cross to IPC.
-        throw new ForgeErrorImpl(error.code, `Planning failed during ${error.stage}.`, {
+        const publicMessage = error.codes.includes(PLANNER_USAGE_LIMIT_CODE)
+          ? PLANNER_USAGE_LIMIT_MESSAGE
+          : `Planning failed during ${error.stage}.`
+        throw new ForgeErrorImpl(error.code, publicMessage, {
           workflowId: workflow.id,
           stage: error.stage,
           issues: safePlanningCodes(error),
         })
       }
-      throw error
+      const code = error instanceof ForgeErrorImpl ? error.code : 'INTERNAL'
+      throw new ForgeErrorImpl(code, 'Planning failed. Review the workflow status and retry.', { workflowId: workflow.id })
     } finally {
       if (sessionId) await this.closeSession(sessionId)
     }

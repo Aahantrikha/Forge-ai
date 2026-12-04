@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { IpcChannels } from '../../../src/shared/ipc'
+import { ForgeErrorImpl } from '../../../src/shared/errors'
 import type {
   ApprovePlanResult,
   CreatePlanCommandResult,
@@ -13,6 +14,7 @@ import type {
   WorkflowStartExecutionResult,
 } from '../../../src/shared/domain'
 import { isPlannerProviderEvent, namespacePlanTaskIds } from '../../../electron/orchestration/create-plan-command'
+import { PLANNER_USAGE_LIMIT_CODE, PLANNER_USAGE_LIMIT_MESSAGE } from '../../../electron/planning/planning-engine'
 import { Harness, git, plannerOutput, waitFor, type IpcInvokeError } from './harness'
 
 const GOAL = 'Add a payments screen with an API and tests'
@@ -43,6 +45,17 @@ async function createPlan(projectId: string, goal = GOAL): Promise<CreatePlanCom
 }
 
 describe('workflow:create-plan — renderer supplies only { projectId, goal } (BC-1, BC-5)', () => {
+  it('uses the model selected after startup for the new planner session', async () => {
+    await h.dispose()
+    let selected = 'opencode/initial'
+    h = new Harness({ plannerModelId: () => selected })
+    const projectId = await h.registerProject()
+    selected = 'opencode/selected-for-planning'
+    const result = await createPlan(projectId)
+    const session = h.context.database.db.prepare('SELECT model_id FROM model_sessions WHERE workflow_id = ?').get(result.workflowId)
+    expect(session).toMatchObject({ model_id: selected })
+  })
+
   it('rejects any extra field (path, profile, model, limits, workflowId) before doing anything', async () => {
     const projectId = await h.registerProject()
     const extras: Array<Record<string, unknown>> = [
@@ -169,6 +182,53 @@ describe('workflow:create-plan — renderer supplies only { projectId, goal } (B
     expect(forgeEvents.find((event) => event.type === 'workflow:plan_failed')?.payload).toMatchObject({ stage: 'generation_failed' })
     // The repository was not touched.
     expect(git(h.repo, 'status', '--porcelain')).toBe('')
+  })
+
+  it('shows safe actionable guidance for the known free-usage quota failure', async () => {
+    const projectId = await h.registerProject()
+    const providerSecret = 'request_token=private-provider-token'
+    h.responder = ({ sessionId, directory }) => {
+      h.runtime.server.emit(directory, {
+        type: 'session.status',
+        properties: {
+          sessionID: sessionId,
+          status: { type: 'retry', message: `Free usage exceeded, subscribe to Go. ${providerSecret}` },
+        },
+      })
+    }
+
+    const error = await expectIpcError(h.invoke(IpcChannels.workflowCreatePlan, { projectId, goal: GOAL }), 'PROVIDER_ERROR')
+    expect(error.message).toBe(PLANNER_USAGE_LIMIT_MESSAGE)
+    expect(JSON.stringify(error)).not.toContain(providerSecret)
+
+    const [workflow] = h.context.repositories.workflows.listByProject(projectId)
+    expect(workflow).toMatchObject({ status: 'failed', failureReason: PLANNER_USAGE_LIMIT_MESSAGE })
+    expect(h.context.repositories.tasks.listByWorkflow(workflow.id)).toEqual([])
+    const planFailed = h.context.repositories.events.listByWorkflow(workflow.id).find((event) => event.type === 'workflow:plan_failed')
+    expect(planFailed?.payload).toMatchObject({
+      reason: PLANNER_USAGE_LIMIT_MESSAGE,
+      stage: 'generation_failed',
+      issues: [PLANNER_USAGE_LIMIT_CODE],
+    })
+    expect(JSON.stringify(planFailed)).not.toContain(providerSecret)
+  })
+
+  it('sanitizes provider failures raised before the planner session is created', async () => {
+    const projectId = await h.registerProject()
+    const providerSecret = 'authorization=private-provider-token'
+    h.gateway.createSession = async () => {
+      throw new ForgeErrorImpl('PROVIDER_ERROR', `Session creation failed: ${providerSecret}`, { providerSecret })
+    }
+
+    const error = await expectIpcError(h.invoke(IpcChannels.workflowCreatePlan, { projectId, goal: GOAL }), 'PROVIDER_ERROR')
+    expect(error.message).toBe('Planning failed. Review the workflow status and retry.')
+    expect(JSON.stringify(error)).not.toContain(providerSecret)
+
+    const [workflow] = h.context.repositories.workflows.listByProject(projectId)
+    expect(workflow).toMatchObject({ status: 'failed', failureReason: 'Planning failed: internal error.' })
+    const planFailed = h.context.repositories.events.listByWorkflow(workflow.id).find((event) => event.type === 'workflow:plan_failed')
+    expect(JSON.stringify(planFailed)).not.toContain(providerSecret)
+    expect(h.context.repositories.tasks.listByWorkflow(workflow.id)).toEqual([])
   })
 
   it('invalid model output fails the run with a bounded reason and no partial tasks', async () => {
@@ -311,10 +371,12 @@ describe('plan read model, approval and execution start (BC-3, BC-4)', () => {
     expect(detail.planFingerprint).toBe(created.planFingerprint)
 
     // Proposed ownership = active assignment with profile name + version.
-    const assignment = await h.invoke<TaskAssignment>(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: 'builtin:qa' })
-    expect(assignment.suggestedRole).toBe('backend') // audit copy only; the profile chosen is qa
+    const apiScopedQa = h.services.profiles.duplicate('builtin:qa', { name: 'QA' })
+    h.services.profiles.update(apiScopedQa.id, { filesystem: { writableGlobs: ['electron/api/**'], readOnly: false } })
+    const assignment = await h.invoke<TaskAssignment>(IpcChannels.assignmentAssignManual, { taskId: api.id, profileId: apiScopedQa.id })
+    expect(assignment.suggestedRole).toBe('backend') // audit copy only; the compatible profile chosen has the QA role
     const after = await getPlan()
-    expect(after.tasks[0].proposedOwnership).toMatchObject({ profileId: 'builtin:qa', profileVersion: 1, mode: 'manual', source: 'user' })
+    expect(after.tasks[0].proposedOwnership).toMatchObject({ profileId: apiScopedQa.id, profileVersion: 2, mode: 'manual', source: 'user' })
     expect(after.tasks[0].proposedOwnership!.profileName.length).toBeGreaterThan(0)
     expect(after.tasks[0].suggestedRole).toBe('backend')
     expect(after.assignments).toHaveLength(1)

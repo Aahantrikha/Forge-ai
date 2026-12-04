@@ -1,0 +1,83 @@
+# Open release issues
+
+## Active defect — 2026-12-04
+
+| Priority | Open item | Next action |
+|---|---|---|
+| P1 | Installed writer review lacks trusted process evidence | First attempt wrote exact `HELLO` with `forge_write_file` and passed approved `node check.cjs`, but reviewer marked tool use, profile scope and no-merge criteria `unclear`; it could see only diff, command output and static findings. Add bounded Forge-owned successful tool audit and verified profile/merge-state evidence; independently security-review the trust boundary. |
+| P1 | Invalid model review fails an otherwise valid writer | Second attempt wrote the exact file, but review output was invalid JSON. Forge classified it as writer failure, blocked its dependent verifier and retained only the parse-error text. Preserve bounded raw review diagnostics securely and retry review of the same immutable subject without burning a worker attempt; verify fail-closed behavior. |
+| P1 | Installed dependent-verifier acceptance | The user-approved exact command/profile/plan were saved and the workflow started, but the writer review failure blocked the dependent verifier. Rebuild and rerun in a fresh isolated profile after the source fix; inspect inherited commit, logs, review, diff and report. Do not approve merge. |
+| P1 | Distribution decision and final sign-off | Setup/app remain unsigned. Final Security, QA and Client Acceptance reviews must cover the corrected source/package and complete installed workflow. |
+
+Earlier dated sections below are retained as history and describe the pre-execution state.
+
+## Continuation — 2026-12-04
+
+| Priority | Open item | Next action |
+|---|---|---|
+| P2 | Interrupted current-source visual install | A visual install stopped at `icacls` for `locales` with `0xC000013A` (control interruption), then same-target retry passed. The independent uninterrupted random-identity lifecycle passed exit 0, including fresh install, upgrade, renderer, SQLite and refusal guards. Security found no ACL bypass or evidence supporting a guard change. Security independently verified the proof, SQLite, renderer, registration cleanup and retried ACL, and classified the first failure as a control-interrupted test anomaly. Retain the original diagnostic; exact signal source remains unknown. |
+| P1 | Installed active workflow acceptance | The new-package GUI reopened the copied isolated profile and showed the saved plan, file-only writer assignment, dependent unassigned verifier, and no executions. Action-time command-grant confirmation is pending. After approval, allow only `node check.cjs` (600 seconds), assign verifier, renew plan approval, run the workflow and inspect live logs/review/diff/report. Preserve demo and product `main`; do not approve merge. |
+| P1 | Independent release and distribution decision | Obtain QA, Security and Client Acceptance review of the completed exact-package run. Setup/app remain unsigned; owner distribution posture remains open. |
+
+The initial empty Agents view was an asynchronous loading state: the saved project and workflow appeared on the next UI observation. The installed process log confirms it opened the copied profile; no data-loss defect was found.
+
+## Current issues — 2026-12-03, source `6ef2f6a`
+
+**HOLD / NOT PRODUCTION READY.** The newly built default setup and app are unsigned. Exact-source suite, package, native lifecycle, and ASAR linkage passed; independent QA/Security accepted the log fixes within focused scope.
+
+| Priority | Open item | Next action |
+|---|---|---|
+| P1 | Installed active-model journey on the new package | The approved plan and file-only writer assignment are in a prior-source isolated QA profile; verifier remains unassigned with zero saved verification profiles. Await the pending action-time confirmation before granting exact `node check.cjs` (600 seconds), then run writer → dependent verifier in the new-package disposable app, inspect live logs, review, diff, report and merge-approval boundary, and verify demo `main` is unchanged. Do not approve merge. |
+| P1 | Final independent acceptance | QA and Security passed the new log changes in focused review. After new-package installed workflow evidence exists, obtain independent QA and Client Acceptance sign-off on the whole journey and artifact. |
+| P1 | Distribution posture | Setup/app are `NotSigned`; no signing credential was found in checked stores. Owner choice between trusted signed public distribution and explicitly unsigned internal evaluation remains pending. |
+| P2 | Original v3 first-install exit 2 | Backend re-examined the archived run and Windows events; the exact failing operation cannot be established because that binary lacked per-step diagnostics. Later exact-argument and current lifecycles passed. Retain anomaly and use current stage diagnostics if it recurs. |
+| P2 | Build-tool audit | Production audit has 0 findings; six moderate build-tool findings remain in electron-builder/minimatch. No compatible scoped remediation has been verified. |
+
+### Archived previous issue record
+
+## Current issues — 2026-12-02, source `1478ee5`
+
+**HOLD / NOT PRODUCTION READY.** The P1 NSIS access-error fail-open was fixed at `1478ee5` and passed focused tests, exact-source full suite, build, and disposable native lifecycle. Independent Security has now reviewed the final `?e`/Win32 probe implementation and passed it with limits; no confirmed bypass remains. The earlier `4133f97` package remains rejected. The exact-source setup and app are unsigned.
+
+| Priority | Open item | Next action |
+|---|---|---|
+| P1 | Installed GUI workflow has not executed | The writer is assigned to the saved file-only profile. A verifier profile with `run_command`, no file-write tools and a 600-second timeout was prepared but not saved; recheck or recreate the transient draft before use. Await action-time owner confirmation before saving it or approving the exact `node check.cjs` verification profile; then finish writer → dependent verifier, inspect review/diff/report, and confirm demo `main` stays untouched. No merge approval. |
+| P1 | Final independent sign-off | Security passed final source/package review with limits. Independent QA and Client Acceptance retried read-only reviews and confirmed the prepared isolated state; QA also confirmed package hashes, lifecycle and linkage. Both withheld release sign-off because the installed workflow has not executed. Revisit final acceptance after that run; no overall release sign-off is claimed. |
+| P1 | Distribution posture | No code-signing credential was found in the checked Windows stores. Owner choice remains pending: trusted signed public distribution or explicitly unsigned internal-only evaluation. |
+| P2 | Original v3 status-2 installer incident | Nonreproduced after registered install; later exact-argv v3 and v4/final lifecycles passed. New hook diagnostics are present, but original operation/root cause is unknown. Retain as an anomaly for release review. |
+| P2 | Build-tool dependency audit | Production audit had 0 findings; six moderate build-tool findings remain in the recorded audit. |
+
+### Archived issue record
+
+The following earlier current-issue text applies to `4133f97` and is superseded by the current table above.
+
+**Release decision: HOLD / NOT PRODUCTION READY (2026-12-02).** Application-source commit `4133f97de916338c815b469399871deeff02e86c` passed the exact-source full serial suite, focused UI 9/9, typecheck, lint, diff check, and build.
+
+| Priority | Issue | Evidence / next action |
+|---|---|---|
+| P1 | Current NSIS installer path validation can fail open on access errors | Security review found that the initial `FindFirst` in destination occupancy and recursive tree scanning treats an enumeration failure like an empty directory, while path-component `GetFileAttributesW` errors other than missing-path are ignored. A destination with denied listing but permitted writes could evade the foreign-content guard. Backend is implementing fail-closed checks in an isolated worktree; Security must independently review the fix, then rebuild and rerun the native lifecycle before any package sign-off. The current package must not be distributed. [NSIS `FindFirst` reference](https://nsis.sourceforge.io/Reference/FindFirst). |
+| P2 | v3 installer exit-2 reliability anomaly remains unexplained | Initial status 2 occurred after copying 77 files and writing both GUID-specific HKCU install/uninstall registrations for `cba0401a-ff12-4427-a890-b47fd079ac48`. Same-identity retry to another folder correctly refused; in-place v3 0.1.1 upgrade succeeded, then the exact registered uninstaller exited 0, cleared both keys, and removed its target. Root cause remains unknown; instrumented exact-argv QA and v4 rerun did not reproduce it. v4 evidence: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/forge-installer-final-20261202-v4/forge-installer-I9zt0q/lifecycle-passed.json`. |
+| P1 | Installed GUI client workflow is unaccepted | Exact-source app plan `fd083543-2de1-4071-9a64-4c6c6233942e` and saved file-only writer profile are ready. Both tasks remain pending/unassigned; action-time owner confirmation for verifier `node check.cjs` is pending, and no task has executed. Complete writer → dependent verifier, inspect verification/diff/review/report, and verify exact output and unchanged project `main`. Keep merge approval unaccepted. |
+| P1 | Independent final-package sign-off is open | QA and Security must review the exact package, lifecycle evidence, and installed workflow outcome after the above gates pass. |
+| P1 | Signing/distribution posture is undecided | Current setup and app executable are unsigned. Obtain trusted-publisher signing credentials and verify signatures, or record an explicit unsigned/internal-only distribution decision. Do not claim public distribution readiness for unsigned artifacts. |
+| P2 | Build-tool audit findings remain | Production audit has 0 findings; 6 moderate findings are confined to build tooling. Keep the current security disposition and any decision to defer remediation in the release record. |
+
+The prior v4 installed 0.1.1 random identity passed a scripted populated-profile persistence check: three hidden packaged launches and graceful exits, SQLite `quick_check` ok, exact `snapshot-before.json`/`snapshot-after.json` match (`awaiting_merge_approval`, three completed tasks/attempts, integration ready), and no lingering app process. Fixture: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/installed-fixture-final-20261202/forge-w-qmQvLS`. The old v4 GUI app was normally closed; a process inventory found zero matching app/OpenCode processes, and its profile remains preserved. Current exact-source GUI execution is separate and awaits action-time confirmation for verifier `node check.cjs`.
+
+Security compared application-source commit `4133f97` default production ASAR with fresh random-identity QA 0.1.0 and 0.1.1 ASARs. Both comparisons contained 806 entries and had 805/806 matching SHA-256 digests; the sole differing entry was `package.json` with intentional random name/version metadata. Evidence: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/forge-installer-final-label-20261202/forge-installer-HXyeOB/asar-comparison.json` and `asar-comparison-0.1.1.json`. This confirms app-code linkage; GUI acceptance, exact-package sign-off, and unsigned distribution remain open.
+
+## Closed source-suite gate — 2026-12-02
+
+Independent QA completed the exact application-source commit `4133f97de916338c815b469399871deeff02e86c` serial suite with exit 0: 102 files passed, 7 skipped; 1,263 passed, 20 skipped; 3 quota-gated pending; 0 failed assertions; 1,286 total. Wall time 1,054.94 seconds; Vitest time 1,051.52 seconds. Logs/JSON/run summary: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-exact-4133f97-20261202/`. This closes exact-source suite verification for this application-source commit; rerun after source changes.
+
+## Historical acceptance evidence — 2026-11-30 and earlier
+
+The installed package at `217b452` was rejected after installer file-ownership defects and an incomplete client workflow. The package was able to affect unrelated files under a selected installation directory. This is historical evidence about that build, not the current candidate's lifecycle result.
+
+Earlier security-fixed package checks confirmed bundled renderer loading, Settings and empty-state rendering, and hostile `VITE_DEV_SERVER_URL` handling in an isolated profile. The isolated install reset install-tree ACLs and granted `ALL APPLICATION PACKAGES` read/execute; the NSIS hook was then changed to perform the ACL setup and abort on failure. A populated profile was reopened after two normal app exits with SQLite integrity and task/integration state preserved; that was an older build and did not exercise interrupted packaged recovery. Recent-project workspace restoration also passed, while populated chat-session persistence was not exercised.
+
+Earlier automation covered provider-free pipeline/recovery and real OpenCode two-/three-worker flows. The real-model three-worker run completed in 134.9 seconds with distinct workers, independent review, and exact merged bytes; confirmations were supplied by the harness. An earlier installed one-worker workflow created the requested file and passed independent review, but client acceptance rejected the journey when the verifier could not start and its reason was hidden. These results motivated the current verifier and dependency-context fixes; they do not replace current exact-package lifecycle or installed GUI acceptance gates.
+
+The 2026-11-30 review also recorded that the app and uninstaller were unsigned, the earlier package used Electron's default icon, and trusted-publisher verification was outstanding. Older security reviews covered renderer origin/preload settings and hostile environment handling. All of these are historical package-specific results; see the dated checkpoint and matrix rows for hashes, run counts, and artifact locations.
+
+The earlier audit reported six moderate Electron build-tool findings, with no high/critical or production-dependency findings. Earlier candidate hashes, signatures, and package lifecycle results are recorded in the [checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) and [test matrix](TEST_MATRIX.md); they predate code/test candidate `035b6f49` and are not final-artifact evidence.

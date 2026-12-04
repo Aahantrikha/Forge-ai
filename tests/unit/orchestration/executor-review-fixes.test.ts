@@ -99,8 +99,21 @@ describe('m-5: profile / scope refusals are durable and bounded', () => {
 describe('round 2: R-1 scope conflict, R-4 approval CAS, R-6 quota errors', () => {
   it('R-1: profile globs that provably do not overlap task ownership fail as configuration BEFORE any agent is spawned', async () => {
     const h = await harness()
-    h.addTask({ id: 'task-noverlap', fileOwnership: ['src/**'] })
-    h.assign('task-noverlap', h.createProfile({ filesystem: { writableGlobs: ['docs/**'], readOnly: false } }).id)
+    const task = h.addTask({ id: 'task-noverlap', fileOwnership: ['src/**'] })
+    const profile = h.createProfile({ filesystem: { writableGlobs: ['docs/**'], readOnly: false } })
+    expect(() => h.assign(task.id, profile.id)).toThrow('Profile writable scope does not overlap task file ownership.')
+    // Preserve executor-level coverage for a legacy row created before assignment preflight existed.
+    h.context.repositories.taskAssignments.insert({
+      id: 'legacy-out-of-scope-assignment',
+      workflowId: h.workflowId,
+      taskId: task.id,
+      profile,
+      mode: 'manual',
+      source: 'user',
+      actor: 'user',
+      rationale: 'Executor regression fixture for an assignment predating scope preflight.',
+      suggestedRole: 'backend',
+    })
     const { input } = await h.prepareAttempt('task-noverlap')
     const error = await rejection(h.executor.start(input))
     expect(error.failureClass).toBe('configuration')

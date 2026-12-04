@@ -8,6 +8,7 @@ import {
 } from './planning'
 import { TaskStatusSchema } from './task'
 import { WorkflowStatusSchema } from './workflow'
+import { MessageTypeSchema } from './message'
 
 export const EventTypeSchema = z.enum([
   'workflow:created',
@@ -68,6 +69,15 @@ export const EventTypeSchema = z.enum([
   'assignment:policy_updated',
   'profile:version_created',
   'profile:status_changed',
+  // Task W: pipeline wiring (dispatch attempts, verification, integration, merge).
+  'task:attempt_started',
+  'task:attempt_finished',
+  'verification:completed',
+  'integration:completed',
+  'integration:blocked',
+  'merge:completed',
+  /** Worker (task agent) provider activity, bounded + redacted. Ephemeral: never persisted. */
+  'agent:activity',
 ])
 
 export type EventType = z.infer<typeof EventTypeSchema>
@@ -132,6 +142,12 @@ const OrchestrationEventPayloadSchemas = {
   'task:failed': z.object({ taskId: TaskIdSchema, reason: z.string().min(1) }).passthrough(),
   'task:cancelled': z.object({ taskId: TaskIdSchema }).passthrough(),
   'checkpoint:created': z.object({ checkpointId: IdSchema, reason: z.string().min(1) }).passthrough(),
+  'message:received': z.object({
+    messageId: IdSchema,
+    senderId: AgentIdSchema,
+    receiverId: AgentIdSchema.nullable(),
+    type: MessageTypeSchema,
+  }).strict(),
   'assignment:created': z
     .object({
       assignmentId: IdSchema,

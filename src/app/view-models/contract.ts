@@ -266,6 +266,10 @@ function commandText(details: Rec): string | null {
 export function normalizeCheck(value: unknown): CheckView {
   const source = rec(value)
   const details = rec(source.details)
+  const savedDiagnostics = [
+    str(details, 'error') ? `Error: ${str(details, 'error')}` : null,
+    str(details, 'reason') ? `Reason: ${str(details, 'reason')}` : null,
+  ].filter((item): item is string => item !== null)
   return {
     id: str(source, 'id') ?? '',
     kind: str(source, 'kind'),
@@ -274,7 +278,10 @@ export function normalizeCheck(value: unknown): CheckView {
     command: commandText(source) ?? commandText(details),
     exitCode: num(source, 'exitCode'),
     durationMs: num(source, 'durationMs'),
-    outputExcerpt: str(source, 'outputExcerpt', 'output') ?? str(details, 'outputExcerpt', 'excerpt', 'output', 'message'),
+    outputExcerpt:
+      str(source, 'outputExcerpt', 'output') ??
+      str(details, 'outputExcerpt', 'excerpt', 'output', 'message') ??
+      (savedDiagnostics.length > 0 ? savedDiagnostics.join('\n') : null),
   }
 }
 
@@ -323,9 +330,41 @@ function scanFinding(value: unknown): ScanFindingView {
   }
 }
 
+/**
+ * W contract evidence `{ runs, checks, reviews }`: checks are attached to
+ * their run by `runId`; runs are returned newest first by main.
+ */
+function evidenceRuns(evidence: Rec): VerificationRunView[] {
+  const checks = arr(evidence, 'checks').map((item) => ({ runId: str(rec(item), 'runId'), check: normalizeCheck(item) }))
+  return arr(evidence, 'runs').map((item) => {
+    const run = verificationRun(item)
+    return { ...run, checks: [...run.checks, ...checks.filter((entry) => entry.runId === run.id).map((entry) => entry.check)] }
+  })
+}
+
+function isEvidence(value: unknown): value is Rec {
+  return isRec(value) && Array.isArray(value.runs)
+}
+
 export function normalizeTaskDetail(value: unknown, taskId: string): TaskDetailView {
   const source = rec(value)
   const task = rec(source.task)
+  if (isEvidence(source.verification)) {
+    const evidence = source.verification
+    return {
+      taskId: str(task, 'id') ?? taskId,
+      title: str(task, 'title') ?? str(source, 'title'),
+      status: str(task, 'status') ?? str(source, 'status'),
+      objective: str(task, 'objective'),
+      attemptCount: num(task, 'attemptCount'),
+      maxAttempts: num(task, 'maxAttempts'),
+      attempts: arr(source, 'attempts').map(attempt).sort((a, b) => (a.attempt ?? 0) - (b.attempt ?? 0)),
+      changedFiles: strings(arr(source, 'changedFiles')),
+      verification: evidenceRuns(evidence),
+      reviews: [...arr(evidence, 'reviews'), ...arr(source, 'reviews')].map(normalizeReview),
+      findings: [...arr(source, 'findings', 'scopeFindings'), ...arr(source, 'secretFindings')].map(scanFinding),
+    }
+  }
   const runsRaw = arr(source, 'verificationRuns', 'verification')
   const singleRun = isRec(source.verification) ? [source.verification] : []
   const runs = (runsRaw.length > 0 ? runsRaw : singleRun).map(verificationRun)
@@ -358,7 +397,10 @@ export function normalizeDiff(value: unknown): DiffPayloadView {
     diff: str(source, 'diff', 'patch', 'unifiedDiff') ?? '',
     truncated: bool(source, 'truncated') ?? false,
     diffHash: str(source, 'diffHash'),
-    files: strings(arr(source, 'files', 'changedFiles')),
+    // W contract: files are `{ path, status, additions, deletions }`; plain strings are still accepted.
+    files: arr(source, 'files', 'changedFiles')
+      .map((item) => (typeof item === 'string' ? item : str(rec(item), 'path')))
+      .filter((item): item is string => typeof item === 'string' && item.length > 0),
   }
 }
 
@@ -386,7 +428,7 @@ export function normalizeLogs(value: unknown): LogsPageView {
         sequence: num(entry, 'sequence'),
         stream: str(entry, 'stream', 'level', 'kind'),
         text: str(entry, 'text', 'chunk', 'message', 'line') ?? '',
-        at: num(entry, 'at', 'occurredAt', 'createdAt'),
+        at: num(entry, 'ts', 'at', 'occurredAt', 'createdAt'),
       }
     }),
     nextCursor: typeof cursor === 'string' || typeof cursor === 'number' ? cursor : null,
@@ -413,9 +455,42 @@ export interface IntegrationView {
   failureReason: string | null
 }
 
-/** Main returns null (or { run: null }) when no integration exists yet. */
+function pairs(values: unknown[]): Array<{ taskIds: string[]; files: string[] }> {
+  return values.map((item) => {
+    const entry = rec(item)
+    return { taskIds: strings(arr(entry, 'taskIds')), files: strings(arr(entry, 'files')) }
+  })
+}
+
+/**
+ * Main returns null (or { run: null }) when no integration exists yet.
+ * W contract: `{ status, runs (newest first), conflicts, overlaps, diffHash, files, verification }`;
+ * no runs => null.
+ */
 export function normalizeIntegration(value: unknown): IntegrationView | null {
   if (!isRec(value)) return null
+  if (Array.isArray(value.runs)) {
+    const latest = value.runs.find(isRec)
+    if (!latest) return null
+    const verification = isEvidence(value.verification) ? evidenceRuns(value.verification)[0] ?? null : null
+    return {
+      runId: str(latest, 'id'),
+      status: str(latest, 'status') ?? str(value, 'status') ?? 'unknown',
+      branch: str(latest, 'branch'),
+      baseCommit: str(latest, 'baseCommit'),
+      headCommit: str(latest, 'headCommit'),
+      diffHash: str(value, 'diffHash') ?? str(latest, 'diffHash'),
+      mergeOrder: strings(arr(latest, 'mergeOrder')),
+      mergedTasks: arr(latest, 'mergedTasks').map((item) => {
+        const entry = rec(item)
+        return { taskId: str(entry, 'taskId') ?? '', headCommit: str(entry, 'headCommit'), mergeCommit: str(entry, 'mergeCommit') }
+      }),
+      overlaps: pairs(arr(value, 'overlaps').length > 0 ? arr(value, 'overlaps') : arr(latest, 'overlaps')),
+      conflicts: pairs(arr(value, 'conflicts').filter((item) => str(rec(item), 'integrationRunId') === null || str(rec(item), 'integrationRunId') === str(latest, 'id'))),
+      verification,
+      failureReason: str(latest, 'failureReason'),
+    }
+  }
   const run = isRec(value.run) ? value.run : isRec(value.integration) ? value.integration : value.run === null ? null : value
   if (!run || !str(run, 'status')) return null
   const verificationSource = value.verification ?? run.verification
@@ -469,7 +544,9 @@ export function normalizeMerge(value: unknown): MergeView | null {
   const source = isRec(value.merge) ? value.merge : isRec(value.approval) ? value.approval : value.merge === null ? null : value
   if (!source) return null
   const binding = rec(source.binding ?? source.proposal ?? value.proposal)
-  const status = str(source, 'status')
+  const rawStatus = str(source, 'status')
+  // W contract: `stale: true` marks an open (pending / approved) approval that no longer matches live git state.
+  const status = value.stale === true && (rawStatus === 'pending' || rawStatus === 'approved') ? 'stale' : rawStatus
   if (!status && !str(binding, 'targetBranch')) return null
   return {
     id: str(source, 'id'),
@@ -481,6 +558,7 @@ export function normalizeMerge(value: unknown): MergeView | null {
     targetHeadSha: str(binding, 'targetHeadSha') ?? str(source, 'targetHeadSha'),
     diffHash: str(binding, 'diffHash') ?? str(source, 'diffHash'),
     staleReason: str(source, 'staleReason'),
+    // The workflow result can refer to an older approval. Only this record supplies its commit.
     mergeCommitSha: str(source, 'mergeCommitSha'),
     decidedBy: str(source, 'decidedBy'),
     decidedAt: num(source, 'decidedAt'),

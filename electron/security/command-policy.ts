@@ -93,7 +93,7 @@ export class CommandPolicy {
     this.tools.assertAllowed(agent, options.tool)
 
     const validated = this.validateCommand(command)
-    const resolvedExecutable = this.validateExecutable(validated.executable, agent)
+    const resolvedExecutable = this.resolveExecutable(validated.executable, agent.filesystemPermissions.roots)
 
     const requestedWorktreeId = options.worktreeId ?? agent.worktreeId ?? null
     const worktree = options.worktreeId
@@ -181,7 +181,7 @@ export class CommandPolicy {
     }
   }
 
-  private validateExecutable(executable: string, agent: Agent): string {
+  resolveExecutable(executable: string, writableRoots: readonly string[]): string {
     if (SHELL_METACHARACTERS.test(executable)) {
       throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Shell metacharacters are not allowed in the executable.', {
         executable,
@@ -229,7 +229,7 @@ export class CommandPolicy {
     ) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', `Executable "${executable}" is not allowed.`, { executable })
     }
-    if (agent.filesystemPermissions.roots.some((root) => this.pathWithin(root, realExecutable))) {
+    if (writableRoots.some((root) => this.pathWithin(root, realExecutable))) {
       throw new ForgeErrorImpl('PERMISSION_DENIED', 'Executable is inside an agent-writable root.', {
         executable,
         realExecutable,
@@ -256,7 +256,7 @@ export class CommandPolicy {
         }
       }
     }
-    throw new ForgeErrorImpl('NOT_FOUND', 'Executable was not found on PATH.', { executable })
+    throw new ForgeErrorImpl('NOT_FOUND', 'Executable "' + executable + '" was not found on PATH.', { executable })
   }
 
   private executableExtensions(): string[] {

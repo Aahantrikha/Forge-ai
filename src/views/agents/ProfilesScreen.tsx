@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { forgeClient } from '../../app/forge-client'
 import { useAction, useAsyncData } from '../../app/forge-events'
 import { toUiError, type UiError } from '../../app/view-models/errors'
@@ -16,8 +16,10 @@ import {
   type ProfileFormField,
   type ProfileFormState,
 } from '../../app/view-models/profile-form'
+import { buildModelPickerItems, describeModelKey, modelDisplayId } from '../../app/view-models/model-picker'
 import { PROFILE_LIMITS, type AgentProfile } from '../../shared/domain'
 import { Empty, ErrorBanner, KeyValue, Loading, PagedList, Section, StatusPill } from '../../components/agents/Common'
+import { ModelCatalogStatus, ModelPicker } from '../../components/agents/ModelPicker'
 
 type Filter = 'active' | 'archived' | 'all'
 type Mode = { kind: 'view' } | { kind: 'create' } | { kind: 'edit'; profile: AgentProfile }
@@ -70,7 +72,8 @@ export function ProfilesScreen() {
                   {profile.status === 'archived' ? <StatusPill status="archived" /> : null}
                 </span>
                 <span className="ag-muted ag-small">
-                  {profile.role} · v{profile.version} · {profile.filesystem.readOnly ? 'read-only' : 'writes files'}
+                  {profile.role} · v{profile.version} · {profile.filesystem.readOnly ? 'read-only' : profile.toolPermissions.some((tool) => tool === 'write_file' || tool === 'edit_file') ? 'writes files' : 'no write/edit tools'}
+                  {profile.toolPermissions.includes('run_command') ? ' · run_command' : null}
                 </span>
               </button>
             </li>
@@ -184,7 +187,7 @@ function ProfileDetail({
             ['Status', <StatusPill key="s" status={profile.status} />],
             ['Role', display.role],
             ['Specialization', display.specialization || '—'],
-            ['Model', display.model ? `${display.model.providerId}/${display.model.modelId}` : 'App default'],
+            ['Model', display.model ? <span key="m" className="ag-mono">{modelDisplayId(display.model.providerId, display.model.modelId)}</span> : 'App default'],
             ['Tools', display.toolPermissions.join(', ') || 'none'],
             ['Filesystem', display.filesystem.readOnly ? 'Read-only' : `Writable: ${display.filesystem.writableGlobs.join(', ') || '(task scope only)'}`],
             ['Budgets', `tokens ${display.budgets.tokenBudget} · timeout ${formatDuration(display.budgets.timeoutMs)} · retries ${display.budgets.maxRetries}`],
@@ -261,6 +264,7 @@ function ProfileForm({
   const [serverError, setServerError] = useState<UiError | null>(null)
   const [busy, setBusy] = useState(false)
   const models = useAsyncData(() => forgeClient.listModels(), 'models')
+  const modelItems = useMemo(() => (models.data ? buildModelPickerItems(models.data) : null), [models.data])
   const set = <K extends keyof ProfileFormState>(key: K, value: ProfileFormState[K]) => setForm((prev) => ({ ...prev, [key]: value }))
 
   const submit = async () => {
@@ -279,9 +283,6 @@ function ProfileForm({
       setBusy(false)
     }
   }
-
-  const modelOptions = (models.data ?? []).flatMap((entry) => entry.models.map((model) => ({ key: `${model.providerId}/${model.id}`, label: `${model.name} (${model.providerId})` })))
-  const hasCurrentModel = !form.modelKey || modelOptions.some((option) => option.key === form.modelKey)
 
   return (
     <Section title={title}>
@@ -324,20 +325,12 @@ function ProfileForm({
           <textarea rows={3} value={form.skillsText} onChange={(event) => set('skillsText', event.target.value)} />
           <FieldError errors={errors} field="skills" />
         </label>
-        <label className="ag-field">
-          <span>Model</span>
-          <select value={form.modelKey} onChange={(event) => set('modelKey', event.target.value)}>
-            <option value="">App default</option>
-            {!hasCurrentModel ? <option value={form.modelKey}>{form.modelKey} (not in live list)</option> : null}
-            {modelOptions.map((option) => (
-              <option key={option.key} value={option.key}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-          {models.error ? <ErrorBanner error={models.error} /> : null}
+        <div className="ag-field">
+          <span>Model — {form.modelKey ? describeModelKey(form.modelKey, modelItems).label : 'App default'}</span>
+          <ModelCatalogStatus loading={models.loading} hasData={!!models.data} error={models.error} onRetry={models.reload} />
+          <ModelPicker label="Profile model" catalog={models.data} value={form.modelKey} onChange={(key) => set('modelKey', key)} allowAppDefault />
           <FieldError errors={errors} field="model" />
-        </label>
+        </div>
         <fieldset className="ag-fieldset">
           <legend>Tool permissions</legend>
           <label className="ag-check">
