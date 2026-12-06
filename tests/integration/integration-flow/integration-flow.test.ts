@@ -391,7 +391,9 @@ describe('MergeApprovalService (real git)', () => {
         const json = report.json as Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
         expect(json.merge).toMatchObject({ mergeCommitSha: result.mergeCommitSha, mode: 'fast_forward', targetBranch: 'main' })
         expect(json.tasks).toHaveLength(2)
-        expect(json.tasks[0].assignments).toEqual([])
+        expect(json.tasks[0].assignments).toEqual([
+          expect.objectContaining({ profile: 'coder@1', mode: 'manual', actor: 'test', status: 'active' }),
+        ])
         expect(json.tasks[0].attempts[0]).toMatchObject({ profile: 'coder@1', state: 'succeeded', modelId: 'fake/implementer' })
         expect(json.verification.filter((run: { scope: string; status: string }) => run.scope === 'task' && run.status === 'passed')).toHaveLength(2)
         expect(json.verification.find((run: { scope: string }) => run.scope === 'integration').checks.length).toBeGreaterThan(0)
