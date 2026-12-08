@@ -9,6 +9,13 @@
 - The existing candidate package predates this fix. No rebuild/install was performed. The approved unpacked UI workflow remains blocked because the free provider quota was exhausted; no retry/model switch was performed. Release remains HOLD.
 - The unpacked app and OpenCode process remained open. Computer Use could read the blocked state but could not activate the captured window for a graceful close. No force-kill was used; post-close SQLite integrity remains unverified. Avoid in-place rebuild while these processes are alive.
 
+## 2026-12-08 — Storage footprint audit
+
+- Backend, Frontend and Security independently reviewed storage behavior without editing files. Settings currently gives only qualitative local-storage copy, with no profile footprint or retention controls.
+- Confirmed bounded controls: `forge.log` rotates at 5 MiB with one prior generation; execution output is capped per command (default 1 MiB). Main-process `electron-debug.log` is truncated at startup but can grow during one run.
+- Persistent SQLite events/messages/history, artifact files, and OpenCode cache lack an app-level retention/quota policy. Worktree cleanup safely preserves dirty/unmerged content; this must remain protected. DB cascades can orphan physical artifact files, so cleanup requires a coordinated resumable design.
+- No install, rebuild, cache purge, or data deletion was performed. The owner said they will restore and close the minimized QA app; verify its process exit before the next in-place package build.
+
 ## 2026-12-08 — Exact-source acceptance attempt and cross-platform handoff
 
 - On workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`, the exact-source unpacked candidate was opened from `release/0.1.0/win-unpacked/Forge AI.exe` with the disposable QA profile. No installation was performed. The user approved one isolated writer → dependent verifier run; the plan and current task assignments were approved in-app.

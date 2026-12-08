@@ -9,6 +9,7 @@
 - **P1 — Current-source installer lifecycle:** setup builds and is hash-linked to the source ASAR, but exact-source install/upgrade/uninstall lifecycle is not verified. Respect the one-install/storage constraint; do not install another copy.
 - **P1 — Independent final acceptance:** obtain updated QA, Security, and Client sign-off after the workflow and package evidence pass.
 - **P1 — Distribution posture:** current setup is NotSigned. Public signing/distribution decision and credentials remain owner-dependent.
+- **P2 — Storage growth visibility/retention:** Settings exposes no profile size or cleanup controls. SQLite events/chat/history, artifact files, and OpenCode cache have no app-level retention policy; per-command output and `forge.log` are bounded, and dirty/unmerged worktrees must remain protected. Deleting DB rows alone can orphan artifact files. Design a storage meter and explicit, recoverable cleanup after data-safety review; do not silently prune audits or user work. No large build/install or duplicate app copy was made in this audit.
 ## Current blockers — 2026-12-08, installed acceptance
 
 **HOLD / NOT PRODUCTION READY.** The single installed disposable run reached the verifier but did not pass independent review. Preserve its DB/profile and do not install another copy.

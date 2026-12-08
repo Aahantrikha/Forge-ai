@@ -12,6 +12,10 @@ The current worktree contains an additional task-summary integrity fix beyond co
 
 The unpacked app still has live Forge AI/OpenCode processes. Computer Use confirmed the blocked workflow state, but could not activate the captured window to close it normally. No forced termination was used; graceful shutdown and post-close SQLite integrity remain open. Do not rebuild files in place while the app is running.
 
+### Storage audit — 2026-12-08
+
+Independent Backend, Frontend and Security reviews found no storage meter or retention controls in Settings. SQLite event/chat history, artifact files, and OpenCode cache can grow. Existing safeguards include a 5 MiB + one-generation structured logger and a per-command output cap (default 1 MiB); dirty/unmerged worktrees are protected. Deleting DB rows alone can orphan artifact files. No data was removed. The owner intends to close the minimized QA app; defer packaging until its processes exit.
+
 Independent QA passed scoped review of the current source diff. Independent Security passed static package review; the exact-source installer lifecycle was not run. The exact-source unpacked app was opened with the disposable profile, with no installation. One approved workflow attempt (`277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`) called `forge_write_file`, then failed on provider free-model quota; its dependent verifier stayed pending and the execution board is blocked/no runnable tasks. No retry/model switch, integration, merge, or publication occurred. A new attempt requires fresh owner approval. Do not claim installed acceptance or production readiness.
 
 Next: wait for fresh owner approval before any further writer/verifier run or model switch; reuse the same disposable profile and no install. Investigate/fix the older workflow's stale summary and produce Task Detail/Integration/Delivery Report evidence after a viable acceptance run. Verify app exits cleanly and DB integrity, rerun only affected checks, and update this checkpoint. Keep merge, publication, signing, and product `main` untouched.
