@@ -1,18 +1,16 @@
 # Release test matrix
-
-## Current in-progress fix — 2026-12-08
+## Exact-source candidate — 2026-12-08, commit `16741643ad8c30a7395b13828c04f1ea12a49439`
 
 | Gate | Result | Evidence / limit |
 |---|---|---|
-| Prior exact-source serial suite | Passed on earlier source only | 102 files passed; 1,292 tests passed, 20 skipped. Log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-exact-38fc4ad-20261208/full-suite.log`. This does **not** cover the current uncommitted audit diff. |
-| One installed disposable workflow | Failed end-to-end; retain evidence | Writer wrote exact five-byte `HELLO`; dependent verifier inherited commit and `node check.cjs` passed. Independent review failed; workflow is blocked, verifier is `failed/review_not_met`, with no integration run/merge approval. Demo `main` unchanged. See `PROJECT_HANDOFF.md`. |
-| Command request provenance fix | Focused/source review passed; full release gates open | Stores no command text or hash; uses the approval ID already bound to exact command/scope, a display-allowlisted literal label, matching worker execution approval ID, and Forge-computed retry boolean. Legacy command audit without approval ID fails closed. Focused regressions 5/5, TypeScript, lint, diff check, Backend and Security scoped reviews passed. Full serial suite/build/installed workflow not rerun for this diff. |
-| Client UI/close evidence | Open | No saved screenshot/responsiveness sample for Task Detail, Integration or Delivery Report; clean app shutdown not confirmed. Reuse the one installed QA app and profile; no reinstall. |
-| Current-source package/install | Not run for this patch | Existing unsigned package predates the current diff. Owner requested no repeated installs. Keep this gate open until source passes and any needed new UI action is separately authorized; never claim current-source install linkage. |
-
-Current delivery branch HEAD before the in-progress source/docs edits: `711c283`. Product `main` remains untouched. Current free disk space must be checked before further artifact-producing work.
-
-## Current candidate — 2026-12-08, branch `forge/business-owner-delivery-2026-11-29`
+| Serial source suite | Passed | 102 files passed; 1,294 tests passed, 20 skipped; 1,058.68 s. Log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-1674164-20261208/full-suite.log`. |
+| TypeScript, lint, diff, production audit | Passed | `npx tsc --noEmit`, `npm run lint`, `git diff --check`, `npm audit --omit=dev --audit-level=high` exit 0; audit found 0 production vulnerabilities. |
+| Build and source linkage | Passed | `npm run build` exit 0. Main/preload/HTML/renderer JS/CSS byte-match source build outputs in ASAR. Setup 184,811,404 bytes, SHA-256 `AC4D269EC33EEB87C23B169582B3A9D3DD57D88CBD772C05361C8E427D2FA403`; ASAR SHA-256 `C58A57E09B1A14C7F2D041656C52D5F0E54398FCD0EC7064CCD1D222F634CE58`. Authenticode `NotSigned`; Static package Security review passed; installer lifecycle remains unverified. |
+| Independent source review | Passed scoped QA review | QA reviewed current committed approval/request/retry/execution fix and tests. This does not certify UI or installed acceptance. |
+| Exact-source unpacked writer → verifier journey | Blocked; not a pass | Workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`; one writer attempt called only `forge_write_file` with `docs/hello.md`=`HELLO`, then provider quota failed (`Free usage exceeded, subscribe to Go`). Writer task failed; verifier stayed pending due dependency failure; execution board blocked/no runnable tasks. No retry/model switch, merge, or publish. No writer commit/verifier pass is claimed. No install was performed. |
+| UI and lifecycle acceptance | Partial; open | The exact-source unpacked app opened against the disposable profile and plan/assignment/execution approval were exercised. Full Task Detail/Integration/Delivery Report evidence, graceful shutdown, and post-close SQLite integrity remain unverified. Installer lifecycle for exact source remains unverified. |
+| Overall readiness | HOLD | Current-source test/build/package static review pass, but acceptance is blocked by model quota; exact-source lifecycle, successful dependent verification/review, truthful final report evidence, client acceptance, and final reviews remain open. |
+## Prior candidate `7f7bf05` — historical evidence
 
 | Gate | Result | Evidence / limit |
 |---|---|---|

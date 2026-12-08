@@ -1,5 +1,14 @@
 # Open release issues
 
+## Current blockers — 2026-12-08, exact source `1674164`
+
+- **P1 — Candidate package review:** static Security review passed: hashes match, no source maps/secrets/git metadata; the OpenCode binary is signed; installer checks are fail-closed. Forge setup/app remain unsigned and lifecycle is untested.
+- **P1 — Acceptance blocked by provider quota:** exact-source unpacked app run (workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`) dispatched one writer attempt. It called `forge_write_file`, then the provider returned `Free usage exceeded, subscribe to Go`; writer failed and dependent verifier remained pending. No retry/model switch, merge, or publication occurred. The owner approved one run only; a new attempt needs fresh approval.
+- **P1 — Truthful task summary:** task `result_summary` reports success/awaiting approval while persisted workflow/task/verification/integration state is blocked/failed/empty. Reproduce, fix the source, add regression coverage, and verify rendered report against DB state.
+- **P1 — Client evidence and shutdown:** Task Detail, Integration, and Delivery Report UI/responsiveness evidence is missing; graceful shutdown and post-close SQLite integrity are unverified.
+- **P1 — Current-source installer lifecycle:** setup builds and is hash-linked to the source ASAR, but exact-source install/upgrade/uninstall lifecycle is not verified. Respect the one-install/storage constraint; do not install another copy.
+- **P1 — Independent final acceptance:** obtain updated QA, Security, and Client sign-off after the workflow and package evidence pass.
+- **P1 — Distribution posture:** current setup is NotSigned. Public signing/distribution decision and credentials remain owner-dependent.
 ## Current blockers — 2026-12-08, installed acceptance
 
 **HOLD / NOT PRODUCTION READY.** The single installed disposable run reached the verifier but did not pass independent review. Preserve its DB/profile and do not install another copy.

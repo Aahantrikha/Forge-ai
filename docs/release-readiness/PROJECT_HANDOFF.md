@@ -1,5 +1,15 @@
 # Forge AI — Project Handoff and Knowledge Transfer
 
+## Current snapshot — 2026-12-08, source/package candidate `16741643ad8c30a7395b13828c04f1ea12a49439`
+
+**Release HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29`; `main` remains untouched. Current-source validation is complete: serial Vitest 102 files passed, 1,294 tests passed, 20 skipped, exit 0 (1,058.68 s); `npx tsc --noEmit`, `npm run lint`, `git diff --check`, and `npm audit --omit=dev --audit-level=high` passed (0 production vulnerabilities). Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-1674164-20261208/full-suite.log`.
+
+`npm run build` passed once for this exact source. Setup: 184,811,404 bytes, SHA-256 `AC4D269EC33EEB87C23B169582B3A9D3DD57D88CBD772C05361C8E427D2FA403`; ASAR: SHA-256 `C58A57E09B1A14C7F2D041656C52D5F0E54398FCD0EC7064CCD1D222F634CE58`. Main, preload, HTML, renderer JS and CSS extracted from ASAR byte-match the build outputs. Authenticode reports `NotSigned`; Zod emitted two non-fatal Rollup annotation warnings. Free space after build: about 3.73 GB. No second install was performed.
+
+Independent QA passed scoped source review. Independent Security passed static package review; the exact-source installer lifecycle remains unverified. The exact-source unpacked candidate ran under the disposable profile without another install. The owner approved one workflow attempt. Writer profile v2 had only write/edit on `docs/**`, 600-second timeout, zero retries; verifier profile v1 had no write/edit, the exact task command `node check.cjs`, 600-second timeout, zero retries. Workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a` dispatched one writer attempt, which invoked `forge_write_file` and then failed because the free model quota was exhausted (`Free usage exceeded, subscribe to Go`). The dependent verifier remained pending and the execution board is blocked. No retry/model switch, writer commit, verifier pass, integration, merge, or publication is claimed. Another attempt needs fresh owner approval. The older workflow still has a task result-summary/database-state mismatch. Client report evidence, graceful shutdown, and post-close SQLite integrity remain open.
+
+Next: get fresh owner approval before another workflow attempt or model change; reuse the current disposable profile and do not install another copy. Fix the older stale result-summary issue. After an approved successful journey, complete Task Detail/Integration/Delivery Report evidence, graceful exit and SQLite integrity checks, and final QA/Security/Client review. Keep merge, publication, signing, and product `main` untouched.
+
 **Updated:** 2026-12-08 (Asia/Kolkata)
 **Release status:** HOLD / NOT PRODUCTION READY
 **Purpose:** preserve the end goal, decisions, evidence, engineering approach, and next actions across platforms. This is an operational handoff, not a release approval.
@@ -15,32 +25,32 @@ The immediate acceptance workflow is a disposable writer → dependent verifier 
 - Remote: `https://github.com/Aahantrikha/Forge-ai.git` (`origin`).
 - Work only on `forge/business-owner-delivery-2026-11-29`; push to that branch when authorized.
 - Product `main` baseline: `ccecb6a5fbdd211d98c2a4fcf33e41820010c616`. Preserve it; no merge, force-push, or release publication without a separate owner instruction.
-- At the start of this continuation the delivery branch was `711c283`, tracking origin. This handoff and audit-evidence fix were uncommitted then. **Always inspect Git state and remote SHA before relying on this value.**
+- Current delivery HEAD is `16741643ad8c30a7395b13828c04f1ea12a49439`, pushed to origin. Always inspect Git state and remote SHA before relying on it.
 - Originating Windows workspace was under `%USERPROFILE%\Documents\Codex\2026-11-29\files-pasted-by-the-user-forge-2\work\ForgeAI-delivery`; on another machine, locate the cloned repository root instead of assuming this path.
 - Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`. Do not stage or remove them. Stage explicit intended files only.
 - Disposable demo repo `main` was clean at `8f62db9da9a1fe1deb7b23574fa458286af5861f`; it is a local demo remote, not GitHub.
 
 ## Current acceptance evidence
 
-One random-identity QA app was installed and hash-linked to its QA package. Do not install another copy. On the originating PC, it is under `%USERPROFILE%\Documents\Codex\fai-temp\single-install-qa-20261208\installed\forge-qa-2347f150\`; profile under `%USERPROFILE%\Documents\Codex\fai-temp\acceptance-review-fix-3b7bab9\profile`; demo under `%USERPROFILE%\Documents\Codex\fai-temp\client-acceptance-final-14040938\demo`. Workflow: `fd083543-2de1-4071-9a64-4c6c6233942e`.
+The single installed QA copy remains from the older source; do not install another copy. The exact-source unpacked candidate is at `work/ForgeAI-delivery/release/0.1.0/win-unpacked/Forge AI.exe`, launched with `FORGE_USER_DATA_DIR=%USERPROFILE%\Documents\Codex\fai-temp\acceptance-review-fix-3b7bab9\profile`; the project is `%USERPROFILE%\Documents\Codex\fai-temp\client-acceptance-final-14040938\demo`. Current-source attempt workflow: `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`. Older installed workflow: `fd083543-2de1-4071-9a64-4c6c6233942e`.
 
-**Passed sub-gates:** writer committed `86c6f241c5fa3935b498ec55acb62ce887adcda6`; `docs/hello.md` is exactly five bytes `HELLO` (`48 45 4c 4c 4f`). The dependent verifier inherited that commit (`base=head` at writer commit), changed no files, and the project check `node check.cjs` exited 0. Package/installed executable linkage passed. QA and Security observed no unauthorized process, merge, or publication. Demo `main` remained unchanged.
+**Current exact-source run is blocked:** writer made attempt 1 and called `forge_write_file` for `docs/hello.md` with `HELLO`; the model then hit the free provider quota and the attempt failed with `Free usage exceeded, subscribe to Go`. The verifier stayed pending because its dependency failed. There is no verified writer commit or verifier execution in this workflow; do not claim the acceptance passed. No retry, provider/model change, integration, merge, or publication was performed. The user approved one run; ask for fresh action-time approval before a further run/model change.
 
-**End-to-end gate failed:** verifier's independent review returned `overall: fail`; persisted verification is `failed/review_not_met`, verifier task is failed, and workflow is `blocked`. No integration run or merge-approval row exists. The task `result_summary` claims success and awaiting approval, but it conflicts with persisted state; trust DB workflow/task/verification/integration/approval records, not that summary.
+**Historical installed workflow:** writer commit `86c6f241c5fa3935b498ec55acb62ce887adcda6` contained exactly `HELLO`; its verifier inherited the commit and `node check.cjs` passed, but the verifier's independent review returned `overall: fail` and persisted workflow state is `blocked`. No integration/merge approval exists. The old task `result_summary` contradicts persisted workflow/task/verification/integration records; trust authoritative DB records, not the summary.
 
 An earlier verifier `run_command` was an approval request, not a second process. The tool-attempt audit lacked correlated command detail, so the independent reviewer could not prove what was requested. Other Forge records include an approval event with the proposed resolved command; the missing evidence was its correlation to the failed tool attempt and later execution in the reviewer input. The absolute `node.exe` in the execution record is the OS-resolved executable; the project check itself is exactly `node check.cjs`.
 
 Client Acceptance also found no saved screenshot/recording or responsiveness sample for Task Detail, Integration, and Delivery Report, and could not establish graceful app shutdown at audit time. These remain open. Do not call the journey a pass.
 
-## In-progress source fix
+## Source fix delivered in commit `16741643ad8c30a7395b13828c04f1ea12a49439`
 
-The delivery branch has an uncommitted command-audit/reviewer-evidence fix:
+The delivery branch commit `16741643ad8c30a7395b13828c04f1ea12a49439` contains the command-audit/reviewer-evidence fix:
 
 - Do not persist command text or a guessable command hash. Record a command label only for exact display-allowlisted `node check.cjs`, approval ID, and failure code. Forge correlates the initial `APPROVAL_REQUIRED` request, approved retry, and one completed zero-exit execution by the same single-use approval ID, which CommandPolicy binds to the exact command, cwd, agent, and task.
 - File-write/edit failures must not receive command-only approval/failure metadata. Regression coverage was added after Security found this edge case.
 - Legacy `run_command` audit rows without an approval ID fail closed with an explicit retry-needed reason; do not infer a submitted command from the canonical executable path.
 
-Security and Backend reviews required withholding command fingerprints/text and adding the completed execution's approval ID to the comparison. The latest diff correlates only the existing single-use approval ID, avoiding new stored command hashes. Backend and Security passed scoped re-review. Focused regressions passed 5/5; typecheck, lint, and diff check passed. QA review of the current diff was unavailable due workspace credits; do not claim current-diff QA sign-off. The installed app does not contain this patch. Full serial suite, current package build, and installed acceptance remain open.
+Security and Backend reviews required withholding command fingerprints/text and adding the completed execution's approval ID to the comparison. The committed fix correlates only the existing single-use approval ID, avoiding new stored command hashes. Backend and Security passed scoped source re-review; QA passed a read-only current-diff review. Focused regressions passed 5/5; current-source full serial suite, typecheck, lint, diff check, production audit, and one build passed. Security static package review passed; exact-source installer lifecycle remains open. The current-source unpacked GUI attempt is documented above and was blocked by the model quota.
 
 ## Fixed engineering roles
 
@@ -77,13 +87,11 @@ The owner reports low device storage and explicitly asked us to reduce disk use:
 
 ## Next actions
 
-1. Run the current-source full serial suite once if free disk space allows; preserve an external log. Prior exact-source suite passed 102 files / 1,292 tests / 20 skipped, but predates this patch.
-2. Seek QA review of the current diff if credits/tool availability permit. Resolve findings; do not claim sign-off for code QA did not review.
-3. Update `STATUS.md`, `OPEN_ISSUES.md`, `TEST_MATRIX.md`, `WORK_LOG.md`, and `PRODUCTION_READINESS_CHECKPOINT.md`; keep status HOLD.
-4. Fix misleading task summary and collect missing UI evidence on the existing QA instance if authorized. Confirm clean shutdown and DB integrity. The prior installed journey remains failed; current source is not packaged into it.
-5. Commit intended files only and push to `origin/forge/business-owner-delivery-2026-11-29`; verify remote SHA. Keep product/demo `main` unchanged.
-6. Release remains **NOT PRODUCTION READY** until current-source evidence, successful dependent-verifier review, integration-awaiting-merge state, UI evidence, clean shutdown, and final independent Security/QA/Client sign-offs exist. Do not approve merge.
-
+1. Diagnose and fix the older workflow's persisted task result-summary mismatch; add a regression that verifies displayed status agrees with authoritative workflow/task/verification/integration records. Continue other source work while acceptance is blocked.
+2. The owner approved one exact-source writer → verifier run, which failed on free model quota. Before any second workflow attempt or provider/model change, obtain fresh owner authorization. Reuse the existing disposable profile and unpacked candidate; do not install another copy.
+3. After a newly authorized successful attempt, capture truthful Task Detail, Integration, and Delivery Report evidence. Verify graceful app exit and disposable-profile SQLite integrity; do not force-kill or delete QA data.
+4. Obtain independent Client Acceptance, QA, and Security review of the resulting workflow and candidate. Rerun affected checks after fixes and update this handoff/checkpoint.
+5. Keep status **HOLD / NOT PRODUCTION READY** until exact-source lifecycle evidence, successful dependent-verifier independent review, integration awaiting merge approval, UI evidence, graceful shutdown, and final independent sign-offs are all present. Do not merge, publish, sign, or change product `main` without owner approval.
 ## Handy commands
 
 Run from the repository root; adapt syntax for the next platform:
@@ -102,4 +110,4 @@ Do not start the full suite while focused tests/typecheck/lint fail.
 
 ## Prompt for the next platform
 
-> Continue the Forge AI production-readiness mission from `docs/release-readiness/PROJECT_HANDOFF.md`. First inspect current branch, working tree, remotes, HEAD, and free disk space; then read this handoff and `docs/release-readiness/PRODUCTION_READINESS_CHECKPOINT.md`. Preserve the end goal, QA data, and storage limits. Work only on `forge/business-owner-delivery-2026-11-29`; keep product `main` untouched. Resume at “Next actions,” starting with one full serial suite if disk space permits, then current-diff QA review if available, the stale result-summary/UI evidence gaps, and graceful shutdown of the existing QA app. Focused tests, typecheck, lint, diff check, and Backend/Security scoped reviews already passed for the current source patch; verify current Git SHA before relying on that. Investigate and fix defects instead of asking the owner to solve technical problems. Use separate Frontend Engineer, Backend Engineer, Security Engineer, Client/Acceptance Engineer, QA, and Lead roles where available. Do not install another app copy or repeat package/lifecycle builds. Keep release HOLD until the dependent-verifier independent review, integration-awaiting-merge state, package evidence, UI evidence, clean shutdown, and final reviews pass. Commit and push only to the delivery branch as authorized; never merge, publish, or sign without owner approval. Update the checkpoint before ending.
+> Continue Forge AI production readiness from `docs/release-readiness/PROJECT_HANDOFF.md` and `PRODUCTION_READINESS_CHECKPOINT.md`. Inspect branch, HEAD, remote SHA, working tree, and disk space first. Work only on `forge/business-owner-delivery-2026-11-29`; preserve `main`, QA data, and storage limits. Exact-source gates already passed for HEAD `16741643ad8c30a7395b13828c04f1ea12a49439`: full serial suite (102 files/1,294 passed/20 skipped), typecheck, lint, diff check, production audit (0 vulnerabilities), one build, QA scoped review, and Security static package review. The exact-source unpacked UI attempt used workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`: one writer attempt called `forge_write_file` then failed due free-model quota; verifier remains pending and workflow is blocked. The owner approved one run only; do not retry or switch models without fresh owner authorization. Do not install another copy. Continue independent engineering now by fixing the older task result-summary/database mismatch with regression coverage. After fresh approval, resume the isolated acceptance using the existing profile, exact `node check.cjs`, zero retries, and no merge/publish. Then verify graceful exit, SQLite integrity, UI report evidence, and independent QA/Security/Client acceptance. Keep release HOLD until all gates pass. Commit and push only intended docs/source to the delivery branch as authorized; never merge, publish, or sign without owner approval. Update the checkpoint before ending.

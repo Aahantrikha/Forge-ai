@@ -1,6 +1,16 @@
 # Release readiness status
 
-## Current candidate — 2026-12-08
+## Current snapshot — 2026-12-08, source/package candidate `16741643ad8c30a7395b13828c04f1ea12a49439`
+
+**Release HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29`; `main` remains untouched. Current-source validation is complete: serial Vitest 102 files passed, 1,294 tests passed, 20 skipped, exit 0 (1,058.68 s); `npx tsc --noEmit`, `npm run lint`, `git diff --check`, and `npm audit --omit=dev --audit-level=high` passed (0 production vulnerabilities). Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-1674164-20261208/full-suite.log`.
+
+`npm run build` passed once for this exact source. Setup: 184,811,404 bytes, SHA-256 `AC4D269EC33EEB87C23B169582B3A9D3DD57D88CBD772C05361C8E427D2FA403`; ASAR: SHA-256 `C58A57E09B1A14C7F2D041656C52D5F0E54398FCD0EC7064CCD1D222F634CE58`. Main, preload, HTML, renderer JS and CSS extracted from ASAR byte-match the build outputs. Authenticode reports `NotSigned`; Zod emitted two non-fatal Rollup annotation warnings. Free space after build: about 3.73 GB. No second install was performed.
+
+Independent QA passed scoped review of the current source diff. Independent Security passed static package review; the exact-source installer lifecycle was not run. The exact-source unpacked app was opened with the disposable profile, with no installation. One approved workflow attempt (`277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`) called `forge_write_file`, then failed on provider free-model quota; its dependent verifier stayed pending and the execution board is blocked/no runnable tasks. No retry/model switch, integration, merge, or publication occurred. A new attempt requires fresh owner approval. Do not claim installed acceptance or production readiness.
+
+Next: wait for fresh owner approval before any further writer/verifier run or model switch; reuse the same disposable profile and no install. Investigate/fix the older workflow's stale summary and produce Task Detail/Integration/Delivery Report evidence after a viable acceptance run. Verify app exits cleanly and DB integrity, rerun only affected checks, and update this checkpoint. Keep merge, publication, signing, and product `main` untouched.
+
+## Prior state before current-source validation — 2026-12-08
 
 **HOLD / NOT PRODUCTION READY.** Product `main` remains untouched. The earlier source baseline passed the exact serial suite (102 files, 1,292 tests passed, 20 skipped), TypeScript, ESLint, diff check, build and production dependency audit (0 findings). That suite/build predate the current command-audit fix. The unsigned package was installed once under a disposable identity and its ASAR/executable hashes match the QA package; the installed copy does not contain the current fix. No further install is planned.
 
