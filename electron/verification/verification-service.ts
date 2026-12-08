@@ -33,6 +33,7 @@ import { criteriaForTask, parseReviewerOutput, reviewApproves, truncateDiff } fr
 import { runStaticChecks, type StaticCheckResult } from './static-checks'
 import { DIFF_WITHHELD, inspectCommittedDiff, readChangedBlobs, safeDiffPath } from './diff-publication'
 import type { VerificationProfileService } from './verification-profile-service'
+import { isPreExecutionPolicyRefusal } from './replay-safety'
 
 export const VERIFICATION_ACTOR = 'forge-verification'
 
@@ -116,6 +117,49 @@ export class VerificationService {
 
   private get repos(): Repositories {
     return this.options.repositories
+  }
+
+  /**
+   * Called once at process startup before the coordinator or scheduler starts.
+   * A profile-bound run left running by a prior process may already have run
+   * approved commands. Settle it and its task as failed, without an automatic
+   * retry. Legacy blocked runs with command evidence get the same treatment.
+   */
+  recoverInterrupted(): string[] {
+    const recovered: string[] = []
+    for (const workflow of this.repos.workflows.list()) {
+      for (const task of this.repos.tasks.listByWorkflow(workflow.id)) {
+        if (task.status !== 'review') continue
+        const attempt = this.repos.dispatch.latestForTask(task.id)
+        if (!attempt || attempt.state !== 'succeeded') continue
+        const runs = this.repos.verification.listRunsByTask(task.id).filter((run) => run.attemptId === attempt.id)
+        if (runs.length === 0 || runs.some((run) => run.status === 'passed')) continue
+        const latest = runs.reduce((a, b) => b.createdAt >= a.createdAt ? b : a, runs[0])
+        const interrupted = latest.status === 'running' && Boolean(latest.profileId)
+        const unsafeBlocked = latest.status === 'blocked' && latest.failureClass === 'command_failed' &&
+          !isPreExecutionPolicyRefusal(this.repos.verification.listChecks(latest.id))
+        if (!interrupted && !unsafeBlocked) continue
+        const failureClass: VerificationFailureClass = interrupted ? 'internal_error' : 'command_failed'
+        const reason = interrupted
+          ? 'Verification was interrupted after the approved-command stage began; command effects are uncertain. A human must review and retry the task.'
+          : 'An earlier verification command may have run before a later refusal; automatic replay is prohibited. A human must review and retry the task.'
+        const at = this.clock.now()
+        const settled = runInTransaction(this.options.database, this.outbox, () => {
+          const currentTask = this.repos.tasks.getById(task.id)
+          const currentAttempt = this.repos.dispatch.latestForTask(task.id)
+          const currentRun = this.repos.verification.getRun(latest.id)
+          if (currentTask?.status !== 'review' || currentAttempt?.id !== attempt.id || currentRun?.status !== latest.status) return false
+          this.repos.verification.updateRun(latest.id, { status: 'failed', failureClass, failureReason: reason, finishedAt: at })
+          this.failAttempt(currentTask, attempt, failureClass, reason, at, false)
+          return true
+        })
+        if (settled) {
+          recovered.push(latest.id)
+          this.workflows.recompute(workflow.id)
+        }
+      }
+    }
+    return recovered
   }
 
   /** Builds the subject from the ledger + AttemptResultSource (the executor's report is only used for identity / commits). */
@@ -358,7 +402,13 @@ export class VerificationService {
     if (refused) {
       const reason = `Verification could not run ${refused.command.name}: ${refused.error ?? 'command unavailable'}. Review the project verification profile and approve a corrected version.`
       repo.addCheck({ runId, kind: 'review', name: 'independent review', status: 'skipped', details: { reason: 'verification command could not start' } })
-      return { kind: 'hold', status: 'blocked', failureClass: 'command_failed', reason }
+      // Only a first-command policy refusal is provably before execution.
+      // Earlier results, an execution record, or an unclassified error leave
+      // command effects uncertain and must not be replayed automatically.
+      if (results.length === 1 && refused.executionId === null && refused.error?.startsWith('PERMISSION_DENIED:')) {
+        return { kind: 'hold', status: 'blocked', failureClass: 'command_failed', reason }
+      }
+      return { kind: 'fail', failureClass: 'command_failed', reason, manualOnly: true }
     }
 
     // (e) independent, read-only review of the ACTUAL diff + command results.
@@ -493,9 +543,9 @@ export class VerificationService {
       .filter((record) => record.agentId === subject.implementerAgentId && record.taskId === task.id)
     if (workerCommands.length > 20) throw new ForgeErrorImpl('CONFLICT', 'Worker command evidence exceeds the review bound.')
     const safeCommand = (display: string): string => {
-      // Only this deliberately non-sensitive exact acceptance command is
-      // disclosed verbatim. Other argv may contain arbitrary private data.
-      if (/(?:^|[\\/"])(?:node|node\.exe)"? check\.cjs$/i.test(display)) return 'node check.cjs'
+      // A display string is not a trusted structured command. Hash all
+      // worker argv so a path/suffix lookalike cannot be mislabeled as the
+      // exact acceptance command, and private arguments are not disclosed.
       return `sha256:${createHash('sha256').update(display).digest('hex')}`
     }
     return {

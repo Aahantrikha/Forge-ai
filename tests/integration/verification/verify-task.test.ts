@@ -362,6 +362,63 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
     })
   }, 60_000)
+
+  it('settles a profile-bound interrupted run once and requires a human task retry', async () => {
+    await withFixture(async (f) => {
+      const profile = f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const repo = f.context.repositories.verification
+      const run = repo.startRun({
+        workflowId: f.workflow.id, taskId: prepared.task.id, attemptId: prepared.attempt.id,
+        integrationRunId: null, scope: 'task', worktreePath: prepared.worktree.path,
+        baseCommit: f.baseCommit, headCommit: prepared.headCommit,
+        implementerAgentId: prepared.subject.implementerAgentId,
+      })
+      repo.updateRun(run.id, { profileId: profile.id, profileHash: profile.commandsHash })
+
+      expect(f.verification.recoverInterrupted()).toEqual([run.id])
+      expect(repo.getRun(run.id)).toMatchObject({ status: 'failed', failureClass: 'internal_error' })
+      expect(f.context.repositories.tasks.getById(prepared.task.id)).toMatchObject({ status: 'failed' })
+      expect(f.context.repositories.dispatch.getById(prepared.attempt.id)).toMatchObject({ failureClass: 'execution_failed' })
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+      expect(f.verification.recoverInterrupted()).toEqual([])
+      expect(repo.listRunsByTask(prepared.task.id)).toHaveLength(1)
+    })
+  }, 60_000)
+
+  it('never holds a partially executed multi-command profile for automatic replay', async () => {
+    await withFixture(async (f) => {
+      const outside = path.join(f.base, 'outside.js')
+      fs.writeFileSync(outside, 'process.exit(0)\n')
+      f.approveProfile([CHECK_COMMAND, { ...CHECK_COMMAND, name: 'escape', args: [outside] }])
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'command_failed', taskStatus: 'failed', retryScheduled: false })
+      expect(f.context.repositories.verification.listChecks(outcome.runId).filter(check => check.kind === 'command').map(check => check.status)).toEqual(['passed', 'error'])
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(1)
+      expect(f.verification.recoverInterrupted()).toEqual([])
+    })
+  }, 60_000)
+
+  it('hashes worker command displays including a path-suffix spoof', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const spoof = 'C:\\untrusted\\node check.cjs'
+      const executions = f.context.repositories.executions
+      const original = executions.listByWorkflow.bind(executions)
+      vi.spyOn(executions, 'listByWorkflow').mockImplementation(workflowId => [
+        ...original(workflowId),
+        { agentId: prepared.subject.implementerAgentId, taskId: prepared.task.id, command: spoof, status: 'completed', exitCode: 0, approvalId: 'test' } as ReturnType<typeof original>[number],
+      ])
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome.passed).toBe(true)
+      const evidence = f.reviewer.requests[0].provenance!.workerCommands
+      expect(evidence).toHaveLength(1)
+      expect(evidence[0].command).toMatch(/^sha256:[a-f0-9]{64}$/)
+      expect(evidence[0].command).not.toContain('node check.cjs')
+    })
+  }, 60_000)
 })
 
 describe('review fixes (R9, R10, R11, unscannable content)', () => {

@@ -4,6 +4,7 @@ import type { IntegrationOutcome } from '../integration/integration-service'
 import type { Repositories } from '../persistence/repositories'
 import type { AttemptResult, AttemptResultSource } from '../verification/ports'
 import type { VerificationOutcome } from '../verification/verification-service'
+import { isPreExecutionPolicyRefusal } from '../verification/replay-safety'
 import { boundedReason } from './ports'
 
 /**
@@ -182,6 +183,7 @@ export class PipelineCoordinator {
     // automatically. Pre-command crashes may be safely redriven.
     if (latest.status === 'running') return trigger === 'redrive' && !latest.profileId ? attempt : null
     if (latest.status === 'blocked' && (latest.failureClass === 'profile_not_approved' || latest.failureClass === 'command_failed')) {
+      if (latest.failureClass === 'command_failed' && !isPreExecutionPolicyRefusal(this.repos.verification.listChecks(latest.id))) return null
       const workflow = this.repos.workflows.getById(task.workflowId)
       const approved = workflow && this.options.profiles.getApproved(workflow.projectId)
       return approved && approved.id !== latest.profileId ? attempt : null
