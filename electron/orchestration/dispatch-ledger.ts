@@ -374,12 +374,15 @@ export class DispatchLedger {
         }
       } else if (input.state === 'cancelled') {
         if (task.status !== 'completed' && task.status !== 'cancelled' && task.status !== 'failed') {
-          task = this.tasks.transition(task.id, task.status, 'cancelled', { reason: reason ?? 'cancelled' }).task
+          task = this.tasks.transition(task.id, task.status, 'cancelled', {
+            reason: reason ?? 'cancelled',
+            patch: { resultSummary: null },
+          }).task
         }
       } else if (task.status === 'running' || task.status === 'awaiting_approval') {
         task = this.tasks.transition(task.id, task.status, 'failed', {
           reason: `${input.state}: ${reason}`,
-          patch: { failureReason: `${failureClass}: ${reason}` },
+          patch: { failureReason: `${failureClass}: ${reason}`, resultSummary: null },
         }).task
         const workflow = this.options.repositories.workflows.getById(task.workflowId)
         const workflowCancelled = !workflow || Boolean(workflow.cancelRequestedAt) || isTerminalWorkflowStatus(workflow.status)
@@ -441,14 +444,14 @@ export class DispatchLedger {
         // queued retry (any attemptCount: later attempts may already have failed and re-queued)
         this.tasks.transition(task.id, 'ready', 'failed', {
           reason: `retry revoked: ${failureClass}`,
-          patch: { failureReason: `${failureClass}: ${classified}` },
+          patch: { failureReason: `${failureClass}: ${classified}`, resultSummary: null },
         })
         result.revokedRetry = true
       } else if (task.status === 'review') {
         // a later attempt "succeeded", but an earlier one violated policy: never accept it
         this.tasks.transition(task.id, 'review', 'failed', {
           reason: `review rejected: ${failureClass}`,
-          patch: { failureReason: `${failureClass}: ${classified}` },
+          patch: { failureReason: `${failureClass}: ${classified}`, resultSummary: null },
         })
         result.failedReview = true
       }

@@ -1,4 +1,15 @@
 # Release test matrix
+
+## Supplemental source fix — 2026-12-08
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Task summary lifecycle fix | Scoped Security review passed | Failure, verification rejection, cancellation, revoked retry, and explicit retry clear the task-level summary; dispatch-attempt summary remains historical evidence. |
+| Serial suite | Passed before two additional regressions were added | 102 files passed, 1,295 tests passed, 20 skipped; exit 0; 1,088.50 s. |
+| Focused regression | Passed after additional cases | `tests/unit/orchestration/dispatch-ledger.test.ts`: 17/17, including verification rejection, dispatch failure, cancellation, and attempt-history retention. |
+| Typecheck / lint / diff check | Passed | `npx tsc --noEmit`, `npm run lint`, `git diff --check`. |
+| Exact-source package | Open | Existing setup/ASAR hashes predate this fix; no rebuild/install occurred. |
+
 ## Exact-source candidate — 2026-12-08, commit `16741643ad8c30a7395b13828c04f1ea12a49439`
 
 | Gate | Result | Evidence / limit |

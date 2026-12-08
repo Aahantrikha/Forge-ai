@@ -813,7 +813,7 @@ export class VerificationService {
     this.tasks.transition(task.id, 'review', 'failed', {
       reason: text,
       actor: VERIFICATION_ACTOR,
-      patch: { failureReason: `${ledgerClass}: ${text}` },
+      patch: { failureReason: `${ledgerClass}: ${text}`, resultSummary: null },
     })
     this.repos.dispatch.reclassifyTerminal(attempt.id, ledgerClass, text, at)
     const workflow = this.repos.workflows.getById(task.workflowId)

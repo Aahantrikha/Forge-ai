@@ -1,5 +1,13 @@
 # Release engineering work log
 
+## 2026-12-08 — Task result-summary integrity fix
+
+- Traced the apparent success/blocked mismatch to task-level `resultSummary`: executor success writes it when the task enters review, but verification rejection or later cancellation/failure/retry had not cleared it. Task Detail displayed the retained value as an unqualified “Result.”
+- Updated dispatch failure/revocation, verification rejection, scheduler cancellation and explicit retry transitions to clear the task-level summary. The dispatch-attempt record preserves its own summary as history.
+- Added regressions for verification rejection after successful execution, direct dispatch failure, and cancellation; asserted attempt history survives. Focused `dispatch-ledger.test.ts` passes 17/17.
+- Serial suite passed on the source fix before the final two tests were added: 102 files passed, 1,295 tests passed, 20 skipped, exit 0, 1,088.50 seconds. Typecheck, lint and diff check passed. Security scoped review passed; QA review requested direct failure/cancellation cases, now added and focused-tested.
+- The existing candidate package predates this fix. No rebuild/install was performed. The approved unpacked UI workflow remains blocked because the free provider quota was exhausted; no retry/model switch was performed. Release remains HOLD.
+
 ## 2026-12-08 — Exact-source acceptance attempt and cross-platform handoff
 
 - On workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`, the exact-source unpacked candidate was opened from `release/0.1.0/win-unpacked/Forge AI.exe` with the disposable QA profile. No installation was performed. The user approved one isolated writer → dependent verifier run; the plan and current task assignments were approved in-app.
