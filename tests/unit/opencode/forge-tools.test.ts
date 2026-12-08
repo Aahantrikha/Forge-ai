@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExecutionJobView, StructuredCommand, ToolName } from '../../../src/shared/domain'
+import { ForgeErrorImpl } from '../../../src/shared/errors'
 import { AgentToolNarrowingRegistry, ForgeToolExecutor, isProtectedPath, normalizeRelativePath } from '../../../electron/opencode/forge-tools'
 import type { ForgeToolName } from '../../../electron/opencode/execution-profiles'
 import type { SessionBinding } from '../../../electron/opencode/permission-mediator'
@@ -55,7 +56,7 @@ interface Harness {
 
 function withWorker<T>(
   fn: (harness: Harness) => Promise<T>,
-  options: { tools?: ToolName[]; ownership?: string[]; attemptBound?: boolean; noAuditCallback?: boolean } = {}
+  options: { tools?: ToolName[]; ownership?: string[]; attemptBound?: boolean; noAuditCallback?: boolean; requireCommandApproval?: boolean } = {}
 ): Promise<T> {
   return withAsyncContext(async (context) => {
     const root = tempDir('forge-tools-root-')
@@ -131,11 +132,19 @@ function withWorker<T>(
         recordToolAudit: (record) => context.events.emit({
           type: 'agent:tool_audit', workflowId: record.workflowId, taskId: record.taskId,
           agentId: record.agentId, correlationId: record.attemptId,
-          payload: { callId: record.callId, tool: record.tool, status: record.status, path: record.path },
+          payload: {
+            callId: record.callId, tool: record.tool, status: record.status, path: record.path,
+            commandLabel: record.commandLabel,
+            approvalId: record.approvalId, failureCode: record.failureCode,
+          },
         }),
       } : {}),
-      getCommandRunner: () => async (_agentId, command): Promise<ExecutionJobView> => {
+      getCommandRunner: () => async (_agentId, command, requestOptions): Promise<ExecutionJobView> => {
         commands.push(command)
+        if (options.requireCommandApproval && !requestOptions.approvalId) {
+          const approvalId = command.args.includes('TOP_SECRET_SAMPLE') ? 'approval-secret-2' : 'approval-command-1'
+          throw new ForgeErrorImpl('APPROVAL_REQUIRED', 'Approval required.', { approvalId })
+        }
         return { id: 'job', status: 'completed', exitCode: 0, stdout: 'ok', stderr: '', startedAt: 1, finishedAt: 2, worktreeId: null }
       },
     })
@@ -198,15 +207,20 @@ describe('attempt-bound side-effect audit', () => {
   it('records a successful Forge write with one matched start and terminal event', () =>
     withWorker(async ({ root, run, context, attemptId }) => {
       await run('write_file', { path: 'src/audit.ts', content: 'HELLO' })
+      await expect(run('write_file', { path: 'README.md', content: 'OUT OF SCOPE' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
       expect(fs.readFileSync(path.join(root, 'src', 'audit.ts'), 'utf8')).toBe('HELLO')
       const attempt = context.repositories.dispatch.getById(attemptId!)!
       const events = context.repositories.events.listToolAudit('w1', attempt.taskId, attemptId!)
-      expect(events).toHaveLength(2)
-      expect(events.map((event) => event.payload)).toEqual([
+      expect(events).toHaveLength(4)
+      expect(events.slice(0, 2).map((event) => event.payload)).toEqual([
         expect.objectContaining({ tool: 'write_file', status: 'started', path: 'src/audit.ts' }),
         expect.objectContaining({ tool: 'write_file', status: 'completed', path: 'src/audit.ts' }),
       ])
       expect(events[0].payload.callId).toBe(events[1].payload.callId)
+      expect(events.slice(2).map((event) => event.payload)).toEqual([
+        expect.objectContaining({ tool: 'write_file', status: 'started', path: 'README.md', failureCode: null }),
+        expect.objectContaining({ tool: 'write_file', status: 'failed', path: 'README.md', failureCode: null, approvalId: null }),
+      ])
     }, { attemptBound: true }))
 
   it('refuses an attempt-bound write before touching disk when durable audit is unavailable', () =>
@@ -216,6 +230,30 @@ describe('attempt-bound side-effect audit', () => {
       const attempt = context.repositories.dispatch.getById(attemptId!)!
       expect(context.repositories.events.listToolAudit('w1', attempt.taskId, attemptId!)).toEqual([])
     }, { attemptBound: true, noAuditCallback: true }))
+
+  it('links an approval-request retry and redacts non-allowlisted command text', () =>
+    withWorker(async ({ run, context, attemptId }) => {
+      await expect(run('run_command', { executable: 'node', args: ['check.cjs'] })).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' })
+      await run('run_command', { executable: 'node', args: ['check.cjs'], approvalId: 'approval-command-1' })
+      const attempt = context.repositories.dispatch.getById(attemptId!)!
+      const events = context.repositories.events.listToolAudit('w1', attempt.taskId, attemptId!)
+      expect(events).toHaveLength(4)
+      const payloads = events.map((event) => event.payload)
+      expect(payloads[0]).toMatchObject({ tool: 'run_command', status: 'started', commandLabel: 'node check.cjs', approvalId: null })
+      expect(payloads[1]).toMatchObject({ tool: 'run_command', status: 'failed', failureCode: 'APPROVAL_REQUIRED', approvalId: 'approval-command-1' })
+      expect(payloads[1].commandLabel).toBe('node check.cjs')
+      expect(payloads[2].approvalId).toBe('approval-command-1')
+      expect(payloads[3]).toMatchObject({ status: 'completed', approvalId: 'approval-command-1', failureCode: null })
+      await expect(run('run_command', { executable: 'node', args: ['-e', 'TOP_SECRET_SAMPLE'] })).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' })
+      const allEvents = context.repositories.events.listToolAudit('w1', attempt.taskId, attemptId!)
+      const redactedAttempt = allEvents.slice(-2).map((event) => event.payload)
+      expect(redactedAttempt).toMatchObject([
+        { status: 'started', commandLabel: null },
+        { status: 'failed', commandLabel: null, approvalId: 'approval-secret-2', failureCode: 'APPROVAL_REQUIRED' },
+      ])
+      expect(JSON.stringify(redactedAttempt)).not.toContain('TOP_SECRET_SAMPLE')
+      expect(JSON.stringify(allEvents)).not.toContain('commandFingerprint')
+    }, { attemptBound: true, requireCommandApproval: true }))
 })
 
 describe('path normalization', () => {

@@ -193,6 +193,9 @@ const OrchestrationEventPayloadSchemas = {
     tool: z.enum(['write_file', 'edit_file', 'run_command']),
     status: z.enum(['started', 'completed', 'failed']),
     path: z.string().max(1_024).nullable(),
+    commandLabel: z.literal('node check.cjs').nullable().optional(),
+    approvalId: IdSchema.nullable().optional(),
+    failureCode: z.string().max(64).nullable().optional(),
   }).strict(),
 } as const
 

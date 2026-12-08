@@ -1,5 +1,18 @@
 # Open release issues
 
+## Current blockers — 2026-12-08, installed acceptance
+
+**HOLD / NOT PRODUCTION READY.** The single installed disposable run reached the verifier but did not pass independent review. Preserve its DB/profile and do not install another copy.
+
+| Priority | Open item | Next action |
+|---|---|---|
+| P1 | Approval-request command missing from reviewer correlation | Current source fix correlates the attempt, retry, and execution by the existing single-use approval ID; no command text/hash is stored, and reviewer sees only Forge-computed match plus the display-allowlisted label. Focused tests and Backend/Security scoped reviews pass. Full suite/build and installed acceptance remain open. |
+| P1 | Verifier workflow is failed and blocked | Writer's exact `HELLO` commit and `node check.cjs` passed; verifier inherited it, but its independent review returned `overall: fail`. Persisted state has no integration run/merge approval. After source fix, create a fresh attempt in the existing isolated QA data only if authorized; do not claim the old run passed or approve merge. |
+| P1 | UI truth and acceptance evidence | Task result summary conflicts with DB status (`blocked` / `failed/review_not_met`). Fix summary/report rendering. Client has no saved screenshots/responsiveness sample for Task Detail, Integration, Delivery Report; collect evidence in the existing app without reinstalling. |
+| P1 | QA app graceful shutdown and storage | Client could not confirm app processes closed cleanly. Close the existing app gracefully after evidence, verify SQLite integrity, retain the one installation and QA profile. No further install/package duplication. |
+| P1 | Current-diff verification and sign-offs | Latest code changes need targeted tests, typecheck, lint, diff check, one final serial suite, and independent reviews. QA review of the current diff was unavailable due workspace credits; record that limitation. |
+| P1 | Signing/distribution choice | Setup remains unsigned. Keep distribution decision with owner; no signing or publication without explicit approval. |
+
 ## Active defect — 2026-12-04
 
 | Priority | Open item | Next action |

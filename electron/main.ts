@@ -146,6 +146,9 @@ const opencodeRuntime = new OpencodeRuntime({
         tool: record.tool,
         status: record.status,
         path: record.path,
+        commandLabel: record.commandLabel,
+        approvalId: record.approvalId,
+        failureCode: record.failureCode,
       },
     })
   },

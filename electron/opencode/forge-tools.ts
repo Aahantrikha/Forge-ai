@@ -67,6 +67,18 @@ export interface ToolAuditRecord {
   status: 'started' | 'completed' | 'failed'
   /** Normalized repository-relative path, never content or absolute root. */
   path: string | null
+  /** Only the exact display-allowlisted command is shown to reviewers. */
+  commandLabel: string | null
+  /** Same single-use approval ID is recorded on request and approved retry. */
+  approvalId: string | null
+  failureCode: string | null
+}
+
+function displayCommandLabel(args: Record<string, unknown>): string | null {
+  const rawArgs = args.args ?? []
+  const cwd = args.cwd ?? '.'
+  return args.executable === 'node' && Array.isArray(rawArgs) && rawArgs.length === 1 &&
+    rawArgs[0] === 'check.cjs' && cwd === '.' ? 'node check.cjs' : null
 }
 
 /** Why a worker's Forge tool call was refused by profile or scope enforcement. */
@@ -377,6 +389,9 @@ export class ForgeToolExecutor {
         workflowId: boundAttempt.workflowId, taskId: boundAttempt.taskId, attemptId: boundAttempt.id,
         agentId: scope.agent.id, callId: randomUUID(),
         tool: tool as ToolAuditRecord['tool'], path: relative,
+        commandLabel: tool === 'run_command' ? displayCommandLabel(args) : null,
+        approvalId: tool === 'run_command' && typeof args.approvalId === 'string' && args.approvalId.length > 0 && args.approvalId.length <= 128 ? args.approvalId : null,
+        failureCode: null,
       }
       this.options.recordToolAudit({ ...audit, status: 'started' })
     }
@@ -386,7 +401,19 @@ export class ForgeToolExecutor {
       return result
     } catch (error) {
       if (audit) {
-        try { this.options.recordToolAudit!({ ...audit, status: 'failed' }) } catch { /* Preserve the original failure; an incomplete audit cannot pass review. */ }
+        try {
+          const commandAudit = audit.tool === 'run_command'
+          this.options.recordToolAudit!({
+            ...audit,
+            status: 'failed',
+            approvalId: commandAudit
+              ? error instanceof ForgeErrorImpl && typeof error.details?.approvalId === 'string'
+                ? error.details.approvalId
+                : audit.approvalId
+              : null,
+            failureCode: commandAudit ? (error instanceof ForgeErrorImpl ? error.code : 'INTERNAL') : null,
+          })
+        } catch { /* Preserve the original failure; an incomplete audit cannot pass review. */ }
       }
       const kind = scope.agent ? refusalKindOf(error) : null
       if (scope.agent && kind) {
