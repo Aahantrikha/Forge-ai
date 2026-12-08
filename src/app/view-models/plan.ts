@@ -5,6 +5,7 @@ import {
   type AssignmentMode,
   type AssignmentPolicy,
   type AssignmentSource,
+  type AgentProfileVersionSummary,
   type PlanReadModel,
   type PlanTaskOwnership,
   type WorkflowStatus,
@@ -162,6 +163,26 @@ export function policyDraftForWorkflow(
   draft: { workflowId: string; form: PolicyFormState } | null
 ): PolicyFormState | null {
   return draft?.workflowId === workflowId ? draft.form : null
+}
+
+/** Only the latest profile selection may publish its version history. */
+export function createProfileVersionLoader(
+  fetchVersions: (profileId: string) => Promise<AgentProfileVersionSummary[]>,
+  onVersions: (versions: AgentProfileVersionSummary[]) => void,
+  onError: (error: unknown) => void
+) {
+  let generation = 0
+  return {
+    select(profileId: string) {
+      const selectedGeneration = ++generation
+      if (!profileId) return
+      void fetchVersions(profileId).then(
+        (versions) => { if (selectedGeneration === generation) onVersions(versions) },
+        (error: unknown) => { if (selectedGeneration === generation) onError(error) }
+      )
+    },
+    cancel() { generation += 1 },
+  }
 }
 
 export function policyToForm(policy: AssignmentPolicy): PolicyFormState {

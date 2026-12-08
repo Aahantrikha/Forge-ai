@@ -7,6 +7,7 @@ import { toUiError, type UiError } from '../../app/view-models/errors'
 import { formatDuration, formatTimestamp, profileRef, shortHash } from '../../app/view-models/format'
 import {
   assignmentState,
+  createProfileVersionLoader,
   executionStartNotice,
   planActions,
   policyDraftForWorkflow,
@@ -402,6 +403,12 @@ function AssignmentPanel({
   const [rationale, setRationale] = useState('')
   const [revoking, setRevoking] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const [versionLoader] = useState(() => createProfileVersionLoader(
+    (id) => forgeClient.profileVersions(id),
+    setVersions,
+    (error) => action.setError(toUiError(error))
+  ))
+  useEffect(() => () => versionLoader.cancel(), [versionLoader])
 
   const suggest = () =>
     void action.run('suggest', async () => {
@@ -412,11 +419,8 @@ function AssignmentPanel({
     setProfileId(id)
     setVersion('')
     setVersions(null)
-    if (!id) return
-    forgeClient.profileVersions(id).then(
-      (list) => setVersions(list),
-      (error: unknown) => action.setError(toUiError(error))
-    )
+    action.setError(null)
+    versionLoader.select(id)
   }
 
   const accept = (candidate: AssignmentCandidate) =>
