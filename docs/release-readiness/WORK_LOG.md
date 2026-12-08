@@ -7,6 +7,7 @@
 - Added regressions for verification rejection after successful execution, direct dispatch failure, and cancellation; asserted attempt history survives. Focused `dispatch-ledger.test.ts` passes 17/17.
 - Serial suite passed on the source fix before the final two tests were added: 102 files passed, 1,295 tests passed, 20 skipped, exit 0, 1,088.50 seconds. Typecheck, lint and diff check passed. Security scoped review passed; QA review requested direct failure/cancellation cases, now added and focused-tested.
 - The existing candidate package predates this fix. No rebuild/install was performed. The approved unpacked UI workflow remains blocked because the free provider quota was exhausted; no retry/model switch was performed. Release remains HOLD.
+- The unpacked app and OpenCode process remained open. Computer Use could read the blocked state but could not activate the captured window for a graceful close. No force-kill was used; post-close SQLite integrity remains unverified. Avoid in-place rebuild while these processes are alive.
 
 ## 2026-12-08 — Exact-source acceptance attempt and cross-platform handoff
 
