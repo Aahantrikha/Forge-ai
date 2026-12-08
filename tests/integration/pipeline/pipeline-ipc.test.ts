@@ -477,13 +477,13 @@ describe('delivery report sanitization', () => {
 })
 
 describe('PipelineCoordinator', () => {
-  function fakeRepos(state: { taskStatus: string; runs: Array<{ attemptId: string; status: string; failureClass: string | null; createdAt: number }>; workflowStatus: string }) {
+  function fakeRepos(state: { taskStatus: string; runs: Array<{ attemptId: string; status: string; failureClass: string | null; createdAt: number; profileId?: string | null }>; workflowStatus: string; checks?: Array<{ kind: string; status: string; executionId: string | null; details: { error?: string } }> }) {
     const attempt = { id: 'att-1', taskId: 't1', workflowId: 'w1', state: 'succeeded' }
     return {
       tasks: { getById: () => ({ id: 't1', workflowId: 'w1', status: state.taskStatus }), listByWorkflow: () => [{ id: 't1', workflowId: 'w1', status: state.taskStatus }] },
       workflows: { getById: () => ({ id: 'w1', projectId: 'p1', status: state.workflowStatus }), list: () => [{ id: 'w1', projectId: 'p1', status: state.workflowStatus }] },
       dispatch: { latestForTask: () => attempt },
-      verification: { listRunsByTask: () => state.runs },
+      verification: { listRunsByTask: () => state.runs, listChecks: () => state.checks ?? [] },
       integration: { latestRun: () => null },
       projects: {},
     }
@@ -525,13 +525,50 @@ describe('PipelineCoordinator', () => {
     state.runs = [{ attemptId: 'att-1', status: 'running', failureClass: null, createdAt: 1 }]
     expect(coordinator.verificationDue('t1', 'event')).toBeNull()
     expect(coordinator.verificationDue('t1', 'redrive')?.id).toBe('att-1')
+    state.runs = [{ attemptId: 'att-1', status: 'running', failureClass: null, createdAt: 1, profileId: 'approved-profile' }]
+    expect(coordinator.verificationDue('t1', 'redrive')).toBeNull() // command may have started
     // Holds that need a human are never retried automatically.
     state.runs = [{ attemptId: 'att-1', status: 'blocked', failureClass: 'unscannable_content', createdAt: 1 }]
     expect(coordinator.verificationDue('t1', 'redrive')).toBeNull()
+    state.runs = [{ attemptId: 'att-1', status: 'blocked', failureClass: 'command_failed', createdAt: 1, profileId: 'old-profile' }]
+    state.checks = [{ kind: 'command', status: 'passed', executionId: 'execution-1', details: {} }, { kind: 'command', status: 'error', executionId: null, details: { error: 'PERMISSION_DENIED: outside worktree' } }]
+    expect(coordinator.verificationDue('t1', 'redrive')).toBeNull()
+    state.checks = [{ kind: 'command', status: 'error', executionId: null, details: { error: 'PERMISSION_DENIED: outside worktree' } }]
+    expect(coordinator.verificationDue('t1', 'redrive')?.id).toBe('att-1')
     state.runs = [{ attemptId: 'att-1', status: 'error', failureClass: 'internal_error', createdAt: 1 }]
     expect(coordinator.verificationDue('t1', 'redrive')?.id).toBe('att-1')
+    state.runs = [{ attemptId: 'att-1', status: 'error', failureClass: 'internal_error', createdAt: 1, profileId: 'approved-profile' }]
+    expect(coordinator.verificationDue('t1', 'redrive')).toBeNull() // no automatic command replay
     state.runs = [1, 2, 3].map((n) => ({ attemptId: 'att-1', status: 'error', failureClass: 'internal_error', createdAt: n }))
     expect(coordinator.verificationDue('t1', 'redrive')).toBeNull() // bounded automatic re-runs
+    expect(await coordinator.dispose()).toBe(true)
+  })
+
+  it('does not redrive an invalid review by replaying approved commands', async () => {
+    const state = { taskStatus: 'review', workflowStatus: 'executing', runs: [] as Array<{ attemptId: string; status: string; failureClass: string | null; createdAt: number }> }
+    const verifyAttempt = vi.fn(async (attemptId: string) => {
+      const failed = state.runs.length === 0
+      state.runs.push({ attemptId, status: failed ? 'error' : 'passed', failureClass: failed ? 'review_invalid' : null, createdAt: Date.now() + state.runs.length, profileId: 'approved-profile' })
+      if (!failed) state.taskStatus = 'completed'
+      return {
+        runId: `run-${state.runs.length}`, status: failed ? 'error' : 'passed', passed: !failed,
+        failureClass: failed ? 'review_invalid' : null, reason: failed ? 'no final answer' : null,
+        diffHash: 'same-head', taskStatus: state.taskStatus, retryScheduled: false,
+      } as never
+    })
+    const coordinator = new PipelineCoordinator({
+      repositories: fakeRepos(state) as never,
+      events: { on: () => () => undefined, emit: () => ({} as ForgeEvent) },
+      verification: { verifyAttempt },
+      integration: { integrate: vi.fn(), reintegrate: vi.fn() },
+      profiles: { getApproved: () => ({ id: 'test-profile' }) },
+      maxAutoVerificationRuns: 3,
+    })
+    coordinator.start()
+    await coordinator.whenIdle()
+    expect(verifyAttempt).toHaveBeenCalledTimes(1)
+    expect(coordinator.verificationDue('t1', 'redrive')).toBeNull()
+    expect(state.runs.map((run) => run.status)).toEqual(['error'])
     expect(await coordinator.dispose()).toBe(true)
   })
 })

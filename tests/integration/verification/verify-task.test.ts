@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { buildReviewPrompt } from '../../../electron/verification/reviewer'
+import { WorkflowControlService } from '../../../electron/orchestration/workflow-control-service'
 import { CHECK_COMMAND, git, independentDiffHash, metResponse, withFixture } from './fixture'
 
 // Built at runtime so no secret-shaped literal sits in the source file.
@@ -61,9 +63,76 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(request.diff).toContain('+module.exports = () => "hello"')
       expect(request.diffHash).toBe(outcome.diffHash)
       expect(request.commandResults).toEqual([expect.objectContaining({ name: 'unit tests', status: 'passed', exitCode: 0 })])
+      expect(request.provenance).toMatchObject({
+        assignmentId: prepared.attempt.assignmentId,
+        effectiveTools: expect.arrayContaining(['write_file', 'edit_file', 'run_command']),
+        toolAuditObserved: false,
+        toolCalls: [],
+        forgeMergeApprovalRequests: 0,
+        forgeMergedRuns: 0,
+      })
       expect(request.excludedAgentIds).toContain(`implementer-${prepared.task.id}`)
       const reviews = f.context.repositories.verification.listReviews(run.id)
       expect(reviews).toEqual([expect.objectContaining({ status: 'valid', overall: 'pass', reviewerAgentId: 'reviewer-instance-1', headCommit: prepared.headCommit })])
+    })
+  }, 60_000)
+
+  it('gives the reviewer attempt-bound Forge tool evidence without counting verification commands as worker calls', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/greet.js': 'hello\n' } })
+      f.context.repositories.agents.create({
+        id: prepared.subject.implementerAgentId, workflowId: f.workflow.id,
+        role: 'backend', systemInstructions: 'Fixture implementer',
+        modelConfig: { providerId: 'opencode', modelId: 'fake/implementer' },
+        worktreeId: prepared.worktree.id, assignedTaskId: prepared.task.id,
+        workingDirectory: prepared.worktree.path,
+      })
+      const callId = randomUUID()
+      for (const status of ['started', 'completed'] as const) {
+        f.context.events.emit({
+          type: 'agent:tool_audit', workflowId: f.workflow.id, taskId: prepared.task.id,
+          agentId: prepared.subject.implementerAgentId, correlationId: prepared.attempt.id,
+          payload: { callId, tool: 'write_file', status, path: 'src/greet.js' },
+        })
+      }
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome.passed).toBe(true)
+      const evidence = f.reviewer.requests[0].provenance!
+      expect(evidence).toMatchObject({
+        toolAuditObserved: true,
+        toolCalls: [{ tool: 'write_file', status: 'completed', path: 'src/greet.js' }],
+        workerCommands: [],
+        forgeMergeApprovalRequests: 0,
+        forgeMergedRuns: 0,
+      })
+      const prompt = buildReviewPrompt(f.reviewer.requests[0])
+      expect(prompt).toContain('Forge-owned attempt evidence')
+      expect(prompt).toContain('"tool": "write_file"')
+    })
+  }, 60_000)
+
+  it('holds verification when a side-effect audit has no durable terminal record', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      f.context.repositories.agents.create({
+        id: prepared.subject.implementerAgentId, workflowId: f.workflow.id,
+        role: 'backend', systemInstructions: 'Fixture implementer',
+        modelConfig: { providerId: 'opencode', modelId: 'fake/implementer' },
+        worktreeId: prepared.worktree.id, assignedTaskId: prepared.task.id,
+        workingDirectory: prepared.worktree.path,
+      })
+      f.context.events.emit({
+        type: 'agent:tool_audit', workflowId: f.workflow.id, taskId: prepared.task.id,
+        agentId: prepared.subject.implementerAgentId, correlationId: prepared.attempt.id,
+        payload: { callId: randomUUID(), tool: 'write_file', status: 'started', path: 'src/a.js' },
+      })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'internal_error', taskStatus: 'failed', retryScheduled: false })
+      expect(outcome.reason).toContain('audit is incomplete')
+      expect(f.reviewer.requests).toHaveLength(0)
+      expect(f.context.repositories.dispatch.getById(prepared.attempt.id)!.state).toBe('succeeded')
     })
   }, 60_000)
 
@@ -130,18 +199,59 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
     })
   }, 60_000)
 
+  it('holds before reviewer access if an approved command dirties the verified worktree', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile([{ ...CHECK_COMMAND, args: ['mutating-check.cjs'] }])
+      const prepared = await f.prepareTask({
+        fileOwnership: ['**'],
+        files: { 'mutating-check.cjs': "require('fs').writeFileSync('mutation.txt', 'changed')\n" },
+      })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'dirty_worktree', taskStatus: 'failed', retryScheduled: false })
+      expect(outcome.reason).toContain('verification command changed the worktree')
+      expect(f.reviewer.requests).toHaveLength(0)
+      expect(fs.readFileSync(path.join(prepared.worktree.path, 'mutation.txt'), 'utf8')).toBe('changed')
+    })
+  }, 60_000)
+
   it('invalid reviewer JSON => unclear => not passed', async () => {
     await withFixture(async (f) => {
       f.approveProfile()
       const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
       f.reviewer.behaviour = () => ({ reviewerAgentId: 'reviewer-x', modelId: null, rawOutput: 'Looks great to me! {"overall": "pass"' })
       const outcome = await f.verification.verifyTask(prepared.subject)
-      expect(outcome).toMatchObject({ passed: false, failureClass: 'review_invalid' })
-      expect(f.context.repositories.tasks.getById(prepared.task.id)!.status).not.toBe('completed')
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'review_invalid', taskStatus: 'failed', retryScheduled: false })
+      expect(f.reviewer.requests).toHaveLength(3)
+      expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(1)
       const review = f.context.repositories.verification.listReviews(outcome.runId)[0]
       expect(review).toMatchObject({ status: 'invalid', overall: 'unclear' })
       expect(review.criteria.every((criterion) => criterion.verdict === 'unclear')).toBe(true)
       expect(review.rawArtifactId).toBeTruthy()
+      const artifact = f.context.repositories.artifacts.getById(review.rawArtifactId!)!
+      const diagnostic = JSON.parse(fs.readFileSync(artifact.filePath, 'utf8'))
+      expect(diagnostic).toMatchObject({ status: 'invalid', rawLength: expect.any(Number), rawSha256: expect.stringMatching(/^[a-f0-9]{64}$/) })
+      expect(JSON.stringify(diagnostic)).not.toContain('Looks great')
+    })
+  }, 60_000)
+
+  it('retries an invalid independent reviewer without rerunning the approved verification command', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      let answers = 0
+      f.reviewer.behaviour = (request) => {
+        answers += 1
+        return answers === 1
+          ? { reviewerAgentId: 'reviewer-no-answer', modelId: 'fake/reviewer', rawOutput: '' }
+          : metResponse(request, 'reviewer-valid')
+      }
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: true, taskStatus: 'completed' })
+      expect(f.reviewer.requests).toHaveLength(2)
+      expect(f.context.repositories.verification.listReviews(outcome.runId).map((review) => review.status)).toEqual(['invalid', 'valid'])
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(1)
+      expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
     })
   }, 60_000)
 
@@ -200,12 +310,12 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
     await withFixture(async (f) => {
       f.approveProfile()
       const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' }, agentId: 'agent-impl-42' })
-      f.reviewer.behaviour = (request) => metResponse(request, 'agent-impl-42')
-      const outcome = await f.verification.verifyTask(prepared.subject)
-      expect(outcome).toMatchObject({ passed: false, status: 'error', failureClass: 'reviewer_not_independent', taskStatus: 'review' })
-      expect(f.context.repositories.verification.listReviews(outcome.runId)[0].status).toBe('not_independent')
       // A subject that lies about the implementer is refused outright.
       await expect(f.verification.verifyTask({ ...prepared.subject, implementerAgentId: 'someone-else' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      f.reviewer.behaviour = (request) => metResponse(request, 'agent-impl-42')
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'reviewer_not_independent', taskStatus: 'failed', retryScheduled: false })
+      expect(f.context.repositories.verification.listReviews(outcome.runId)[0].status).toBe('not_independent')
     })
   }, 60_000)
 
@@ -251,6 +361,166 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(command.status).toBe('error')
       expect(String(command.details.error)).toContain('PERMISSION_DENIED')
       expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+    })
+  }, 60_000)
+
+  it('settles a profile-bound interrupted run once and requires a human task retry', async () => {
+    await withFixture(async (f) => {
+      const profile = f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const repo = f.context.repositories.verification
+      // A stale passed row for the same attempt must not hide a later
+      // profile-bound run if the task ledger is still in review.
+      const prior = repo.startRun({
+        workflowId: f.workflow.id, taskId: prepared.task.id, attemptId: prepared.attempt.id,
+        integrationRunId: null, scope: 'task', worktreePath: prepared.worktree.path,
+        baseCommit: f.baseCommit, headCommit: prepared.headCommit,
+        implementerAgentId: prepared.subject.implementerAgentId,
+      })
+      repo.updateRun(prior.id, { status: 'passed' })
+      const run = repo.startRun({
+        workflowId: f.workflow.id, taskId: prepared.task.id, attemptId: prepared.attempt.id,
+        integrationRunId: null, scope: 'task', worktreePath: prepared.worktree.path,
+        baseCommit: f.baseCommit, headCommit: prepared.headCommit,
+        implementerAgentId: prepared.subject.implementerAgentId,
+      })
+      repo.updateRun(run.id, { profileId: profile.id, profileHash: profile.commandsHash })
+
+      expect(f.verification.recoverInterrupted()).toEqual([run.id])
+      expect(repo.getRun(run.id)).toMatchObject({ status: 'failed', failureClass: 'internal_error' })
+      expect(f.context.repositories.tasks.getById(prepared.task.id)).toMatchObject({ status: 'failed' })
+      expect(f.context.repositories.dispatch.getById(prepared.attempt.id)).toMatchObject({ failureClass: 'execution_failed' })
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+      expect(f.verification.recoverInterrupted()).toEqual([])
+      expect(repo.listRunsByTask(prepared.task.id)).toHaveLength(2)
+
+      let confirmed = false
+      const confirmation = { confirm: vi.fn(async () => confirmed) }
+      const control = new WorkflowControlService({
+        database: f.context.database, repositories: f.context.repositories, events: f.context.events,
+        review: { isApproved: () => false } as never,
+        createPlan: { cancel: vi.fn(), isPlanning: () => false } as never,
+        confirmation,
+      })
+      expect(await control.retryTask(prepared.task.id)).toMatchObject({ retried: false, reason: 'user_declined', task: { status: 'failed' } })
+      expect(confirmation.confirm).toHaveBeenCalledWith(expect.objectContaining({ kind: 'retry_task' }))
+      expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+      confirmed = true
+      expect(await control.retryTask(prepared.task.id)).toMatchObject({ retried: true })
+      expect(f.context.repositories.tasks.getById(prepared.task.id)?.status).toBe('ready')
+      expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
+    })
+  }, 60_000)
+
+  it('recovers a legacy blocked partial command run without replaying it', async () => {
+    await withFixture(async (f) => {
+      const profile = f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const repo = f.context.repositories.verification
+      const run = repo.startRun({
+        workflowId: f.workflow.id, taskId: prepared.task.id, attemptId: prepared.attempt.id,
+        integrationRunId: null, scope: 'task', worktreePath: prepared.worktree.path,
+        baseCommit: f.baseCommit, headCommit: prepared.headCommit,
+        implementerAgentId: prepared.subject.implementerAgentId,
+      })
+      repo.updateRun(run.id, { profileId: profile.id, profileHash: profile.commandsHash, status: 'blocked', failureClass: 'command_failed' })
+      repo.addCheck({ runId: run.id, kind: 'command', name: 'first', status: 'passed', executionId: 'prior-execution' })
+      repo.addCheck({ runId: run.id, kind: 'command', name: 'second', status: 'error', details: { error: 'PERMISSION_DENIED: outside worktree' } })
+      expect(f.verification.recoverInterrupted()).toEqual([run.id])
+      expect(repo.getRun(run.id)).toMatchObject({ status: 'failed', failureClass: 'command_failed' })
+      expect(f.context.repositories.tasks.getById(prepared.task.id)).toMatchObject({ status: 'failed' })
+      expect(f.verification.recoverInterrupted()).toEqual([])
+      expect(repo.listRunsByTask(prepared.task.id)).toHaveLength(1)
+    })
+  }, 60_000)
+
+  it('never holds a partially executed multi-command profile for automatic replay', async () => {
+    await withFixture(async (f) => {
+      const outside = path.join(f.base, 'outside.js')
+      fs.writeFileSync(outside, 'process.exit(0)\n')
+      f.approveProfile([CHECK_COMMAND, { ...CHECK_COMMAND, name: 'escape', args: [outside] }])
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'command_failed', taskStatus: 'failed', retryScheduled: false })
+      expect(f.context.repositories.verification.listChecks(outcome.runId).filter(check => check.kind === 'command').map(check => check.status)).toEqual(['passed', 'error'])
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(1)
+      expect(f.verification.recoverInterrupted()).toEqual([])
+    })
+  }, 60_000)
+
+  it('shows only the exact worker acceptance command and hashes path-suffix spoofs', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const spoof = 'C:\\untrusted\\node check.cjs'
+      const executions = f.context.repositories.executions
+      const original = executions.listByWorkflow.bind(executions)
+      vi.spyOn(executions, 'listByWorkflow').mockImplementation(workflowId => [
+        ...original(workflowId),
+        { agentId: prepared.subject.implementerAgentId, taskId: prepared.task.id, command: 'C:\\trusted\\node.exe check.cjs', submittedCommand: spoof, status: 'completed', exitCode: 0, approvalId: 'test' } as ReturnType<typeof original>[number],
+        { agentId: prepared.subject.implementerAgentId, taskId: prepared.task.id, command: 'C:\\trusted\\node.exe check.cjs', submittedCommand: 'node check.cjs', status: 'completed', exitCode: 0, approvalId: 'test' } as ReturnType<typeof original>[number],
+      ])
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome.passed).toBe(true)
+      const evidence = f.reviewer.requests[0].provenance!.workerCommands
+      expect(evidence).toHaveLength(2)
+      expect(evidence[0].command).toMatch(/^sha256:[a-f0-9]{64}$/)
+      expect(evidence[0].command).not.toContain('node check.cjs')
+      expect(evidence[1].command).toBe('node check.cjs')
+      expect(buildReviewPrompt(f.reviewer.requests[0])).toContain('policy-validated submitted command exactly matches')
+    })
+  }, 60_000)
+
+  it('records the validated worker request alongside the canonical command used by the real process', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({
+        fileOwnership: ['src/**', 'check.cjs'],
+        files: { 'src/a.js': '1\n', 'check.cjs': 'process.stdout.write("worker check passed")\n' },
+      })
+      const worker = f.context.repositories.agents.create({
+        id: prepared.subject.implementerAgentId, workflowId: f.workflow.id,
+        role: 'backend', systemInstructions: 'Fixture worker',
+        modelConfig: { providerId: 'opencode', modelId: 'fake/worker' },
+        worktreeId: prepared.worktree.id, assignedTaskId: prepared.task.id,
+        availableTools: ['execute_command'],
+        filesystemPermissions: { roots: [prepared.worktree.path], writableOwnership: [] },
+        workingDirectory: prepared.worktree.path,
+      })
+      const runWorker = async (executable: string) => {
+        const request = {
+          workflowId: f.workflow.id, taskId: prepared.task.id, agentId: worker.id,
+          worktreeId: prepared.worktree.id, kind: 'command' as const,
+          tool: 'execute_command' as const,
+          command: { executable, args: ['check.cjs'], cwd: prepared.worktree.path },
+        }
+        let approvalId = ''
+        try {
+          await f.execution.execute(request)
+        } catch (error) {
+          approvalId = String((error as { details?: { approvalId?: string } }).details?.approvalId ?? '')
+        }
+        expect(approvalId).not.toBe('')
+        const pending = f.context.repositories.approvals.getById(approvalId)!
+        expect(f.approvals.decide(approvalId, 'approved', 'user', null, pending.actionPayloadHash)?.status).toBe('approved')
+        const view = await f.execution.execute({ ...request, approvalId })
+        expect(view).toMatchObject({ status: 'completed', exitCode: 0 })
+        return f.context.repositories.executions.getById(view.id)!
+      }
+      const bare = await runWorker('node')
+      const absolute = await runWorker(process.execPath)
+      expect(bare.submittedCommand).toBe('node check.cjs')
+      expect(absolute.submittedCommand).not.toBe('node check.cjs')
+      for (const record of [bare, absolute]) {
+        expect(path.isAbsolute(record.command.replace(/^"/, '').split(/"? check\.cjs$/)[0])).toBe(true)
+      }
+      expect(bare.command).not.toBe(bare.submittedCommand)
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome.passed).toBe(true)
+      const commands = f.reviewer.requests[0].provenance!.workerCommands.map(entry => entry.command)
+      expect(commands).toContain('node check.cjs')
+      expect(commands.filter(command => /^sha256:[a-f0-9]{64}$/.test(command))).toHaveLength(1)
     })
   }, 60_000)
 })

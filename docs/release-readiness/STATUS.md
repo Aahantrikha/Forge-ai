@@ -1,5 +1,11 @@
 # Release readiness status
 
+## Current candidate — 2026-12-08
+
+**HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed through `73bb3e0`; product `main` remains untouched. The exact serial suite passed (102 files, 1,284 tests; 7 files and 20 tests skipped), as did TypeScript, ESLint, diff check, production build and production dependency audit (0 findings). The default setup and app are unsigned. The current-source random-identity unpacked QA app has the same 805 non-metadata ASAR entries as the default package, but has not been installed.
+
+Independent QA identified crash recovery and multi-command replay defects; Security identified an exact-command provenance mislabel. Backend is fixing them in an isolated worktree. The saved disposable writer → verifier workflow has not run on the current source. The owner asked to avoid repeated installations, so the repeat install/upgrade lifecycle was stopped before installing anything; a single final installed check is deferred until the fixes are verified. Client acceptance and signing/distribution decision remain open. See [the checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) for exact paths, hashes and next actions.
+
 ## Active acceptance defect — 2026-12-04
 
 **HOLD / NOT PRODUCTION READY.** The owner approved the exact disposable verifier access and workflow. In the installed `forge-qa-d9de60cd` app, Forge saved `Docs Verifier Exact Command@v1` with read/list/search and `run_command`, no write/edit, and an approved project verification profile containing only `node check.cjs` (600 seconds). Both tasks were assigned; the two-level plan and execution were approved. No product merge or publication was approved.

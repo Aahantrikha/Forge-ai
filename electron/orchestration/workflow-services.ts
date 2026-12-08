@@ -304,6 +304,10 @@ export function createPipelineServices(options: PipelineServicesOptions): Pipeli
       await core.provisioner.initialize?.()
       await merges.recoverInterrupted((error) => onError(error, 'merge-recovery'))
       if (disposing) return
+      const interruptedVerification = verification.recoverInterrupted()
+      if (interruptedVerification.length > 0) {
+        logger.warn('pipeline:verification-recovery', { runs: interruptedVerification.length })
+      }
       scheduler.startMonitor(options.monitorIntervalMs)
       coordinator.start()
       // A paused workflow with attempts abandoned by startup recovery must not

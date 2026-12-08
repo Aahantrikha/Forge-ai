@@ -45,6 +45,27 @@ export interface ReviewCommandEvidence {
   outputTail: string
 }
 
+/** Main-owned evidence, bound to this dispatch attempt. It contains no prompts, file content or command arguments. */
+export interface ReviewProvenanceEvidence {
+  assignmentId: string
+  snapshotHash: string
+  profileName: string
+  profileVersion: number
+  effectiveTools: string[]
+  readOnly: boolean
+  taskOwnership: string[]
+  profileWritableGlobs: string[]
+  /** False means absence of a tool event cannot prove that no tool ran. */
+  toolAuditObserved: boolean
+  toolCalls: Array<{ tool: 'write_file' | 'edit_file' | 'run_command'; status: 'completed' | 'failed' | 'incomplete'; path: string | null }>
+  workerCommands: Array<{ status: string; exitCode: number | null; approvalRecorded: boolean; command: string }>
+  workflowStatus: string
+  /** Forge task workflows expose no publication operation. */
+  forgePublishOperationAvailable: false
+  forgeMergeApprovalRequests: number
+  forgeMergedRuns: number
+}
+
 export interface ReviewRequest {
   workflowId: string
   taskId: string
@@ -63,6 +84,7 @@ export interface ReviewRequest {
   changedFiles: string[]
   commandResults: ReviewCommandEvidence[]
   staticFindings: Array<{ kind: string; file: string; rule: string; severity: string }>
+  provenance?: ReviewProvenanceEvidence
   /** Agent instances that may NOT act as the reviewer (the implementer). */
   excludedAgentIds: string[]
   signal?: AbortSignal

@@ -9,6 +9,7 @@ import { MIGRATIONS as ATTEMPT_RESULTS_MIGRATIONS } from './migrations/008-attem
 import { MIGRATIONS as VERIFICATION_INTEGRATION_MIGRATIONS } from './migrations/009-verification-integration'
 import { MIGRATIONS as MERGE_EXECUTION_MIGRATIONS } from './migrations/010-merge-execution'
 import { MIGRATIONS as TASK_LOG_PAGE_MIGRATIONS } from './migrations/011-task-log-page'
+import { MIGRATIONS as SUBMITTED_COMMAND_MIGRATIONS } from './migrations/012-submitted-command'
 
 export const TABLES = [
   'projects',
@@ -55,6 +56,7 @@ export const MIGRATIONS = [
   ...VERIFICATION_INTEGRATION_MIGRATIONS,
   ...MERGE_EXECUTION_MIGRATIONS,
   ...TASK_LOG_PAGE_MIGRATIONS,
+  ...SUBMITTED_COMMAND_MIGRATIONS,
 ]
 
 export {
@@ -69,4 +71,5 @@ export {
   VERIFICATION_INTEGRATION_MIGRATIONS,
   MERGE_EXECUTION_MIGRATIONS,
   TASK_LOG_PAGE_MIGRATIONS,
+  SUBMITTED_COMMAND_MIGRATIONS,
 }

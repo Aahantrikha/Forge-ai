@@ -4,6 +4,7 @@ import type { IntegrationOutcome } from '../integration/integration-service'
 import type { Repositories } from '../persistence/repositories'
 import type { AttemptResult, AttemptResultSource } from '../verification/ports'
 import type { VerificationOutcome } from '../verification/verification-service'
+import { isPreExecutionPolicyRefusal } from '../verification/replay-safety'
 import { boundedReason } from './ports'
 
 /**
@@ -176,16 +177,20 @@ export class PipelineCoordinator {
     if (runs.length === 0) return attempt
     const latest = runs.reduce<VerificationRun>((a, b) => (b.createdAt >= a.createdAt ? b : a), runs[0])
     if (runs.some((run) => run.status === 'passed')) return null
-    // A 'running' run outside this process is a crash leftover (VerificationService
-    // refuses a concurrent run in-process), so only a re-drive picks it up.
-    if (latest.status === 'running') return trigger === 'redrive' ? attempt : null
+    // profileId is persisted immediately before the approved command runner.
+    // A run that reached that stage may have executed a command even if its
+    // result check was never written (e.g. process crash). Never replay it
+    // automatically. Pre-command crashes may be safely redriven.
+    if (latest.status === 'running') return trigger === 'redrive' && !latest.profileId ? attempt : null
     if (latest.status === 'blocked' && (latest.failureClass === 'profile_not_approved' || latest.failureClass === 'command_failed')) {
+      if (latest.failureClass === 'command_failed' && !isPreExecutionPolicyRefusal(this.repos.verification.listChecks(latest.id))) return null
       const workflow = this.repos.workflows.getById(task.workflowId)
       const approved = workflow && this.options.profiles.getApproved(workflow.projectId)
       return approved && approved.id !== latest.profileId ? attempt : null
     }
-    // Reviewer / internal errors are retried automatically (bounded); every other hold needs a human.
-    if (latest.status === 'error' && latest.failureClass !== 'subject_mismatch' && runs.length < this.maxAutoRuns && trigger === 'redrive') return attempt
+    // Only pre-command errors can be redriven automatically. A post-command
+    // error needs human recovery because the command's effects are unknown.
+    if (latest.status === 'error' && !latest.profileId && latest.failureClass !== 'subject_mismatch' && runs.length < this.maxAutoRuns && trigger === 'redrive') return attempt
     return null
   }
 

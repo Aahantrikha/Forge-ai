@@ -239,6 +239,7 @@ export class LocalExecutionService {
       approvalId: authorized.approval?.id ?? null,
       kind,
       command: formatCommand(commandToRun),
+      submittedCommand: formatCommand(command),
       workingDirectory: authorized.cwd,
       timeoutMs,
     })

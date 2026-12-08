@@ -1,5 +1,16 @@
 # Release test matrix
 
+## Current candidate — 2026-12-08, branch `forge/business-owner-delivery-2026-11-29`
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Exact serial source suite | Passed on application source `7f7bf05` | `npx vitest run --maxWorkers=1 --no-file-parallelism`: 102 files passed, 7 skipped; 1,284 tests passed, 20 skipped; 0 failed. Duration 2,260.34 seconds. The later `a9da5ae`/`73bb3e0` commits changed documentation only. |
+| TypeScript, lint, diff, build | Passed on the same application source | `npx tsc --noEmit`, `npm run lint`, `git diff --check`, and `npm run build` exited 0. Setup is 184,809,551 bytes, SHA-256 `6E3E89D5A51B8244E2936630969B16C0D673C116B31454CB2EC2C84AFB2CF4BF`; setup and app are unsigned. `npm audit --omit=dev` found 0 vulnerabilities. |
+| Default package to QA app code linkage | Passed, limited to unpacked QA app | Both ASAR headers have 806 files. All 805 non-`package.json` entries match by size and SHA-256 integrity hash; `package.json` differs for disposable app identity. Current QA app is running unpacked with an isolated profile; this is not an installed-package lifecycle pass. |
+| Native lifecycle on exact source | Incomplete | The 2026-12-06 run lost its process handle before completion; a fresh 2026-12-08 run was stopped before any install after the owner asked to avoid repeated installations/storage growth. The 2026-12-04 pass below is historical earlier-source evidence. |
+| Independent defect review | Failed; fix in progress | QA found stranded profile-bound `running` verification and multi-command replay on profile renewal; Security found a spoofable exact-command reviewer provenance label. Backend is implementing fail-closed recovery and regressions in an isolated worktree. |
+| Current-source UI workflow and client acceptance | Pending | The unpacked QA app opened the copied profile and saved two-task plan. The verifier profile is drafted but unsaved; command authorization is pending. Hold execution until the source defects are fixed. No merge or publication is authorized. |
+
 ## Installed active-model acceptance — 2026-12-04
 
 | Gate | Result | Evidence / limit |

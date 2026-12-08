@@ -9,6 +9,35 @@ import { MIGRATIONS, TABLES } from '../../../electron/persistence/schema'
 import { withTempContext } from '../../helpers'
 
 describe('SQLite foundation', () => {
+  it('adds submitted command provenance without guessing the request for old execution rows', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-submitted-command-'))
+    const file = path.join(dir, 'forge.db')
+    try {
+      const legacy = createSqliteDatabase(file)
+      try {
+        legacy.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)')
+        for (const migration of MIGRATIONS.filter(item => item.version < 12)) {
+          legacy.exec(migration.sql)
+          legacy.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, 0)').run(migration.version, migration.name)
+        }
+        legacy.pragma('foreign_keys = OFF')
+        legacy.prepare("INSERT INTO execution_records (id, workflow_id, kind, command, working_directory, status, timeout_ms, started_at) VALUES ('old', 'workflow', 'command', 'C:/node.exe check.cjs', 'C:/repo', 'completed', 1000, 0)").run()
+      } finally {
+        legacy.close()
+      }
+
+      const upgraded = new ForgeDatabase(file)
+      try {
+        expect(upgraded.db.prepare("SELECT command, submitted_command FROM execution_records WHERE id = 'old'").get()).toEqual({ command: 'C:/node.exe check.cjs', submitted_command: null })
+        expect(upgraded.db.prepare('SELECT COUNT(*) AS n FROM schema_migrations WHERE version = 12').get()).toEqual({ n: 1 })
+      } finally {
+        upgraded.close()
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
   it('refuses to migrate a database from a newer release and releases its file handle', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-downgrade-'))
     const file = path.join(dir, 'forge.db')

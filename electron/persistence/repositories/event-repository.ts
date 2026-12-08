@@ -97,6 +97,15 @@ export class EventRepository {
     ).map(map)
   }
 
+  /** Forge-owned tool audit for one immutable dispatch attempt. */
+  listToolAudit(workflowId: string, taskId: string, attemptId: string): ForgeEvent[] {
+    return (this.store.db.prepare(`
+      SELECT * FROM events WHERE workflow_id = ? AND task_id = ?
+        AND correlation_id = ? AND event_type = 'agent:tool_audit'
+      ORDER BY sequence ASC
+    `).all(workflowId, taskId, attemptId) as EventRow[]).map(map)
+  }
+
   /** Read only the requested task's next page; never materialize a whole workflow for log IPC. */
   listTaskPage(workflowId: string, taskId: string, afterSequence: number, attemptId: string | null, limit: number): {
     events: ForgeEvent[]

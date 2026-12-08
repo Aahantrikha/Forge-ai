@@ -134,6 +134,21 @@ const opencodeRuntime = new OpencodeRuntime({
     })
     forge.events.emit(securityRecordToEvent(record))
   },
+  recordToolAudit: (record) => {
+    forge.events.emit({
+      type: 'agent:tool_audit',
+      workflowId: record.workflowId,
+      taskId: record.taskId,
+      agentId: record.agentId,
+      correlationId: record.attemptId,
+      payload: {
+        callId: record.callId,
+        tool: record.tool,
+        status: record.status,
+        path: record.path,
+      },
+    })
+  },
   onMessageCreated: (message) => {
     forge.events.emit({
       type: 'message:received',

@@ -94,7 +94,11 @@ export class VerificationCommandRunner {
     const results: CommandRunResult[] = []
     try {
       for (const command of input.profile.commands) {
-        results.push(await this.runOne(agent, input.profile, command))
+        const result = await this.runOne(agent, input.profile, command)
+        results.push(result)
+        // A refusal has no command output to review. Stop before any later
+        // command can run, so a corrected profile can be considered safely.
+        if (result.status === 'error') break
       }
     } finally {
       unregister()

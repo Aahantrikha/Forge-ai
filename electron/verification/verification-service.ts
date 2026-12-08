@@ -14,6 +14,7 @@ import {
   type VerificationFailureClass,
   type VerificationRunStatus,
 } from '../../src/shared/domain'
+import { createHash } from 'node:crypto'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
@@ -22,15 +23,17 @@ import { boundedReason, systemClock, type Clock, type EventPublisher } from '../
 import { EventOutbox, runInTransaction, TaskStateMachine } from '../orchestration/task-state-machine'
 import { WorkflowStateMachine } from '../orchestration/workflow-state-machine'
 import { releaseDependencyContextRefs, resolveTaskWorktreeBase } from '../orchestration/dependency-worktree-base'
+import { computeEffectivePermissions } from '../agents/profiles/effective-permissions'
 import type { VerificationArtifactStore } from './artifact-store'
 import type { CommandRunResult, VerificationCommandRunner } from './command-runner'
 import { checkScope, computeDiffFacts, type DiffFacts } from './diff-facts'
 import { COMMIT_SHA, isAncestor, resolveCommit, samePath, statusEntries } from './git'
-import type { AttemptResultSource, ReviewerPort, ReviewRequest, VerificationSubject, WorkflowTicker } from './ports'
+import type { AttemptResultSource, ReviewerPort, ReviewRequest, ReviewProvenanceEvidence, VerificationSubject, WorkflowTicker } from './ports'
 import { criteriaForTask, parseReviewerOutput, reviewApproves, truncateDiff } from './reviewer'
 import { runStaticChecks, type StaticCheckResult } from './static-checks'
 import { DIFF_WITHHELD, inspectCommittedDiff, readChangedBlobs, safeDiffPath } from './diff-publication'
 import type { VerificationProfileService } from './verification-profile-service'
+import { isPreExecutionPolicyRefusal } from './replay-safety'
 
 export const VERIFICATION_ACTOR = 'forge-verification'
 
@@ -75,10 +78,11 @@ interface ReviewEvaluation {
 
 type Decision =
   | { kind: 'pass' }
-  | { kind: 'fail'; failureClass: VerificationFailureClass; reason: string }
+  | { kind: 'fail'; failureClass: VerificationFailureClass; reason: string; manualOnly?: boolean }
   | { kind: 'hold'; status: 'blocked' | 'error'; failureClass: VerificationFailureClass; reason: string }
 
 const MAX_DETAIL_FILES = 500
+const MAX_INVALID_REVIEWER_ANSWERS = 3
 
 /**
  * Independent verification of a task attempt that reached `review`.
@@ -113,6 +117,51 @@ export class VerificationService {
 
   private get repos(): Repositories {
     return this.options.repositories
+  }
+
+  /**
+   * Called once at process startup before the coordinator or scheduler starts.
+   * A profile-bound run left running by a prior process may already have run
+   * approved commands. Settle it and its task as failed, without an automatic
+   * retry. Legacy blocked runs with command evidence get the same treatment.
+   */
+  recoverInterrupted(): string[] {
+    const recovered: string[] = []
+    for (const workflow of this.repos.workflows.list()) {
+      for (const task of this.repos.tasks.listByWorkflow(workflow.id)) {
+        if (task.status !== 'review') continue
+        const attempt = this.repos.dispatch.latestForTask(task.id)
+        if (!attempt || attempt.state !== 'succeeded') continue
+        const runs = this.repos.verification.listRunsByTask(task.id).filter((run) => run.attemptId === attempt.id)
+        if (runs.length === 0) continue
+        // listRunsByTask orders by created_at then rowid, so this resolves
+        // equal timestamps to the newest inserted run as well.
+        const latest = runs[runs.length - 1]
+        const interrupted = latest.status === 'running' && Boolean(latest.profileId)
+        const unsafeBlocked = latest.status === 'blocked' && latest.failureClass === 'command_failed' &&
+          !isPreExecutionPolicyRefusal(this.repos.verification.listChecks(latest.id))
+        if (!interrupted && !unsafeBlocked) continue
+        const failureClass: VerificationFailureClass = interrupted ? 'internal_error' : 'command_failed'
+        const reason = interrupted
+          ? 'Verification was interrupted after the approved-command stage began; command effects are uncertain. A human must review and retry the task.'
+          : 'An earlier verification command may have run before a later refusal; automatic replay is prohibited. A human must review and retry the task.'
+        const at = this.clock.now()
+        const settled = runInTransaction(this.options.database, this.outbox, () => {
+          const currentTask = this.repos.tasks.getById(task.id)
+          const currentAttempt = this.repos.dispatch.latestForTask(task.id)
+          const currentRun = this.repos.verification.getRun(latest.id)
+          if (currentTask?.status !== 'review' || currentAttempt?.id !== attempt.id || currentRun?.status !== latest.status) return false
+          this.repos.verification.updateRun(latest.id, { status: 'failed', failureClass, failureReason: reason, finishedAt: at })
+          this.failAttempt(currentTask, attempt, failureClass, reason, at, false)
+          return true
+        })
+        if (settled) {
+          recovered.push(latest.id)
+          this.workflows.recompute(workflow.id)
+        }
+      }
+    }
+    return recovered
   }
 
   /** Builds the subject from the ledger + AttemptResultSource (the executor's report is only used for identity / commits). */
@@ -194,7 +243,12 @@ export class VerificationService {
         diffHash = hash
       })
     } catch (error) {
-      decision = { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: boundedReason(error, 'verification error') }
+      // Once the approved-command stage starts, a retry could replay effects.
+      // Fail visibly and require a human-confirmed fresh attempt instead of
+      // leaving an unresumable review task or silently rerunning commands.
+      decision = repo.getRun(run.id)?.profileId
+        ? { kind: 'fail', failureClass: 'internal_error', reason: boundedReason(error, 'verification error'), manualOnly: true }
+        : { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: boundedReason(error, 'verification error') }
     }
     return this.settle(run.id, subject, task, attempt, decision, diffHash)
   }
@@ -339,31 +393,60 @@ export class VerificationService {
     // The commands must not have moved the verified head.
     const headAfter = await resolveCommit(cwd, 'HEAD')
     if (headAfter !== subject.headCommit) {
-      return { kind: 'hold', status: 'error', failureClass: 'subject_mismatch', reason: `worktree HEAD moved to ${headAfter} while verifying` }
+      return { kind: 'fail', failureClass: 'subject_mismatch', reason: `worktree HEAD moved to ${headAfter} while verifying`, manualOnly: true }
+    }
+    const dirtyAfterCommands = await statusEntries(cwd)
+    if (dirtyAfterCommands.length > 0) {
+      return { kind: 'fail', failureClass: 'dirty_worktree', reason: `verification command changed the worktree (${dirtyAfterCommands.length} uncommitted change(s))`, manualOnly: true }
     }
 
     const refused = results.find(result => result.status === 'error')
     if (refused) {
       const reason = `Verification could not run ${refused.command.name}: ${refused.error ?? 'command unavailable'}. Review the project verification profile and approve a corrected version.`
       repo.addCheck({ runId, kind: 'review', name: 'independent review', status: 'skipped', details: { reason: 'verification command could not start' } })
-      return { kind: 'hold', status: 'blocked', failureClass: 'command_failed', reason }
+      // Only a first-command policy refusal is provably before execution.
+      // Earlier results, an execution record, or an unclassified error leave
+      // command effects uncertain and must not be replayed automatically.
+      if (results.length === 1 && refused.executionId === null && refused.error?.startsWith('PERMISSION_DENIED:')) {
+        return { kind: 'hold', status: 'blocked', failureClass: 'command_failed', reason }
+      }
+      return { kind: 'fail', failureClass: 'command_failed', reason, manualOnly: true }
     }
 
     // (e) independent, read-only review of the ACTUAL diff + command results.
-    const review = await this.review(subject, task, runId, facts, publishedDiff, results, staticResult)
+    const reviewerTreeProblem = async (): Promise<string | null> => {
+      if ((await resolveCommit(cwd, 'HEAD')) !== subject.headCommit) return 'reviewer worktree HEAD moved from the verified commit'
+      if ((await statusEntries(cwd)).length > 0) return 'reviewer worktree has uncommitted changes'
+      return null
+    }
+    let review = await this.review(subject, task, runId, facts, publishedDiff, results, staticResult)
+    for (let answer = 1; answer < MAX_INVALID_REVIEWER_ANSWERS && review.status === 'invalid'; answer += 1) {
+      // The worker artifact and approved command results are immutable here.
+      // Retry only the independent reviewer, never the approved command.
+      const treeProblem = await reviewerTreeProblem()
+      if (treeProblem) return { kind: 'fail', failureClass: 'subject_mismatch', reason: treeProblem, manualOnly: true }
+      review = await this.review(subject, task, runId, facts, publishedDiff, results, staticResult)
+    }
+    const treeProblem = await reviewerTreeProblem()
+    if (treeProblem) return { kind: 'fail', failureClass: 'subject_mismatch', reason: treeProblem, manualOnly: true }
 
     if (!commandsOk) {
       const failed = results.filter((result) => result.status !== 'passed').map((result) => `${result.command.name} (${result.status}, exit ${result.exitCode ?? 'n/a'})`)
       return { kind: 'fail', failureClass: 'command_failed', reason: `verification command(s) failed: ${failed.join(', ')}` }
     }
     if (review.status === 'not_independent') {
-      return { kind: 'hold', status: 'error', failureClass: 'reviewer_not_independent', reason: review.problem ?? 'reviewer is not independent' }
+      return { kind: 'fail', failureClass: 'reviewer_not_independent', reason: review.problem ?? 'reviewer is not independent' }
     }
     if (review.status === 'error') {
-      return { kind: 'hold', status: 'error', failureClass: 'internal_error', reason: `reviewer failed: ${review.problem ?? 'unknown'}` }
+      // A provider error after commands have run must not cause the
+      // coordinator to replay those commands on a new verification run.
+      return { kind: 'fail', failureClass: 'review_invalid', reason: `reviewer failed without a valid answer: ${review.problem ?? 'unknown'}` }
     }
     if (review.status === 'invalid') {
-      return { kind: 'fail', failureClass: 'review_invalid', reason: `review output invalid (treated as unclear): ${review.problem ?? ''}` }
+      // Three independent reviewer sessions failed to provide a valid answer.
+      // Fail visibly without automatic worker redispatch or command replay;
+      // the existing human-confirmed task retry remains available.
+      return { kind: 'fail', failureClass: 'review_invalid', reason: `review output invalid after ${MAX_INVALID_REVIEWER_ANSWERS} answers (treated as unclear): ${review.problem ?? ''}` }
     }
     if (!review.approves) {
       const notMet = (review.output?.criteria ?? []).filter((entry) => entry.verdict !== 'met').map((entry) => `${entry.criterion} => ${entry.verdict}`)
@@ -422,6 +505,74 @@ export class VerificationService {
     return [...ids]
   }
 
+  private provenanceFor(subject: VerificationSubject, task: Task): ReviewProvenanceEvidence {
+    const attempt = this.repos.dispatch.getById(subject.attemptId)
+    if (!attempt || attempt.taskId !== task.id || attempt.workflowId !== subject.workflowId) {
+      throw new ForgeErrorImpl('CONFLICT', 'Review attempt identity changed.')
+    }
+    const assignment = this.repos.taskAssignments.getById(attempt.assignmentId)
+    if (!assignment || assignment.taskId !== task.id || assignment.workflowId !== subject.workflowId ||
+        assignment.profileId !== attempt.profileId || assignment.profileVersion !== attempt.profileVersion) {
+      throw new ForgeErrorImpl('CONFLICT', 'Review assignment snapshot does not match the dispatch attempt.')
+    }
+    const effective = computeEffectivePermissions(assignment.profileSnapshot.profile, task)
+    const events = this.repos.events.listToolAudit(subject.workflowId, task.id, attempt.id)
+    if (events.length > 400) throw new ForgeErrorImpl('CONFLICT', 'Tool audit exceeds the review evidence bound.')
+    const calls = new Map<string, { tool: ReviewProvenanceEvidence['toolCalls'][number]['tool']; status: 'completed' | 'failed' | 'incomplete'; path: string | null }>()
+    for (const event of events) {
+      if (event.agentId !== subject.implementerAgentId) throw new ForgeErrorImpl('CONFLICT', 'Tool audit agent does not match the implementer.')
+      const { callId, tool, status, path } = event.payload
+      if (typeof callId !== 'string' || (tool !== 'write_file' && tool !== 'edit_file' && tool !== 'run_command') ||
+          (status !== 'started' && status !== 'completed' && status !== 'failed') ||
+          (path !== null && typeof path !== 'string')) throw new ForgeErrorImpl('CONFLICT', 'Tool audit record is malformed.')
+      if (status === 'started') {
+        if (calls.has(callId)) throw new ForgeErrorImpl('CONFLICT', 'Duplicate tool audit start.')
+        calls.set(callId, { tool, status: 'incomplete', path })
+      } else {
+        const prior = calls.get(callId)
+        if (!prior || prior.status !== 'incomplete' || prior.tool !== tool || prior.path !== path) {
+          throw new ForgeErrorImpl('CONFLICT', 'Tool audit terminal record lacks a matching start.')
+        }
+        prior.status = status
+      }
+    }
+    if ([...calls.values()].some((call) => call.status === 'incomplete')) {
+      throw new ForgeErrorImpl('CONFLICT', 'Side-effect tool audit is incomplete; independent review cannot proceed.')
+    }
+    const profile = assignment.profileSnapshot.profile
+    const mergedRuns = this.repos.integration.listRuns(subject.workflowId).filter((run) => run.status === 'merged').length
+    const workerCommands = this.repos.executions.listByWorkflow(subject.workflowId)
+      .filter((record) => record.agentId === subject.implementerAgentId && record.taskId === task.id)
+    if (workerCommands.length > 20) throw new ForgeErrorImpl('CONFLICT', 'Worker command evidence exceeds the review bound.')
+    const safeCommand = (submitted: string | null, canonical: string): string => {
+      // The submitted form was validated by CommandPolicy before persistence.
+      // Legacy rows have no submitted form; never infer it from a resolved
+      // executable path or a suffix match.
+      if (submitted === 'node check.cjs') return submitted
+      return `sha256:${createHash('sha256').update(canonical).digest('hex')}`
+    }
+    return {
+      assignmentId: assignment.id,
+      snapshotHash: assignment.profileSnapshot.hash,
+      profileName: scrubText(profile.name, 80),
+      profileVersion: profile.version,
+      effectiveTools: effective.forgeTools,
+      readOnly: effective.readOnly,
+      taskOwnership: task.fileOwnership.map((glob) => scrubText(glob, 200)),
+      profileWritableGlobs: profile.filesystem.writableGlobs.map((glob) => scrubText(glob, 200)),
+      toolAuditObserved: events.length > 0,
+      toolCalls: [...calls.values()].map((call) => ({ ...call, path: call.path ? scrubText(call.path, 1_024) : null })),
+      workerCommands: workerCommands.map((record) => ({
+        status: record.status, exitCode: record.exitCode,
+        approvalRecorded: Boolean(record.approvalId), command: safeCommand(record.submittedCommand, record.command),
+      })),
+      workflowStatus: this.repos.workflows.getById(subject.workflowId)?.status ?? 'unknown',
+      forgePublishOperationAvailable: false,
+      forgeMergeApprovalRequests: this.repos.integration.listMergeApprovals(subject.workflowId).length,
+      forgeMergedRuns: mergedRuns,
+    }
+  }
+
   private async review(
     subject: VerificationSubject,
     task: Task,
@@ -458,6 +609,7 @@ export class VerificationService {
         outputTail: modelText(result.outputTail, 4_000),
       })),
       staticFindings: staticResult.findings.map((finding) => ({ kind: finding.kind, file: modelText(safeDiffPath(finding.file), 1_000), rule: finding.rule, severity: finding.severity })),
+      provenance: this.provenanceFor(subject, task),
       excludedAgentIds: excluded,
     }
 
@@ -465,13 +617,13 @@ export class VerificationService {
     let reviewerAgentId: string | null = null
     let modelId: string | null = null
     let rawArtifactId: string | null = null
-    let hasOutput = false
+    let rawDiagnostic: { length: number; sha256: string } | null = null
     try {
       const response = await this.options.reviewer.review(request)
       reviewerAgentId = typeof response.reviewerAgentId === 'string' ? response.reviewerAgentId.trim() : ''
       modelId = response.modelId ?? null
       const raw = typeof response.rawOutput === 'string' ? response.rawOutput : ''
-      hasOutput = raw.length > 0
+      rawDiagnostic = { length: raw.length, sha256: createHash('sha256').update(raw).digest('hex') }
       if (!reviewerAgentId) {
         evaluation = { status: 'not_independent', approves: false, output: null, problem: 'reviewer did not identify its agent instance' }
       } else if (excluded.includes(reviewerAgentId)) {
@@ -504,13 +656,20 @@ export class VerificationService {
       }
     }
     if (evaluation.problem) evaluation.problem = modelText(evaluation.problem, 2_000)
-    if (hasOutput) {
+    if (rawDiagnostic) {
       rawArtifactId = this.options.artifacts.write({
         workflowId: subject.workflowId,
         taskId: task.id,
         kind: 'review_report',
         name: `review-${task.id}-${subject.headCommit.slice(0, 12)}.txt`,
-        content: evaluation.output ? JSON.stringify(evaluation.output, null, 2) : evaluation.problem ?? 'Reviewer output was withheld.',
+        // Keep a useful no-answer/malformed-output diagnostic without
+        // persisting arbitrary model reasoning or sensitive worktree text.
+        content: evaluation.output ? JSON.stringify(evaluation.output, null, 2) : JSON.stringify({
+          status: evaluation.status,
+          problem: evaluation.problem,
+          rawLength: rawDiagnostic.length,
+          rawSha256: rawDiagnostic.sha256,
+        }, null, 2),
       }).id
     }
 
@@ -579,7 +738,7 @@ export class VerificationService {
       try {
         retryScheduled = runInTransaction(this.options.database, this.outbox, () => {
           repo.updateRun(runId, { status, failureClass, failureReason: reason, finishedAt: at })
-          return this.failAttempt(task, attempt, decision.failureClass, reason!, at)
+          return this.failAttempt(task, attempt, decision.failureClass, reason!, at, !decision.manualOnly)
         })
       } catch (error) {
         status = 'error'
@@ -608,7 +767,7 @@ export class VerificationService {
    * (E1 policy) a bounded retry when the class is retryable and attempts
    * remain: failed -> ready after backoff. Security / scope failures never retry.
    */
-  private failAttempt(task: Task, attempt: DispatchAttempt, failure: VerificationFailureClass, reason: string, at: number): boolean {
+  private failAttempt(task: Task, attempt: DispatchAttempt, failure: VerificationFailureClass, reason: string, at: number, allowAutoRetry = true): boolean {
     const ledgerClass = ledgerFailureClass(failure)
     const text = boundedReason(`verification ${failure}: ${reason}`)
     this.tasks.transition(task.id, 'review', 'failed', {
@@ -619,6 +778,9 @@ export class VerificationService {
     this.repos.dispatch.reclassifyTerminal(attempt.id, ledgerClass, text, at)
     const workflow = this.repos.workflows.getById(task.workflowId)
     const cancelled = !workflow || Boolean(workflow.cancelRequestedAt) || isTerminalWorkflowStatus(workflow.status)
+    // Reviewer protocol failures must never automatically re-run a successful
+    // worker or an approved verification command. A human may retry the task.
+    if (!allowAutoRetry || failure === 'review_invalid' || failure === 'reviewer_not_independent') return false
     if (!isRetryableFailure(ledgerClass) || attempt.attempt >= attempt.maxAttempts || cancelled) return false
     this.repos.dispatch.setRetryNotBefore(attempt.id, at + computeRetryBackoffMs(attempt.attempt, this.backoff), at)
     this.tasks.transition(task.id, 'failed', 'ready', {

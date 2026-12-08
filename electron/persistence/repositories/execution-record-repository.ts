@@ -11,6 +11,7 @@ interface ExecutionRow {
   approval_id: string | null
   kind: string
   command: string
+  submitted_command: string | null
   working_directory: string
   status: string
   exit_code: number | null
@@ -30,6 +31,7 @@ function map(row: ExecutionRow): ExecutionRecord {
     approvalId: row.approval_id,
     kind: row.kind,
     command: row.command,
+    submittedCommand: row.submitted_command,
     workingDirectory: row.working_directory,
     status: row.status,
     exitCode: row.exit_code,
@@ -48,6 +50,7 @@ export interface StartExecutionInput {
   approvalId?: string | null
   kind: ExecutionRecord['kind']
   command: string
+  submittedCommand?: string | null
   workingDirectory: string
   timeoutMs: number
 }
@@ -60,9 +63,9 @@ export class ExecutionRecordRepository {
     this.store.db
       .prepare(`
         INSERT INTO execution_records (
-          id, workflow_id, task_id, agent_id, worktree_id, approval_id, kind, command, working_directory,
+          id, workflow_id, task_id, agent_id, worktree_id, approval_id, kind, command, submitted_command, working_directory,
           status, exit_code, output_ref, timeout_ms, started_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, NULL, ?, ?, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, NULL, ?, ?, NULL)
       `)
       .run(
         id,
@@ -73,6 +76,7 @@ export class ExecutionRecordRepository {
         input.approvalId ?? null,
         input.kind,
         input.command,
+        input.submittedCommand ?? null,
         input.workingDirectory,
         input.timeoutMs,
         now()

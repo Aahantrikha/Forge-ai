@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { mergeActions, mergeExecutionNotice } from '../../../src/app/view-models/merge'
 import { normalizeMerge, type IntegrationView, type MergeView } from '../../../src/app/view-models/contract'
-import { assignmentState, dispatchStatus, executionStartNotice, planActions, policyToForm, validateGoal, validatePolicyForm, validateReason, validateRevokeReason } from '../../../src/app/view-models/plan'
-import type { PlanReadModel, PlanTaskOwnership, Workflow, WorkflowStartExecutionResult, WorkflowStatus } from '../../../src/shared/domain'
+import { assignmentState, createProfileVersionLoader, dispatchStatus, executionStartNotice, planActions, policyDraftForWorkflow, policyToForm, validateGoal, validatePolicyForm, validateReason, validateRevokeReason } from '../../../src/app/view-models/plan'
+import type { AgentProfileVersionSummary, PlanReadModel, PlanTaskOwnership, Workflow, WorkflowStartExecutionResult, WorkflowStatus } from '../../../src/shared/domain'
 
 const OWNER: PlanTaskOwnership = {
   taskId: 't1',
@@ -135,6 +135,35 @@ describe('execution capability and start feedback', () => {
 })
 
 describe('input validation', () => {
+  it('keeps P2 versions when a slower P1 version request resolves last', async () => {
+    const pending = new Map<string, (versions: AgentProfileVersionSummary[]) => void>()
+    const shown: string[] = []
+    const errors: unknown[] = []
+    const version = (profileId: string, name: string): AgentProfileVersionSummary => ({
+      profileId, version: 1, name, role: 'backend-engineer', definitionHash: '0'.repeat(64), createdAt: 1,
+    })
+    const loader = createProfileVersionLoader(
+      (id) => new Promise((resolve) => pending.set(id, resolve)),
+      (versions) => { shown.splice(0, shown.length, ...versions.map((item) => item.name)) },
+      (error) => errors.push(error)
+    )
+    loader.select('P1')
+    loader.select('P2')
+    pending.get('P2')?.([version('P2', 'B version')])
+    await Promise.resolve()
+    pending.get('P1')?.([version('P1', 'A version')])
+    await Promise.resolve()
+    expect(shown).toEqual(['B version'])
+    expect(errors).toEqual([])
+  })
+
+  it('never applies an unsaved assignment policy draft to a different workflow', () => {
+    const edited = { mode: 'manual' as const, allowedProfileIds: ['profile-a'], requireRoleMatch: true, maxAutoAssignmentsPerProfile: '2' }
+    const draft = { workflowId: 'workflow-a', form: edited }
+    expect(policyDraftForWorkflow('workflow-a', draft)).toBe(edited)
+    expect(policyDraftForWorkflow('workflow-b', draft)).toBeNull()
+  })
+
   it('goal: required, max 2000 characters after trimming', () => {
     expect(validateGoal('   ')).toBeTruthy()
     expect(validateGoal('a'.repeat(2000))).toBeNull()

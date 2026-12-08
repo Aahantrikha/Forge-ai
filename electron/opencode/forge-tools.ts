@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { ReadAgentMessagesToolArgsSchema, SendAgentMessageToolArgsSchema, type Agent, type AgentMessage, type ExecutionJobView, type StructuredCommand, type ToolName } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { Repositories } from '../persistence/repositories'
@@ -52,6 +53,20 @@ export interface ForgeToolExecutorOptions {
   refusals?: ToolRefusalChannel
   /** Best-effort event publication after the message is durably recorded. */
   onMessageCreated?: (message: AgentMessage) => void
+  /** Durable main-process audit. A failed write prevents a side-effect call. */
+  recordToolAudit?: (record: ToolAuditRecord) => void
+}
+
+export interface ToolAuditRecord {
+  workflowId: string
+  taskId: string
+  attemptId: string
+  agentId: string
+  callId: string
+  tool: 'write_file' | 'edit_file' | 'run_command'
+  status: 'started' | 'completed' | 'failed'
+  /** Normalized repository-relative path, never content or absolute root. */
+  path: string | null
 }
 
 /** Why a worker's Forge tool call was refused by profile or scope enforcement. */
@@ -344,9 +359,35 @@ export class ForgeToolExecutor {
     if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw invalid('Tool arguments must be an object.')
     const args = rawArgs as Record<string, unknown>
     const scope = this.resolveScope(binding)
+    let audit: Omit<ToolAuditRecord, 'status'> | null = null
+    const boundAttempt = scope.agent && SIDE_EFFECT_TOOLS.has(tool)
+      ? this.options.repositories.dispatch.getByAgentId(scope.agent.id)
+      : null
+    if (scope.agent && boundAttempt) {
+      if (!this.options.recordToolAudit) throw denied('Task tool audit is unavailable; refusing side-effect tool.')
+      if (boundAttempt.workflowId !== binding.workflowId || boundAttempt.taskId !== binding.taskId ||
+          boundAttempt.taskId !== scope.agent.assignedTaskId || binding.agentId !== scope.agent.id) {
+        throw denied('Tool call is not bound to the current dispatch attempt.')
+      }
+      let relative: string | null = null
+      if ((tool === 'write_file' || tool === 'edit_file') && typeof args.path === 'string') {
+        try { relative = normalizeRelativePath(args.path).replace(/\\/g, '/') } catch { /* Failed call is still audited without its untrusted path. */ }
+      }
+      audit = {
+        workflowId: boundAttempt.workflowId, taskId: boundAttempt.taskId, attemptId: boundAttempt.id,
+        agentId: scope.agent.id, callId: randomUUID(),
+        tool: tool as ToolAuditRecord['tool'], path: relative,
+      }
+      this.options.recordToolAudit({ ...audit, status: 'started' })
+    }
     try {
-      return await this.dispatchTool(tool, args, scope, binding)
+      const result = await this.dispatchTool(tool, args, scope, binding)
+      if (audit) this.options.recordToolAudit!({ ...audit, status: 'completed' })
+      return result
     } catch (error) {
+      if (audit) {
+        try { this.options.recordToolAudit!({ ...audit, status: 'failed' }) } catch { /* Preserve the original failure; an incomplete audit cannot pass review. */ }
+      }
       const kind = scope.agent ? refusalKindOf(error) : null
       if (scope.agent && kind) {
         this.refusals.publish({

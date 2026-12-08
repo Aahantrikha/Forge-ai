@@ -7,8 +7,10 @@ import { toUiError, type UiError } from '../../app/view-models/errors'
 import { formatDuration, formatTimestamp, profileRef, shortHash } from '../../app/view-models/format'
 import {
   assignmentState,
+  createProfileVersionLoader,
   executionStartNotice,
   planActions,
+  policyDraftForWorkflow,
   policyToForm,
   validatePolicyForm,
   validateReason,
@@ -232,6 +234,7 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
       </Section>
 
       <PolicySection
+        key={model.workflow.id}
         workflowId={model.workflow.id}
         profiles={profiles.data ?? []}
         canAssign={actions.canEditAssignments}
@@ -400,6 +403,12 @@ function AssignmentPanel({
   const [rationale, setRationale] = useState('')
   const [revoking, setRevoking] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const [versionLoader] = useState(() => createProfileVersionLoader(
+    (id) => forgeClient.profileVersions(id),
+    setVersions,
+    (error) => action.setError(toUiError(error))
+  ))
+  useEffect(() => () => versionLoader.cancel(), [versionLoader])
 
   const suggest = () =>
     void action.run('suggest', async () => {
@@ -410,11 +419,8 @@ function AssignmentPanel({
     setProfileId(id)
     setVersion('')
     setVersions(null)
-    if (!id) return
-    forgeClient.profileVersions(id).then(
-      (list) => setVersions(list),
-      (error: unknown) => action.setError(toUiError(error))
-    )
+    action.setError(null)
+    versionLoader.select(id)
   }
 
   const accept = (candidate: AssignmentCandidate) =>
@@ -553,7 +559,9 @@ function PolicySection({
 }) {
   const policy = useAsyncData(() => forgeClient.getPolicy(workflowId), `policy:${workflowId}`, [`policy:${workflowId}`, 'policy:global'])
   const action = useAction()
-  const [form, setForm] = useState<PolicyFormState | null>(null)
+  const [draft, setDraft] = useState<{ workflowId: string; form: PolicyFormState } | null>(null)
+  const form = policyDraftForWorkflow(workflowId, draft)
+  const setForm = (next: PolicyFormState | null) => setDraft(next ? { workflowId, form: next } : null)
   const [formError, setFormError] = useState<string | null>(null)
   const [result, setResult] = useState<AutoAssignResult | null>(null)
   const current = form ?? (policy.data ? policyToForm(policy.data) : null)
