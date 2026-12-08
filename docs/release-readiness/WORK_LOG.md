@@ -16,6 +16,13 @@
 - Persistent SQLite events/messages/history, artifact files, and OpenCode cache lack an app-level retention/quota policy. Worktree cleanup safely preserves dirty/unmerged content; this must remain protected. DB cascades can orphan physical artifact files, so cleanup requires a coordinated resumable design.
 - No install, rebuild, cache purge, or data deletion was performed. The owner said they will restore and close the minimized QA app; verify its process exit before the next in-place package build.
 
+## 2026-12-08 — Trim package test files
+
+- QA independently identified 199 dependency test/spec entries in the package ASAR. Added electron-builder globs to exclude nested `test`, `tests`, and `__tests__` directories plus `*.test.*` / `*.spec.*` dependency files. Electron-builder v26 docs confirm these `files` globs apply in the app directory, including dependency contents; runtime/build output trees are separately included.
+- Rebuilt once in place after the QA app was closed. Build passed; ASAR now has 650 entries and no test/spec matches. Five important packaged outputs (HTML, renderer CSS/JS, main, preload) still byte-match the build outputs. ASAR size fell 14.25%; setup fell 251,232 bytes. No second install.
+- New ASAR/setup/app SHA-256: `071CB5938F8D465DCA18B951742C31BF60A6AA8AC109CECA6C03A24CF724FBBC`, `3CD8C4CB24F25A0D0A67734585BFBF268269EFAC4D58E3E5AFC8044D79C437AA`, `F15D19214BF240A8D053F6F772CB94B575F7F4266372BD0A029E5F814961B6DF`. Forge artifacts remain unsigned; static Security/QA reviews are pending. No app launch/install has occurred for the trimmed build.
+- Independent Security and QA both passed the scoped static review. No runtime launch or install was included; exact-source lifecycle and client workflow acceptance remain open.
+
 ## 2026-12-08 — Exact-source acceptance attempt and cross-platform handoff
 
 - On workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`, the exact-source unpacked candidate was opened from `release/0.1.0/win-unpacked/Forge AI.exe` with the disposable QA profile. No installation was performed. The user approved one isolated writer → dependent verifier run; the plan and current task assignments were approved in-app.

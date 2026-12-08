@@ -10,6 +10,17 @@
 | Typecheck / lint / diff check | Passed | `npx tsc --noEmit`, `npm run lint`, `git diff --check`. |
 | Exact-source package | Open | Existing setup/ASAR hashes predate this fix; no rebuild/install occurred. |
 
+## Size-optimized package — 2026-12-08
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Build | Passed | In-place `npm run build`; no install. Two non-fatal Zod Rollup annotation warnings. |
+| ASAR contents and size | Passed scoped Security/QA review | 650 entries; zero dependency test/spec paths; 10,645,552 bytes, down 1,769,337 bytes (14.25%) from the prior candidate. |
+| Source-to-ASAR linkage | Passed scoped QA review | `dist/index.html`, renderer CSS/JS, `dist-electron/main.js`, and `preload.mjs` byte-match build outputs. |
+| Artifacts | SHA-256 captured | ASAR `071CB5938F8D465DCA18B951742C31BF60A6AA8AC109CECA6C03A24CF724FBBC`; setup `3CD8C4CB24F25A0D0A67734585BFBF268269EFAC4D58E3E5AFC8044D79C437AA`; app exe `F15D19214BF240A8D053F6F772CB94B575F7F4266372BD0A029E5F814961B6DF`. |
+| Signatures | NotSigned | Forge app and setup unsigned; bundled OpenCode binary is signed. |
+| Runtime, lifecycle, client acceptance | Open | Candidate has not been launched or installed. Prior workflow hit free-model quota; verifier remained pending. |
+
 ## Exact-source candidate — 2026-12-08, commit `16741643ad8c30a7395b13828c04f1ea12a49439`
 
 | Gate | Result | Evidence / limit |

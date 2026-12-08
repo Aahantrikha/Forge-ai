@@ -15,7 +15,10 @@
   "files": [
     "package.json",
     "dist",
-    "dist-electron"
+    "dist-electron",
+    "!**/node_modules/**/{test,tests,__tests__}/**",
+    "!**/node_modules/**/*.test.*",
+    "!**/node_modules/**/*.spec.*"
   ],
   "mac": {
     "target": [
