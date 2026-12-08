@@ -101,6 +101,7 @@ export const ExecutionRecordSchema = z.object({
   approvalId: ApprovalIdSchema.nullable().optional(),
   kind: ExecutionKindSchema,
   command: z.string(),
+  submittedCommand: z.string().nullable(),
   workingDirectory: z.string(),
   status: ExecutionStatusSchema,
   exitCode: z.number().int().nullable(),

@@ -544,12 +544,12 @@ export class VerificationService {
     const workerCommands = this.repos.executions.listByWorkflow(subject.workflowId)
       .filter((record) => record.agentId === subject.implementerAgentId && record.taskId === task.id)
     if (workerCommands.length > 20) throw new ForgeErrorImpl('CONFLICT', 'Worker command evidence exceeds the review bound.')
-    const safeCommand = (display: string): string => {
-      // Only the complete, exact display of the known local acceptance
-      // command is exposed. Hash every other display, including path/suffix
-      // lookalikes and commands whose arguments may contain private data.
-      if (display === 'node check.cjs') return display
-      return `sha256:${createHash('sha256').update(display).digest('hex')}`
+    const safeCommand = (submitted: string | null, canonical: string): string => {
+      // The submitted form was validated by CommandPolicy before persistence.
+      // Legacy rows have no submitted form; never infer it from a resolved
+      // executable path or a suffix match.
+      if (submitted === 'node check.cjs') return submitted
+      return `sha256:${createHash('sha256').update(canonical).digest('hex')}`
     }
     return {
       assignmentId: assignment.id,
@@ -564,7 +564,7 @@ export class VerificationService {
       toolCalls: [...calls.values()].map((call) => ({ ...call, path: call.path ? scrubText(call.path, 1_024) : null })),
       workerCommands: workerCommands.map((record) => ({
         status: record.status, exitCode: record.exitCode,
-        approvalRecorded: Boolean(record.approvalId), command: safeCommand(record.command),
+        approvalRecorded: Boolean(record.approvalId), command: safeCommand(record.submittedCommand, record.command),
       })),
       workflowStatus: this.repos.workflows.getById(subject.workflowId)?.status ?? 'unknown',
       forgePublishOperationAvailable: false,

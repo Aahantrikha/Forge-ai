@@ -458,8 +458,8 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       const original = executions.listByWorkflow.bind(executions)
       vi.spyOn(executions, 'listByWorkflow').mockImplementation(workflowId => [
         ...original(workflowId),
-        { agentId: prepared.subject.implementerAgentId, taskId: prepared.task.id, command: spoof, status: 'completed', exitCode: 0, approvalId: 'test' } as ReturnType<typeof original>[number],
-        { agentId: prepared.subject.implementerAgentId, taskId: prepared.task.id, command: 'node check.cjs', status: 'completed', exitCode: 0, approvalId: 'test' } as ReturnType<typeof original>[number],
+        { agentId: prepared.subject.implementerAgentId, taskId: prepared.task.id, command: 'C:\\trusted\\node.exe check.cjs', submittedCommand: spoof, status: 'completed', exitCode: 0, approvalId: 'test' } as ReturnType<typeof original>[number],
+        { agentId: prepared.subject.implementerAgentId, taskId: prepared.task.id, command: 'C:\\trusted\\node.exe check.cjs', submittedCommand: 'node check.cjs', status: 'completed', exitCode: 0, approvalId: 'test' } as ReturnType<typeof original>[number],
       ])
       const outcome = await f.verification.verifyTask(prepared.subject)
       expect(outcome.passed).toBe(true)
@@ -468,7 +468,59 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(evidence[0].command).toMatch(/^sha256:[a-f0-9]{64}$/)
       expect(evidence[0].command).not.toContain('node check.cjs')
       expect(evidence[1].command).toBe('node check.cjs')
-      expect(buildReviewPrompt(f.reviewer.requests[0])).toContain('only when the complete recorded display exactly matches')
+      expect(buildReviewPrompt(f.reviewer.requests[0])).toContain('policy-validated submitted command exactly matches')
+    })
+  }, 60_000)
+
+  it('records the validated worker request alongside the canonical command used by the real process', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({
+        fileOwnership: ['src/**', 'check.cjs'],
+        files: { 'src/a.js': '1\n', 'check.cjs': 'process.stdout.write("worker check passed")\n' },
+      })
+      const worker = f.context.repositories.agents.create({
+        id: prepared.subject.implementerAgentId, workflowId: f.workflow.id,
+        role: 'backend', systemInstructions: 'Fixture worker',
+        modelConfig: { providerId: 'opencode', modelId: 'fake/worker' },
+        worktreeId: prepared.worktree.id, assignedTaskId: prepared.task.id,
+        availableTools: ['execute_command'],
+        filesystemPermissions: { roots: [prepared.worktree.path], writableOwnership: [] },
+        workingDirectory: prepared.worktree.path,
+      })
+      const runWorker = async (executable: string) => {
+        const request = {
+          workflowId: f.workflow.id, taskId: prepared.task.id, agentId: worker.id,
+          worktreeId: prepared.worktree.id, kind: 'command' as const,
+          tool: 'execute_command' as const,
+          command: { executable, args: ['check.cjs'], cwd: prepared.worktree.path },
+        }
+        let approvalId = ''
+        try {
+          await f.execution.execute(request)
+        } catch (error) {
+          approvalId = String((error as { details?: { approvalId?: string } }).details?.approvalId ?? '')
+        }
+        expect(approvalId).not.toBe('')
+        const pending = f.context.repositories.approvals.getById(approvalId)!
+        expect(f.approvals.decide(approvalId, 'approved', 'user', null, pending.actionPayloadHash)?.status).toBe('approved')
+        const view = await f.execution.execute({ ...request, approvalId })
+        expect(view).toMatchObject({ status: 'completed', exitCode: 0 })
+        return f.context.repositories.executions.getById(view.id)!
+      }
+      const bare = await runWorker('node')
+      const absolute = await runWorker(process.execPath)
+      expect(bare.submittedCommand).toBe('node check.cjs')
+      expect(absolute.submittedCommand).not.toBe('node check.cjs')
+      for (const record of [bare, absolute]) {
+        expect(path.isAbsolute(record.command.replace(/^"/, '').split(/"? check\.cjs$/)[0])).toBe(true)
+      }
+      expect(bare.command).not.toBe(bare.submittedCommand)
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome.passed).toBe(true)
+      const commands = f.reviewer.requests[0].provenance!.workerCommands.map(entry => entry.command)
+      expect(commands).toContain('node check.cjs')
+      expect(commands.filter(command => /^sha256:[a-f0-9]{64}$/.test(command))).toHaveLength(1)
     })
   }, 60_000)
 })
