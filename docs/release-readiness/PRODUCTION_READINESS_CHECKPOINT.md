@@ -1,5 +1,13 @@
 # Forge AI Production Readiness Checkpoint
 
+## Resume here — 2026-12-08, integrated recovery and one-install plan
+
+- Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed at application-source commit `38fc4ad`. Product `main` is untouched. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`. The owner approved the exact disposable writer → verifier workflow with only `node check.cjs`; merge and publication remain unapproved.
+- Frontend commits `1bad6d7` and `0600f59` bind assignment-policy drafts to a workflow and discard stale profile-version responses. Backend commits `b12d0c8`, `a009a26`, and `38fc4ad` fail closed on interrupted/partially executed verification, require native-confirmed retry, and persist the policy-validated submitted worker command separately from its canonical executable. Existing execution rows keep a null submitted command and cannot receive an inferred exact-command marker.
+- Independent Security signed off on those backend paths after 57/57 focused tests. Independent QA signed off on combined delivery source after 64/64 focused tests. Root ran `npx tsc --noEmit`, `npm run lint`, and `git diff --check`; all passed. The exact-source serial Vitest suite is running with `npx vitest run --maxWorkers=1 --no-file-parallelism`; log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-exact-38fc4ad-20261208/full-suite.log`. Do not claim a full-suite pass before its exit code is captured.
+- Storage-conscious release sequence: finish the running suite, build final source once, create one disposable QA package and perform at most one final QA installation for the installed acceptance gate. Do not rerun the full fresh/upgrade/uninstall lifecycle or install the default identity over any user app. The old unpacked `forge-qa-830df7d4` UI is a pre-fix candidate and must be closed cleanly before packaging. C: free space was about 4.0 GB during this checkpoint; monitor it before package steps.
+- After the final package: run the already approved exact writer → dependent verifier workflow on the isolated demo, verify five bytes `HELLO`, inherited commit, command records, review/diff/report, responsive UI and unchanged demo `main`; do not approve merge. Obtain final artifact and installed-app QA/Security/Client acceptance. Unsigned distribution still needs the owner's signing/internal-evaluation decision. Production readiness is **NOT YET VERIFIED**.
+
 ## Resume here — 2026-12-08, current candidate and storage-conscious acceptance
 
 - Delivery branch `forge/business-owner-delivery-2026-11-29` is at `7f7bf05` and pushed to GitHub. Product `main` remains untouched. Preserve the untracked `.test-temp/` and `acceptance-profile-20261201/` directories.
