@@ -1,5 +1,17 @@
 # Release test matrix
 
+## Current in-progress fix — 2026-12-08
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Prior exact-source serial suite | Passed on earlier source only | 102 files passed; 1,292 tests passed, 20 skipped. Log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-exact-38fc4ad-20261208/full-suite.log`. This does **not** cover the current uncommitted audit diff. |
+| One installed disposable workflow | Failed end-to-end; retain evidence | Writer wrote exact five-byte `HELLO`; dependent verifier inherited commit and `node check.cjs` passed. Independent review failed; workflow is blocked, verifier is `failed/review_not_met`, with no integration run/merge approval. Demo `main` unchanged. See `PROJECT_HANDOFF.md`. |
+| Command request provenance fix | Focused/source review passed; full release gates open | Stores no command text or hash; uses the approval ID already bound to exact command/scope, a display-allowlisted literal label, matching worker execution approval ID, and Forge-computed retry boolean. Legacy command audit without approval ID fails closed. Focused regressions 5/5, TypeScript, lint, diff check, Backend and Security scoped reviews passed. Full serial suite/build/installed workflow not rerun for this diff. |
+| Client UI/close evidence | Open | No saved screenshot/responsiveness sample for Task Detail, Integration or Delivery Report; clean app shutdown not confirmed. Reuse the one installed QA app and profile; no reinstall. |
+| Current-source package/install | Not run for this patch | Existing unsigned package predates the current diff. Owner requested no repeated installs. Keep this gate open until source passes and any needed new UI action is separately authorized; never claim current-source install linkage. |
+
+Current delivery branch HEAD before the in-progress source/docs edits: `711c283`. Product `main` remains untouched. Current free disk space must be checked before further artifact-producing work.
+
 ## Current candidate — 2026-12-08, branch `forge/business-owner-delivery-2026-11-29`
 
 | Gate | Result | Evidence / limit |

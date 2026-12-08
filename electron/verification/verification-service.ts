@@ -518,22 +518,43 @@ export class VerificationService {
     const effective = computeEffectivePermissions(assignment.profileSnapshot.profile, task)
     const events = this.repos.events.listToolAudit(subject.workflowId, task.id, attempt.id)
     if (events.length > 400) throw new ForgeErrorImpl('CONFLICT', 'Tool audit exceeds the review evidence bound.')
-    const calls = new Map<string, { tool: ReviewProvenanceEvidence['toolCalls'][number]['tool']; status: 'completed' | 'failed' | 'incomplete'; path: string | null }>()
+    const calls = new Map<string, ReviewProvenanceEvidence['toolCalls'][number]>()
     for (const event of events) {
       if (event.agentId !== subject.implementerAgentId) throw new ForgeErrorImpl('CONFLICT', 'Tool audit agent does not match the implementer.')
       const { callId, tool, status, path } = event.payload
+      const commandLabel = event.payload.commandLabel ?? null
+      const approvalId = event.payload.approvalId ?? null
+      const failureCode = event.payload.failureCode ?? null
+      if (tool === 'run_command' && !Object.prototype.hasOwnProperty.call(event.payload, 'approvalId')) {
+        throw new ForgeErrorImpl('CONFLICT', 'Legacy command audit lacks an approval ID; this task attempt must be retried for independent review.')
+      }
       if (typeof callId !== 'string' || (tool !== 'write_file' && tool !== 'edit_file' && tool !== 'run_command') ||
           (status !== 'started' && status !== 'completed' && status !== 'failed') ||
-          (path !== null && typeof path !== 'string')) throw new ForgeErrorImpl('CONFLICT', 'Tool audit record is malformed.')
+          (path !== null && typeof path !== 'string') ||
+          (commandLabel !== null && commandLabel !== 'node check.cjs') ||
+          (approvalId !== null && (typeof approvalId !== 'string' || approvalId.length > 128)) ||
+          (failureCode !== null && (typeof failureCode !== 'string' || failureCode.length > 64)) ||
+          (tool === 'run_command' && ((status === 'started' && failureCode !== null) || (status === 'completed' && !approvalId))) ||
+          (tool === 'run_command' && status === 'failed' && failureCode === 'APPROVAL_REQUIRED' && !approvalId) ||
+          (tool !== 'run_command' && (commandLabel !== null || approvalId !== null || failureCode !== null))) {
+        throw new ForgeErrorImpl('CONFLICT', 'Tool audit record is malformed.')
+      }
       if (status === 'started') {
         if (calls.has(callId)) throw new ForgeErrorImpl('CONFLICT', 'Duplicate tool audit start.')
-        calls.set(callId, { tool, status: 'incomplete', path })
+        calls.set(callId, {
+          tool, status: 'incomplete', path, command: commandLabel,
+          approvalId, failureCode: null, approvalRetryMatched: false,
+        })
       } else {
         const prior = calls.get(callId)
-        if (!prior || prior.status !== 'incomplete' || prior.tool !== tool || prior.path !== path) {
+        const approvalRequestIssued = status === 'failed' && failureCode === 'APPROVAL_REQUIRED' && approvalId !== null
+        if (!prior || prior.status !== 'incomplete' || prior.tool !== tool || prior.path !== path || prior.command !== commandLabel ||
+            (!approvalRequestIssued && prior.approvalId !== approvalId)) {
           throw new ForgeErrorImpl('CONFLICT', 'Tool audit terminal record lacks a matching start.')
         }
         prior.status = status
+        prior.approvalId = approvalId
+        prior.failureCode = failureCode
       }
     }
     if ([...calls.values()].some((call) => call.status === 'incomplete')) {
@@ -544,12 +565,27 @@ export class VerificationService {
     const workerCommands = this.repos.executions.listByWorkflow(subject.workflowId)
       .filter((record) => record.agentId === subject.implementerAgentId && record.taskId === task.id)
     if (workerCommands.length > 20) throw new ForgeErrorImpl('CONFLICT', 'Worker command evidence exceeds the review bound.')
-    const safeCommand = (submitted: string | null, canonical: string): string => {
+    const approvedRetryIds = new Set<string>()
+    for (const request of calls.values()) {
+      if (request.tool !== 'run_command' || request.status !== 'failed' || request.failureCode !== 'APPROVAL_REQUIRED' || !request.approvalId) continue
+      const requests = [...calls.values()].filter((call) => call.tool === 'run_command' && call.status === 'failed' &&
+        call.failureCode === 'APPROVAL_REQUIRED' && call.approvalId === request.approvalId)
+      const retries = [...calls.values()].filter((call) => call.tool === 'run_command' && call.status === 'completed' &&
+        call.approvalId === request.approvalId && call.command === request.command)
+      const executions = workerCommands.filter((record) => record.approvalId === request.approvalId && record.status === 'completed' && record.exitCode === 0)
+      if (requests.length === 1 && retries.length === 1 && executions.length === 1) approvedRetryIds.add(request.approvalId)
+    }
+    const approvalRetryMatched = (call: ReviewProvenanceEvidence['toolCalls'][number]) => Boolean(
+      call.approvalId && approvedRetryIds.has(call.approvalId) &&
+      ((call.status === 'failed' && call.failureCode === 'APPROVAL_REQUIRED') ||
+        (call.status === 'completed' && call.failureCode === null))
+    )
+    const safeCommand = (submitted: string | null): string => {
       // The submitted form was validated by CommandPolicy before persistence.
-      // Legacy rows have no submitted form; never infer it from a resolved
-      // executable path or a suffix match.
+      // Never disclose or hash other arguments into reviewer-visible evidence;
+      // legacy rows have no submitted form and stay opaque.
       if (submitted === 'node check.cjs') return submitted
-      return `sha256:${createHash('sha256').update(canonical).digest('hex')}`
+      return 'command details withheld'
     }
     return {
       assignmentId: assignment.id,
@@ -561,10 +597,14 @@ export class VerificationService {
       taskOwnership: task.fileOwnership.map((glob) => scrubText(glob, 200)),
       profileWritableGlobs: profile.filesystem.writableGlobs.map((glob) => scrubText(glob, 200)),
       toolAuditObserved: events.length > 0,
-      toolCalls: [...calls.values()].map((call) => ({ ...call, path: call.path ? scrubText(call.path, 1_024) : null })),
+      toolCalls: [...calls.values()].map((call) => ({
+        ...call, path: call.path ? scrubText(call.path, 1_024) : null,
+        approvalRetryMatched: approvalRetryMatched(call),
+      })),
       workerCommands: workerCommands.map((record) => ({
         status: record.status, exitCode: record.exitCode,
-        approvalRecorded: Boolean(record.approvalId), command: safeCommand(record.submittedCommand, record.command),
+        approvalRecorded: Boolean(record.approvalId), approvalId: record.approvalId ?? null,
+        command: safeCommand(record.submittedCommand),
       })),
       workflowStatus: this.repos.workflows.getById(subject.workflowId)?.status ?? 'unknown',
       forgePublishOperationAvailable: false,

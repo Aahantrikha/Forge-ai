@@ -1,5 +1,13 @@
 # Release engineering work log
 
+## 2026-12-08 — Installed acceptance audit and cross-platform handoff
+
+- The one random-identity installed QA run reached the dependent verifier. Writer commit `86c6f241c5fa3935b498ec55acb62ce887adcda6` added only `docs/hello.md` with exact bytes `HELLO`; verifier inherited the commit, changed no files, and `node check.cjs` passed. Independent review failed; persisted workflow is blocked, verifier is `failed/review_not_met`, and there is no integration run or merge approval. Demo `main` remained unchanged. QA, Security, and Client audits found no unauthorized process or merge. Client acceptance remains HOLD; see [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md).
+- Root traced the gap to attempt-bound tool audit events omitting `run_command` request detail/correlation. Backend and Security independently reviewed the source fix. Security found failed-write metadata scope, command disclosure through hashes, and missing execution approval-ID binding; root corrected these and added regressions. The final design stores no command text/hash and correlates with the existing single-use approval ID bound to the exact command. Legacy rows without approval IDs fail closed with retry guidance. Focused tests 5/5, typecheck, lint and diff check passed; Backend and Security scoped reviews passed. Full suite/package/installed acceptance remain open.
+- Added `PROJECT_HANDOFF.md` in release-readiness docs for cross-platform KT, fixed engineering roles, storage limits, exact release boundary, next actions, and a ready-to-copy continuation prompt. Updated status/checkpoint/issues/test matrix to replace stale “UI pending” state with the actual blocked run.
+- Owner explicitly authorized pushing current work to the GitHub delivery branch. Product `main`, merge, publication, and signing remain unapproved.
+- No new app build/install was started. User-owned/untracked QA artifacts were preserved. Latest free-space check was about 4.9 GB before current test attempts.
+
 ## 2026-11-29 — Resume continuous delivery
 
 - Started from candidate branch `forge/business-owner-delivery-2026-11-29`, commit `cab05be`; base candidate `7cb8ac5` is an 11-commit descendant of `main`.

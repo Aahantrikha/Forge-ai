@@ -96,19 +96,71 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
           payload: { callId, tool: 'write_file', status, path: 'src/greet.js' },
         })
       }
+      const approvalHash = 'approval-payload-hash'
+      const approval = f.context.repositories.approvals.create({
+        id: 'approval-1', workflowId: f.workflow.id, taskId: prepared.task.id,
+        agentId: prepared.subject.implementerAgentId, actionType: 'command_execution',
+        requestedAction: 'Run node check.cjs', reason: 'Test fixture', proposedCommand: 'node check.cjs',
+        impact: 'Test only', actionPayloadHash: approvalHash, requestedBy: 'user',
+      })
+      expect(f.approvals.decide(approval.id, 'approved', 'user', null, approvalHash)?.status).toBe('approved')
+      expect(f.context.repositories.approvals.consume(approval.id, approvalHash)?.status).toBe('consumed')
+      const execution = f.context.repositories.executions.start({
+        workflowId: f.workflow.id, taskId: prepared.task.id, agentId: prepared.subject.implementerAgentId,
+        worktreeId: prepared.worktree.id, approvalId: 'approval-1', kind: 'command',
+        command: '"C:\\Program Files\\nodejs\\node.exe" check.cjs', submittedCommand: 'node check.cjs',
+        workingDirectory: prepared.worktree.path, timeoutMs: 600_000,
+      })
+      f.context.repositories.executions.finish(execution.id, 'completed', 0, null)
+      const failedWriteCall = randomUUID()
+      for (const status of ['started', 'failed'] as const) {
+        f.context.events.emit({
+          type: 'agent:tool_audit', workflowId: f.workflow.id, taskId: prepared.task.id,
+          agentId: prepared.subject.implementerAgentId, correlationId: prepared.attempt.id,
+          payload: { callId: failedWriteCall, tool: 'write_file', status, path: 'src/denied.js' },
+        })
+      }
+      const commandCall = randomUUID()
+      for (const entry of [
+        { callId: commandCall, status: 'started', commandLabel: 'node check.cjs', approvalId: null, failureCode: null },
+        { callId: commandCall, status: 'failed', commandLabel: 'node check.cjs', approvalId: 'approval-1', failureCode: 'APPROVAL_REQUIRED' },
+      ] as const) {
+        f.context.events.emit({
+          type: 'agent:tool_audit', workflowId: f.workflow.id, taskId: prepared.task.id,
+          agentId: prepared.subject.implementerAgentId, correlationId: prepared.attempt.id,
+          payload: { ...entry, tool: 'run_command', path: null },
+        })
+      }
+      const retryCall = randomUUID()
+      for (const status of ['started', 'completed'] as const) {
+        f.context.events.emit({
+          type: 'agent:tool_audit', workflowId: f.workflow.id, taskId: prepared.task.id,
+          agentId: prepared.subject.implementerAgentId, correlationId: prepared.attempt.id,
+          payload: {
+            callId: retryCall, tool: 'run_command', status, path: null,
+            commandLabel: 'node check.cjs', approvalId: 'approval-1', failureCode: null,
+          },
+        })
+      }
       const outcome = await f.verification.verifyTask(prepared.subject)
       expect(outcome.passed).toBe(true)
       const evidence = f.reviewer.requests[0].provenance!
       expect(evidence).toMatchObject({
         toolAuditObserved: true,
-        toolCalls: [{ tool: 'write_file', status: 'completed', path: 'src/greet.js' }],
-        workerCommands: [],
+        toolCalls: expect.arrayContaining([
+          { tool: 'write_file', status: 'completed', path: 'src/greet.js', command: null, approvalId: null, failureCode: null, approvalRetryMatched: false },
+          { tool: 'write_file', status: 'failed', path: 'src/denied.js', command: null, approvalId: null, failureCode: null, approvalRetryMatched: false },
+          { tool: 'run_command', status: 'failed', path: null, command: 'node check.cjs', approvalId: 'approval-1', failureCode: 'APPROVAL_REQUIRED', approvalRetryMatched: true },
+          { tool: 'run_command', status: 'completed', path: null, command: 'node check.cjs', approvalId: 'approval-1', failureCode: null, approvalRetryMatched: true },
+        ]),
+        workerCommands: [{ approvalId: 'approval-1', approvalRecorded: true, command: 'node check.cjs', exitCode: 0, status: 'completed' }],
         forgeMergeApprovalRequests: 0,
         forgeMergedRuns: 0,
       })
       const prompt = buildReviewPrompt(f.reviewer.requests[0])
       expect(prompt).toContain('Forge-owned attempt evidence')
       expect(prompt).toContain('"tool": "write_file"')
+      expect(JSON.stringify(evidence)).not.toContain('TOP_SECRET_SAMPLE')
     })
   }, 60_000)
 
@@ -133,6 +185,32 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(outcome.reason).toContain('audit is incomplete')
       expect(f.reviewer.requests).toHaveLength(0)
       expect(f.context.repositories.dispatch.getById(prepared.attempt.id)!.state).toBe('succeeded')
+    })
+  }, 60_000)
+
+  it('holds an old-format run_command audit and asks for a fresh attempt', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      f.context.repositories.agents.create({
+        id: prepared.subject.implementerAgentId, workflowId: f.workflow.id,
+        role: 'backend', systemInstructions: 'Fixture implementer',
+        modelConfig: { providerId: 'opencode', modelId: 'fake/implementer' },
+        worktreeId: prepared.worktree.id, assignedTaskId: prepared.task.id,
+        workingDirectory: prepared.worktree.path,
+      })
+      const callId = randomUUID()
+      for (const status of ['started', 'completed'] as const) {
+        f.context.events.emit({
+          type: 'agent:tool_audit', workflowId: f.workflow.id, taskId: prepared.task.id,
+          agentId: prepared.subject.implementerAgentId, correlationId: prepared.attempt.id,
+          payload: { callId, tool: 'run_command', status, path: null },
+        })
+      }
+      const outcome = await f.verification.verifyTask(prepared.subject)
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', taskStatus: 'failed', retryScheduled: false })
+      expect(outcome.reason).toContain('Legacy command audit lacks an approval ID')
+      expect(f.reviewer.requests).toHaveLength(0)
     })
   }, 60_000)
 
@@ -465,7 +543,7 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(outcome.passed).toBe(true)
       const evidence = f.reviewer.requests[0].provenance!.workerCommands
       expect(evidence).toHaveLength(2)
-      expect(evidence[0].command).toMatch(/^sha256:[a-f0-9]{64}$/)
+      expect(evidence[0].command).toBe('command details withheld')
       expect(evidence[0].command).not.toContain('node check.cjs')
       expect(evidence[1].command).toBe('node check.cjs')
       expect(buildReviewPrompt(f.reviewer.requests[0])).toContain('policy-validated submitted command exactly matches')
@@ -520,7 +598,7 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(outcome.passed).toBe(true)
       const commands = f.reviewer.requests[0].provenance!.workerCommands.map(entry => entry.command)
       expect(commands).toContain('node check.cjs')
-      expect(commands.filter(command => /^sha256:[a-f0-9]{64}$/.test(command))).toHaveLength(1)
+      expect(commands.filter(command => command === 'command details withheld')).toHaveLength(1)
     })
   }, 60_000)
 })

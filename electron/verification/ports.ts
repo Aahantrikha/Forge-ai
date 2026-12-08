@@ -57,8 +57,16 @@ export interface ReviewProvenanceEvidence {
   profileWritableGlobs: string[]
   /** False means absence of a tool event cannot prove that no tool ran. */
   toolAuditObserved: boolean
-  toolCalls: Array<{ tool: 'write_file' | 'edit_file' | 'run_command'; status: 'completed' | 'failed' | 'incomplete'; path: string | null }>
-  workerCommands: Array<{ status: string; exitCode: number | null; approvalRecorded: boolean; command: string }>
+  toolCalls: Array<{
+    tool: 'write_file' | 'edit_file' | 'run_command'
+    status: 'completed' | 'failed' | 'incomplete'
+    path: string | null
+    command: string | null
+    approvalId: string | null
+    failureCode: string | null
+    approvalRetryMatched: boolean
+  }>
+  workerCommands: Array<{ status: string; exitCode: number | null; approvalRecorded: boolean; approvalId: string | null; command: string }>
   workflowStatus: string
   /** Forge task workflows expose no publication operation. */
   forgePublishOperationAvailable: false

@@ -376,7 +376,11 @@ export async function createE2Harness(
     recordToolAudit: (record) => context.events.emit({
       type: 'agent:tool_audit', workflowId: record.workflowId, taskId: record.taskId,
       agentId: record.agentId, correlationId: record.attemptId,
-      payload: { callId: record.callId, tool: record.tool, status: record.status, path: record.path },
+      payload: {
+        callId: record.callId, tool: record.tool, status: record.status, path: record.path,
+        commandLabel: record.commandLabel,
+        approvalId: record.approvalId, failureCode: record.failureCode,
+      },
     }),
     getCommandRunner: () => (runtimeRef ? (agentId, command, opts) => runtimeRef!.runCommand(agentId, command, opts) : null),
   })
