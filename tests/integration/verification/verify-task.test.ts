@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { buildReviewPrompt } from '../../../electron/verification/reviewer'
+import { WorkflowControlService } from '../../../electron/orchestration/workflow-control-service'
 import { CHECK_COMMAND, git, independentDiffHash, metResponse, withFixture } from './fixture'
 
 // Built at runtime so no secret-shaped literal sits in the source file.
@@ -368,6 +369,15 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       const profile = f.approveProfile()
       const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
       const repo = f.context.repositories.verification
+      // A stale passed row for the same attempt must not hide a later
+      // profile-bound run if the task ledger is still in review.
+      const prior = repo.startRun({
+        workflowId: f.workflow.id, taskId: prepared.task.id, attemptId: prepared.attempt.id,
+        integrationRunId: null, scope: 'task', worktreePath: prepared.worktree.path,
+        baseCommit: f.baseCommit, headCommit: prepared.headCommit,
+        implementerAgentId: prepared.subject.implementerAgentId,
+      })
+      repo.updateRun(prior.id, { status: 'passed' })
       const run = repo.startRun({
         workflowId: f.workflow.id, taskId: prepared.task.id, attemptId: prepared.attempt.id,
         integrationRunId: null, scope: 'task', worktreePath: prepared.worktree.path,
@@ -381,6 +391,45 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(f.context.repositories.tasks.getById(prepared.task.id)).toMatchObject({ status: 'failed' })
       expect(f.context.repositories.dispatch.getById(prepared.attempt.id)).toMatchObject({ failureClass: 'execution_failed' })
       expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+      expect(f.verification.recoverInterrupted()).toEqual([])
+      expect(repo.listRunsByTask(prepared.task.id)).toHaveLength(2)
+
+      let confirmed = false
+      const confirmation = { confirm: vi.fn(async () => confirmed) }
+      const control = new WorkflowControlService({
+        database: f.context.database, repositories: f.context.repositories, events: f.context.events,
+        review: { isApproved: () => false } as never,
+        createPlan: { cancel: vi.fn(), isPlanning: () => false } as never,
+        confirmation,
+      })
+      expect(await control.retryTask(prepared.task.id)).toMatchObject({ retried: false, reason: 'user_declined', task: { status: 'failed' } })
+      expect(confirmation.confirm).toHaveBeenCalledWith(expect.objectContaining({ kind: 'retry_task' }))
+      expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
+      expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
+      confirmed = true
+      expect(await control.retryTask(prepared.task.id)).toMatchObject({ retried: true })
+      expect(f.context.repositories.tasks.getById(prepared.task.id)?.status).toBe('ready')
+      expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
+    })
+  }, 60_000)
+
+  it('recovers a legacy blocked partial command run without replaying it', async () => {
+    await withFixture(async (f) => {
+      const profile = f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
+      const repo = f.context.repositories.verification
+      const run = repo.startRun({
+        workflowId: f.workflow.id, taskId: prepared.task.id, attemptId: prepared.attempt.id,
+        integrationRunId: null, scope: 'task', worktreePath: prepared.worktree.path,
+        baseCommit: f.baseCommit, headCommit: prepared.headCommit,
+        implementerAgentId: prepared.subject.implementerAgentId,
+      })
+      repo.updateRun(run.id, { profileId: profile.id, profileHash: profile.commandsHash, status: 'blocked', failureClass: 'command_failed' })
+      repo.addCheck({ runId: run.id, kind: 'command', name: 'first', status: 'passed', executionId: 'prior-execution' })
+      repo.addCheck({ runId: run.id, kind: 'command', name: 'second', status: 'error', details: { error: 'PERMISSION_DENIED: outside worktree' } })
+      expect(f.verification.recoverInterrupted()).toEqual([run.id])
+      expect(repo.getRun(run.id)).toMatchObject({ status: 'failed', failureClass: 'command_failed' })
+      expect(f.context.repositories.tasks.getById(prepared.task.id)).toMatchObject({ status: 'failed' })
       expect(f.verification.recoverInterrupted()).toEqual([])
       expect(repo.listRunsByTask(prepared.task.id)).toHaveLength(1)
     })
@@ -400,7 +449,7 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
     })
   }, 60_000)
 
-  it('hashes worker command displays including a path-suffix spoof', async () => {
+  it('shows only the exact worker acceptance command and hashes path-suffix spoofs', async () => {
     await withFixture(async (f) => {
       f.approveProfile()
       const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/a.js': '1\n' } })
@@ -410,13 +459,16 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       vi.spyOn(executions, 'listByWorkflow').mockImplementation(workflowId => [
         ...original(workflowId),
         { agentId: prepared.subject.implementerAgentId, taskId: prepared.task.id, command: spoof, status: 'completed', exitCode: 0, approvalId: 'test' } as ReturnType<typeof original>[number],
+        { agentId: prepared.subject.implementerAgentId, taskId: prepared.task.id, command: 'node check.cjs', status: 'completed', exitCode: 0, approvalId: 'test' } as ReturnType<typeof original>[number],
       ])
       const outcome = await f.verification.verifyTask(prepared.subject)
       expect(outcome.passed).toBe(true)
       const evidence = f.reviewer.requests[0].provenance!.workerCommands
-      expect(evidence).toHaveLength(1)
+      expect(evidence).toHaveLength(2)
       expect(evidence[0].command).toMatch(/^sha256:[a-f0-9]{64}$/)
       expect(evidence[0].command).not.toContain('node check.cjs')
+      expect(evidence[1].command).toBe('node check.cjs')
+      expect(buildReviewPrompt(f.reviewer.requests[0])).toContain('only when the complete recorded display exactly matches')
     })
   }, 60_000)
 })

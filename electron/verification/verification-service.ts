@@ -133,8 +133,10 @@ export class VerificationService {
         const attempt = this.repos.dispatch.latestForTask(task.id)
         if (!attempt || attempt.state !== 'succeeded') continue
         const runs = this.repos.verification.listRunsByTask(task.id).filter((run) => run.attemptId === attempt.id)
-        if (runs.length === 0 || runs.some((run) => run.status === 'passed')) continue
-        const latest = runs.reduce((a, b) => b.createdAt >= a.createdAt ? b : a, runs[0])
+        if (runs.length === 0) continue
+        // listRunsByTask orders by created_at then rowid, so this resolves
+        // equal timestamps to the newest inserted run as well.
+        const latest = runs[runs.length - 1]
         const interrupted = latest.status === 'running' && Boolean(latest.profileId)
         const unsafeBlocked = latest.status === 'blocked' && latest.failureClass === 'command_failed' &&
           !isPreExecutionPolicyRefusal(this.repos.verification.listChecks(latest.id))
@@ -543,9 +545,10 @@ export class VerificationService {
       .filter((record) => record.agentId === subject.implementerAgentId && record.taskId === task.id)
     if (workerCommands.length > 20) throw new ForgeErrorImpl('CONFLICT', 'Worker command evidence exceeds the review bound.')
     const safeCommand = (display: string): string => {
-      // A display string is not a trusted structured command. Hash all
-      // worker argv so a path/suffix lookalike cannot be mislabeled as the
-      // exact acceptance command, and private arguments are not disclosed.
+      // Only the complete, exact display of the known local acceptance
+      // command is exposed. Hash every other display, including path/suffix
+      // lookalikes and commands whose arguments may contain private data.
+      if (display === 'node check.cjs') return display
       return `sha256:${createHash('sha256').update(display).digest('hex')}`
     }
     return {
