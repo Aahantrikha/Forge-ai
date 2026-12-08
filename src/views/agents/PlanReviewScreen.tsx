@@ -9,6 +9,7 @@ import {
   assignmentState,
   executionStartNotice,
   planActions,
+  policyDraftForWorkflow,
   policyToForm,
   validatePolicyForm,
   validateReason,
@@ -232,6 +233,7 @@ export function PlanReviewScreen({ nav }: { nav: AgentNav }) {
       </Section>
 
       <PolicySection
+        key={model.workflow.id}
         workflowId={model.workflow.id}
         profiles={profiles.data ?? []}
         canAssign={actions.canEditAssignments}
@@ -553,7 +555,9 @@ function PolicySection({
 }) {
   const policy = useAsyncData(() => forgeClient.getPolicy(workflowId), `policy:${workflowId}`, [`policy:${workflowId}`, 'policy:global'])
   const action = useAction()
-  const [form, setForm] = useState<PolicyFormState | null>(null)
+  const [draft, setDraft] = useState<{ workflowId: string; form: PolicyFormState } | null>(null)
+  const form = policyDraftForWorkflow(workflowId, draft)
+  const setForm = (next: PolicyFormState | null) => setDraft(next ? { workflowId, form: next } : null)
   const [formError, setFormError] = useState<string | null>(null)
   const [result, setResult] = useState<AutoAssignResult | null>(null)
   const current = form ?? (policy.data ? policyToForm(policy.data) : null)

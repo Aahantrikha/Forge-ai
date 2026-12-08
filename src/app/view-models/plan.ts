@@ -156,6 +156,14 @@ export interface PolicyFormState {
   maxAutoAssignmentsPerProfile: string
 }
 
+/** A policy draft belongs only to the workflow where editing began. */
+export function policyDraftForWorkflow(
+  workflowId: string,
+  draft: { workflowId: string; form: PolicyFormState } | null
+): PolicyFormState | null {
+  return draft?.workflowId === workflowId ? draft.form : null
+}
+
 export function policyToForm(policy: AssignmentPolicy): PolicyFormState {
   return {
     mode: policy.mode,

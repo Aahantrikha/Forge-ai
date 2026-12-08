@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mergeActions, mergeExecutionNotice } from '../../../src/app/view-models/merge'
 import { normalizeMerge, type IntegrationView, type MergeView } from '../../../src/app/view-models/contract'
-import { assignmentState, dispatchStatus, executionStartNotice, planActions, policyToForm, validateGoal, validatePolicyForm, validateReason, validateRevokeReason } from '../../../src/app/view-models/plan'
+import { assignmentState, dispatchStatus, executionStartNotice, planActions, policyDraftForWorkflow, policyToForm, validateGoal, validatePolicyForm, validateReason, validateRevokeReason } from '../../../src/app/view-models/plan'
 import type { PlanReadModel, PlanTaskOwnership, Workflow, WorkflowStartExecutionResult, WorkflowStatus } from '../../../src/shared/domain'
 
 const OWNER: PlanTaskOwnership = {
@@ -135,6 +135,13 @@ describe('execution capability and start feedback', () => {
 })
 
 describe('input validation', () => {
+  it('never applies an unsaved assignment policy draft to a different workflow', () => {
+    const edited = { mode: 'manual' as const, allowedProfileIds: ['profile-a'], requireRoleMatch: true, maxAutoAssignmentsPerProfile: '2' }
+    const draft = { workflowId: 'workflow-a', form: edited }
+    expect(policyDraftForWorkflow('workflow-a', draft)).toBe(edited)
+    expect(policyDraftForWorkflow('workflow-b', draft)).toBeNull()
+  })
+
   it('goal: required, max 2000 characters after trimming', () => {
     expect(validateGoal('   ')).toBeTruthy()
     expect(validateGoal('a'.repeat(2000))).toBeNull()
