@@ -1,4 +1,4 @@
-// Run on Windows after building dist and dist-electron:
+// Run on Windows after npm run build has produced the exact candidate package:
 // node tests/packaging/windows-lifecycle.cjs
 // Both installers have a fresh QA identity. No existing Forge install is upgraded.
 const assert = require('node:assert/strict')
@@ -72,9 +72,14 @@ async function main() {
   })
   const versionInstalled = () => JSON.parse(extractFile(knownFile, 'package.json').toString()).version
   const smokeProfile = userData
-  const opencodeSource = path.join(projectDir, 'node_modules', 'opencode-windows-x64-baseline', 'bin', 'opencode.exe')
+  const releaseVersion = require(path.join(projectDir, 'package.json')).version
+  const candidateResources = path.join(projectDir, 'release', releaseVersion, 'win-unpacked', 'resources')
+  const candidateAsar = path.join(candidateResources, 'app.asar')
+  const opencodeSource = path.join(candidateResources, 'opencode', 'opencode.exe')
   assert.ok(fs.existsSync(opencodeSource), 'The bundled OpenCode runtime must exist before lifecycle packaging.')
   const opencodeHash = sha256(opencodeSource)
+  const candidateAsarHash = sha256(candidateAsar)
+  const opencodeSourceRelative = path.relative(projectDir, opencodeSource)
   const lifecycleArtifacts = []
   const currentSidOutput = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
   const currentSid = currentSidOutput.match(/S-1-(?:\d+-)+\d+/)?.[0]
@@ -105,7 +110,7 @@ async function main() {
           artifactName: name + '-setup.exe',
           signExecutable: false,
           extraResources: [{
-            from: 'node_modules/opencode-windows-x64-baseline/bin/opencode.exe',
+            from: opencodeSourceRelative,
             to: 'opencode/opencode.exe',
           }],
         },
@@ -139,6 +144,7 @@ async function main() {
       setupSha256: sha256(setupPath),
       asarSha256: sha256(asarPath),
       opencodeSha256: sha256(packagedOpenCode),
+      defaultCandidateAsarSha256: candidateAsarHash,
     }
     lifecycleArtifacts.push(artifact)
     const stagingDirectory = path.join(output, 'win-unpacked')
