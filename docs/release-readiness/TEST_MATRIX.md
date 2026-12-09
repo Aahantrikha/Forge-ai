@@ -1,4 +1,15 @@
-## Latest continuation — 2026-12-09, implementation revision `68fb6a1`
+## Candidate verification — implementation revision `d733f10`
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| Independent static package QA | Passed | All 608 files in the 650-entry ASAR matched recorded lengths, SHA-256 and block digests. All seven dist/dist-electron outputs matched. The HTML's SVG, JS and CSS references resolved. QA also confirmed the four candidate hashes and signature statuses in the checkpoint. |
+| Windows installer payload | Passed | Read the nested app-64.7z archive from the actual setup in memory. SHA-256 of Forge AI.exe, resources/app.asar and resources/opencode/opencode.exe matched their unpacked counterparts. No installation or disk extraction was needed. |
+| Exact-source serial tests | Running at this checkpoint | The 14-test provider-free pipeline suite passed, including dependency dispatch, verification, integration and report generation. Wait for the whole suite exit and JSON result. |
+| Independent Security and Client release acceptance | Open | The separate current-package Security review stopped on workspace credits. The current UI and real writer/verifier journey still need runtime evidence. |
+
+See the [production readiness checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) for artifact hashes, disposal constraints and release status.
+
+## Historical continuation — 2026-12-09, implementation revision `68fb6a1`
 
 **HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed to origin. Latest app/test-harness implementation is commit `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`; follow-on branch commits update release documentation and evidence only. Product `main` remains unchanged. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
 
