@@ -1,5 +1,7 @@
 # Resume Forge AI on the delivery branch
 
+At the most recent remote check, GitHub `main` pointed to `8d5e93b`, a merge of PR #6 containing earlier delivery work through `885e1a5`. Its Git tree matches that common ancestor. The delivery branch contains later fixes and release evidence. The local `main` pointer on the QA machine still points to `ccecb6a`; verify the live remote before planning integration. No action against remote main was taken during this check.
+
 Read the newest entry in [the production readiness checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) first. The snapshots below describe earlier candidates. The corrected Windows lifecycle passed once on the prior package. Source revision `9a96e7c` subsequently changed task verification, retry, integration and merge eligibility. The existing installer predates those changes.
 
 ### Prompt for the next platform
