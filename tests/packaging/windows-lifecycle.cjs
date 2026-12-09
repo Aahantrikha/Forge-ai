@@ -8,6 +8,7 @@ const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
 const { execFileSync, spawnSync } = require('node:child_process')
 const { build, Platform, Arch } = require('electron-builder')
+const JSON5 = require('json5')
 const { extractFile } = require('@electron/asar')
 const { DatabaseSync } = require('node:sqlite')
 
@@ -80,6 +81,17 @@ async function main() {
   const opencodeHash = sha256(opencodeSource)
   const candidateAsarHash = sha256(candidateAsar)
   const opencodeSourceRelative = path.relative(projectDir, opencodeSource)
+  const lifecycleConfigPath = path.join(root, 'lifecycle-electron-builder.json5')
+  const lifecycleConfig = JSON5.parse(fs.readFileSync(path.join(projectDir, 'electron-builder.json5'), 'utf8'))
+  assert.deepEqual(lifecycleConfig.win.extraResources, [{
+    from: 'node_modules/opencode-windows-x64-baseline/bin/opencode.exe',
+    to: 'opencode/opencode.exe',
+  }], 'Unexpected production OpenCode resource mapping; review the lifecycle config override.')
+  // electron-builder deep-merges arrays. Use a generated base config without
+  // the default extraResource so only the hash-verified candidate binary is
+  // copied into each QA package (the node_modules copy is EBUSY on this host).
+  delete lifecycleConfig.win.extraResources
+  fs.writeFileSync(lifecycleConfigPath, JSON.stringify(lifecycleConfig, null, 2), { flag: 'wx' })
   const lifecycleArtifacts = []
   const currentSidOutput = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
   const currentSid = currentSidOutput.match(/S-1-(?:\d+-)+\d+/)?.[0]
@@ -99,7 +111,7 @@ async function main() {
       projectDir,
       targets: Platform.WINDOWS.createTarget('nsis', Arch.x64),
       config: {
-        extends: path.join(projectDir, 'electron-builder.json5'),
+        extends: lifecycleConfigPath,
         directories: { output },
         appId: id,
         productName: name,
