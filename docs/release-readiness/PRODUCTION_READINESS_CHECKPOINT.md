@@ -1,4 +1,8 @@
-## Release hold — source revision `0d750cc`
+## Release hold — source revision `65ffe0b`
+
+Independent QA found that a saved invalid task could occupy the only available dispatch slot. The scheduler now reconciles ready and review tasks against their policy history before allocating slots. Independent QA reran both one-slot cases and confirmed that the valid sibling dispatches on the same tick. Whole-release acceptance is still open. A serial suite started on earlier source and a Windows package build started on this revision using the existing output directory. Check the completed results before relying on either one.
+
+## Source revision `0d750cc`
 
 Follow-up to independent QA: saved tasks with an older policy violation are refused at dispatch and verification. If startup discovers that Git advanced under a consumed merge approval, Forge records the observed commit and flags invalid eligibility without certifying successful work. Three focused regression cases passed, as did typecheck and scoped lint. The serial suite started before this follow-up and cannot certify this exact revision. Recheck independent QA findings before rebuilding.
 

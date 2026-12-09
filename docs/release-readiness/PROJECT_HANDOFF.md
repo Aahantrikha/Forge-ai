@@ -4,6 +4,8 @@ Read the newest entry in [the production readiness checkpoint](PRODUCTION_READIN
 
 ### Prompt for the next platform
 
+Repository: [Aahantrikha/Forge-ai](https://github.com/Aahantrikha/Forge-ai). GitHub contains source and sanitized release evidence. The QA profiles, package and running test process belong to the Windows machine that produced them. A new host must establish its own verification results. The current UI journey still needs observation. The previous live run exhausted free provider quota during the writer task and used its one-run approval. A new provider attempt or model switch needs owner authorization. The Forge installer is unsigned and the distribution decision remains with the owner. Reuse existing installations where available.
+
 > Resume Forge AI from GitHub branch `forge/business-owner-delivery-2026-11-29`. Read the newest production readiness checkpoint, open issues and this handoff before changing anything. Check local state and branch HEAD against origin. Coordinate the frontend, backend, security and client roles and obtain independent QA evidence. Continue through a verified Windows writer-to-dependent-verifier workflow and final release review. Reuse the existing checkout and package output, preserve QA profiles, and respect provider limits. Push reviewed changes and checkpoints to the delivery branch. Keep merge and publication subject to owner approval.
 
 ## Historical continuation — 2026-12-09, implementation revision `68fb6a1`
