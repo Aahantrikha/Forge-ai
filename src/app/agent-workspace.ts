@@ -1,5 +1,7 @@
 /** Agent Workspace navigation model (tabs inside the "Agents" view). */
 
+import type { ProjectView, Workflow } from '../shared/domain'
+
 export type AgentTab =
   | 'projects'
   | 'plan'
@@ -35,4 +37,22 @@ export interface AgentNav {
   selectWorkflow: (workflowId: string | null, tab?: AgentTab) => void
   selectTask: (taskId: string | null, tab?: AgentTab) => void
   go: (tab: AgentTab) => void
+}
+
+/** Keep a still-valid selection; otherwise choose the most recently used row. */
+export function defaultProjectSelection(
+  projects: readonly Pick<ProjectView, 'id' | 'lastOpenedAt'>[],
+  selectedId: string | null
+): string | null {
+  if (selectedId && projects.some((project) => project.id === selectedId)) return selectedId
+  return [...projects].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)[0]?.id ?? null
+}
+
+/** Keep a still-valid selection; otherwise choose the newest workflow. */
+export function defaultWorkflowSelection(
+  workflows: readonly Pick<Workflow, 'id' | 'createdAt'>[],
+  selectedId: string | null
+): string | null {
+  if (selectedId && workflows.some((workflow) => workflow.id === selectedId)) return selectedId
+  return [...workflows].sort((a, b) => b.createdAt - a.createdAt)[0]?.id ?? null
 }

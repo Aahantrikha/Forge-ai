@@ -1,5 +1,27 @@
 # Release engineering work log
 
+## 2026-12-09 — Exact-source final suite and in-place package
+
+- Final serial Vitest passed: 104 files, 7 skipped; 1,307 passed, 20 skipped; exit 0, 1,112.12 seconds. Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-current-20261208/full-suite-final.log`. Final focused trio passed 20/20; typecheck, lint and diff-check passed.
+- Ran `npm run build` once in the existing release folder. Build/package exit 0; no install or duplicate package copy. ASAR/setup/app SHA-256 and sizes are recorded in STATUS.md and TEST_MATRIX.md. Main/preload/HTML/renderer JS/CSS byte-match. ASAR has 650 entries and no test/spec paths.
+- Setup and app remain unsigned. Independent QA/Security static package reviews passed. The owner approved one read-only launch for this exact hash; Windows kept the window minimized and Computer Use could not restore it, so no screens were inspected. A normal CloseMainWindow request closed the app; child processes drained. Existing disposable SQLite passed integrity/FK checks. No install or workflow retry occurred.
+
+## 2026-12-08 — Read-only candidate launch and closeout
+
+- Opened optimized unpacked `Forge AI.exe` once with the existing disposable profile; no reinstall, workflow retry, provider/model action, or profile edit was performed.
+- Opened the demo workspace. Settings reported context isolation and renderer sandbox enabled, Node integration disabled, and IPC whitelist enforced across 93 channels.
+- The Agent Workspace showed no selected workflow and no project row in its accessibility tree, leaving Task Detail, Integration & Merge, and Delivery Report disabled. Subsequent read-only SQLite inspection found one registered project, two blocked workflows, and four tasks; the UI/database discrepancy is now a release defect to diagnose.
+- Closed the candidate normally with Alt+F4. `Get-Process` found no remaining Forge AI processes. Read-only SQLite `integrity_check` returned `ok`; `foreign_key_check` returned no rows.
+- This is limited launch, Settings, and shutdown evidence. It does not supersede the earlier provider-quota failure, prove a successful verifier, or certify an installed lifecycle. Product `main` and merge/publication state were untouched.
+
+## 2026-12-08 — Storage disclosure and bounded-log proposal
+
+- Frontend added Settings copy clarifying that artifacts and OpenCode data are stored locally and can grow, and that storage meter/retention controls are not available.
+- Backend replaced the first unsafe logger draft with exclusive file creation, held-descriptor writes, link and identity checks, a 5 MiB per-session cap, and a 64 KiB entry cap. Focused logger cases cover hardlinks, mocked symlink/reparse metadata, exclusive-create races, path replacement, Unicode truncation and size cap.
+- Independent Security reviewed the hardened logger and found no confirmed blocker. Residual: a same-user process with access to the profile can race a rename of the owned file or parent; descriptor writes do not follow a replacement link. Best-effort logging may disable itself on unsafe/inaccessible paths and is not audit evidence.
+- Combined current focused tests passed 19/19; TypeScript, lint, and diff check passed. No user log/profile data was changed.
+- The optimized package predates these working-tree source changes; no rebuild/install or second UI launch occurred.
+
 ## 2026-12-08 — Task result-summary integrity fix
 
 - Traced the apparent success/blocked mismatch to task-level `resultSummary`: executor success writes it when the task enters review, but verification rejection or later cancellation/failure/retry had not cleared it. Task Detail displayed the retained value as an unqualified “Result.”

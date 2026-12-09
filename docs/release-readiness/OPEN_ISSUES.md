@@ -1,5 +1,13 @@
 # Open release issues
 
+## Current continuation — 2026-12-09, branch `42c18d8`
+
+The exact-source unpacked candidate was launched once with the existing disposable profile and no install. Windows exposed the Forge AI window as minimized; Computer Use could not restore it or inspect its screens. A normal `CloseMainWindow` request closed the parent window/process, and the remaining Electron child processes drained within five seconds. No app UI, workflow, or provider interaction was completed. Read-only checks on the existing `forge.db` (729,088 bytes) returned `integrity_check: ok`, no foreign-key violations, and two blocked workflows. C: had about 3.89 GB free after the run. No duplicate app copy was made.
+
+The built candidate is the exact current source package: ASAR SHA-256 `90FA6803B8F1143815AEC62936C4313B13F65E259BCF09D13B31FE0C9AD3CC71`; setup SHA-256 `3EFBAEF863E5CECFD6A5C3855367E1ADAB568D43EE5760B330B27478E097CE63`; app SHA-256 `0AACB652C1B2310E2DD2389DC9B7A003DF826FA4BBB20646BA7B02A0DEC834D2`. Static package QA and Security reviews passed. Runtime UI/client acceptance is still open because the candidate window was inaccessible.
+
+Still open: current-candidate workflow screens/client acceptance; successful dependent-verifier workflow (prior run exhausted free-model quota; no retry/model switch without fresh owner approval); exact-source installed lifecycle within the one-install/storage constraint; final independent whole-release QA/Security/Client sign-off; unsigned distribution decision; safe storage meter/retention. Keep **HOLD / NOT PRODUCTION READY**; do not merge or publish.
+
 ## Current blockers — 2026-12-08, exact source `1674164`
 
 - **P1 — Candidate package review:** static Security/QA review passed for the size-trimmed exact-source package: 650 ASAR entries, zero dependency test/spec paths, source-to-ASAR links match. OpenCode binary is signed; Forge setup/app remain unsigned; exact-source install/upgrade/uninstall lifecycle is untested.

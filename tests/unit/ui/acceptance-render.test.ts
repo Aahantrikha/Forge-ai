@@ -115,6 +115,22 @@ describe('acceptance states rendered by Forge', () => {
     expect(markup).toMatch(/<button[^>]*disabled=""[^>]*title="This workflow does not have a plan."[^>]*>Plan<\/button>/)
   })
 
+  it('shows the selected registered project and workflow in the project list', () => {
+    fixture.set('projects', [{ id: 'project-1', name: 'Demo', defaultBranch: 'main', repoRemote: null }])
+    fixture.set('workflows:project-1', [
+      { ...workflow, projectId: 'project-1', planArtifactId: 'plan-1', createdAt: 2 },
+      { id: 'workflow-older', projectId: 'project-1', status: 'blocked', objective: 'Older blocked workflow', planArtifactId: 'plan-older', createdAt: 1 },
+    ])
+
+    const markup = renderToStaticMarkup(createElement(ProjectsScreen, { nav }))
+
+    expect(markup).toContain('class="ag-list-item active" aria-pressed="true"')
+    expect(markup).toContain('Demo')
+    expect(markup).toContain('class="ag-selected" aria-selected="true"')
+    expect(markup).toContain('Prepare a release')
+    expect(markup.match(/aria-pressed="true"/g)).toHaveLength(1)
+  })
+
   it('keeps a disabled dispatch capability visible on the board', () => {
     fixture.set('wf:workflow-1', { workflow, tasks: [], planFingerprint: 'plan-fingerprint' })
     fixture.set('dispatch:workflow-1', false)
@@ -190,6 +206,8 @@ describe('acceptance states rendered by Forge', () => {
     const markup = renderToStaticMarkup(createElement(SettingsView))
     expect(markup).toContain('Chat and workflow data are stored locally in SQLite.')
     expect(markup).toContain('Recent workspace locations are stored on this device.')
+    expect(markup).toContain('Artifacts and OpenCode data are also kept locally and can grow over time.')
+    expect(markup).toContain('Forge does not yet provide a storage meter or retention controls.')
     expect(markup).not.toContain('Preferences storage arrives with SQLite in Milestone 8')
   })
 

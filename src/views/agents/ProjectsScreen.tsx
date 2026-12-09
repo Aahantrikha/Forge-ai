@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { AgentNav } from '../../app/agent-workspace'
+import { useEffect, useState } from 'react'
+import { defaultProjectSelection, defaultWorkflowSelection, type AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAction, useAsyncData, useRecentEvents } from '../../app/forge-events'
 import { clip, formatTimestamp, shortId } from '../../app/view-models/format'
@@ -11,6 +11,7 @@ const TERMINAL = ['completed', 'failed', 'cancelled']
 
 export function ProjectsScreen({ nav }: { nav: AgentNav }) {
   const { projectId, workflowId } = nav.selection
+  const { selectProject, selectWorkflow } = nav
   const projects = useAsyncData(() => forgeClient.listProjects(), 'projects', ['workflows'])
   const workflows = useAsyncData(
     projectId ? () => forgeClient.listWorkflows(projectId) : null,
@@ -26,6 +27,22 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
   const [planningGoal, setPlanningGoal] = useState<string | null>(null)
   const [cancelTarget, setCancelTarget] = useState<string | null>(null)
   const recent = useRecentEvents()
+
+  // Agent selection is session-local and starts empty on every app launch.
+  // Seed it from the most recently opened registered project/workflow so a
+  // populated profile does not look empty until the user discovers the row
+  // click affordance. Explicit selections are preserved while they exist.
+  useEffect(() => {
+    if (projects.loading || !projects.data) return
+    const nextProjectId = defaultProjectSelection(projects.data, projectId)
+    if (nextProjectId && nextProjectId !== projectId) selectProject(nextProjectId)
+  }, [projectId, projects.data, projects.loading, selectProject])
+
+  useEffect(() => {
+    if (!projectId || workflows.loading || !workflows.data) return
+    const nextWorkflowId = defaultWorkflowSelection(workflows.data, workflowId)
+    if (nextWorkflowId && nextWorkflowId !== workflowId) selectWorkflow(nextWorkflowId)
+  }, [projectId, selectWorkflow, workflowId, workflows.data, workflows.loading])
 
   const goalIssue = validateGoal(goal)
   const planningWorkflows = (workflows.data ?? []).filter((wf) => wf.status === 'planning')
@@ -91,6 +108,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
               <button
                 type="button"
                 className={`ag-list-item${project.id === projectId ? ' active' : ''}`}
+                aria-pressed={project.id === projectId}
                 onClick={() => nav.selectProject(project.id)}
               >
                 <span className="ag-strong">{project.name}</span>
@@ -190,7 +208,7 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
               </thead>
               <tbody>
                 {rows.map((wf: Workflow) => (
-                    <tr key={wf.id} className={wf.id === workflowId ? 'ag-selected' : undefined}>
+                    <tr key={wf.id} className={wf.id === workflowId ? 'ag-selected' : undefined} aria-selected={wf.id === workflowId}>
                       <td title={wf.objective}>
                         {clip(wf.objective, 90)}
                         {wf.failureReason ? <div className="ag-small ag-field-error">{clip(wf.failureReason, 160)}</div> : null}

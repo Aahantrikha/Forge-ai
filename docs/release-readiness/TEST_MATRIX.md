@@ -1,5 +1,36 @@
 # Release test matrix
 
+## Exact-source candidate — 2026-12-09, based on `42c18d8`
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Serial suite | Passed | 104 files passed, 7 skipped; 1,307 passed, 20 skipped; exit 0; 1,112.12 s. Log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-current-20261208/full-suite-final.log`. |
+| TypeScript / lint / diff | Passed | Final source: `npx tsc --noEmit`, `npm run lint`, `git diff --check`. |
+| Focused changes | Passed | Logger, Agent Workspace, and acceptance-render tests: 20/20. |
+| Build/package | Passed | One in-place `npm run build`; ASAR 650 entries, zero dependency test/spec paths. Main/preload/HTML/renderer CSS/JS byte-match build outputs. |
+| Artifact signatures | Not signed | Setup/app `NotSigned`; no signing certificate configured. |
+| UI/runtime/installer | Open | Exact candidate launched once without installation, but its window was minimized and inaccessible to Computer Use. Normal close completed; SQLite integrity/FK checks pass. End-to-end writer/verifier remains blocked by the previous provider-quota failure; no retry. |
+| Overall readiness | HOLD | Static QA/Security package reviews passed. Runtime/client UI acceptance, successful verifier workflow, installed lifecycle, and distribution posture remain open; do not merge/publish. |
+
+## Read-only unpacked UI check — 2026-12-08, optimized candidate
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Candidate launch | Passed, limited | Opened unpacked `Forge AI.exe` once from the optimized package under the existing disposable profile; no install or workflow retry. |
+| Settings security panel | Passed, limited | Context isolation and renderer sandbox enabled; Node integration disabled; IPC whitelist enforced (93 channels). |
+| Task Detail / Integration / Delivery Report | Not reached; source fix pending runtime | The first accessibility snapshot preceded async loading and session selection began null. Source now shows pending immediately and selects the most-recent project/newest workflow when no valid selection exists, with ARIA active states. Runtime evidence still needed. |
+| Graceful close / database | Passed | Candidate closed normally; no Forge AI process remained. Read-only SQLite integrity was `ok`; foreign-key check returned no rows. |
+| Overall readiness | HOLD | This does not close provider-quota workflow acceptance, installed lifecycle, or independent final client sign-off. |
+
+## Working-tree storage/UI changes — 2026-12-08
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Settings storage disclosure | Focused render passed | Two new copy assertions; combined focused run passed 12/12 across the render and bounded-log test files. No storage accounting/cleanup behavior is implemented. |
+| Bounded debug log | Scoped Security pass, limited | Uses exclusive file creation and held-descriptor writes, refuses links/reparse points/hardlinks, compares identity, and caps one session file at 5 MiB / entries at 64 KiB. Security accepts with documented same-user rename limitation; diagnostics are best-effort. |
+| Exact-source package linkage | Open | These working-tree source changes postdate package `42c18d8`; no rebuild was performed. |
+| Agents project/workflow listing | Source fix focused-tested; runtime open | Initial AX snapshot preceded async loading and session selection began null. Source now reports pending immediately, selects most-recent project/newest workflow when no valid selection exists, and exposes ARIA active states. Fresh candidate UI check remains required. |
+
 ## Supplemental source fix — 2026-12-08
 
 | Gate | Result | Evidence / limit |

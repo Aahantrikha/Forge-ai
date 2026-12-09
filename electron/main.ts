@@ -35,6 +35,7 @@ import { resolveRendererTarget } from './security/renderer-target'
 import { createPipelineServices } from './orchestration/workflow-services'
 import { OpencodeReviewer, type ReviewerAdapter } from './verification/opencode-reviewer'
 import type { AgentEvent } from '../src/shared/agent'
+import { openBoundedTextLog } from './observability/bounded-text-log'
 
 // Task W: FORGE_USER_DATA_DIR (absolute) redirects userData BEFORE anything
 // below opens the database, the log or the OpenCode runtime. Used by smoke
@@ -49,19 +50,13 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 const logPath = path.join(app.getPath('userData'), 'electron-debug.log')
-try {
-  fs.writeFileSync(logPath, `[${new Date().toISOString()}] Main process initialized\n`)
-} catch {
-  // Ignored if userData is not yet created
-}
+const diagnosticLog = openBoundedTextLog(logPath)
 
 function debugLog(msg: string) {
-  try {
-    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`)
-  } catch {
-    // Ignore
-  }
+  diagnosticLog.write(`[${new Date().toISOString()}] ${msg}`)
 }
+
+debugLog('Main process initialized')
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 

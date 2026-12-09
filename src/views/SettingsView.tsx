@@ -118,7 +118,9 @@ export function SettingsView() {
             <h2 className="settings-section-title">Persistence</h2>
             <div className="callout callout-neutral">
               <DatabaseIcon size={14} /> Chat and workflow data are stored locally in SQLite. Recent workspace
-              locations are stored on this device. Provider credentials are managed separately.
+              locations are stored on this device. Artifacts and OpenCode data are also kept locally and can grow
+              over time. Forge does not yet provide a storage meter or retention controls. Provider credentials are
+              managed separately.
             </div>
           </div>
         </div>
