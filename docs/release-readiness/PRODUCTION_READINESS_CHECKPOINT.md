@@ -1,5 +1,9 @@
 ## Release hold — revision `d733f10`
 
+The in-place build and full lint both exited 0. The current ASAR SHA-256 is `CF827135298708A7CA0D539FCED49F9FEAFD1AF6E21DC0A0C794A355C73D4719`. Its HTML, renderer assets, main and preload matched compiled output; it has 650 entries. Windows setup SHA-256 is `3A01721931A4506ADBFEAC0A16609447FAD06A59F314C812222965B78553E60C` and the app is `E1804C31423955D936EBEABF88E1FFFAF4A3925B2CED6A4502AD53E027AD98EA`. Both report NotSigned. OpenCode SHA-256 is `520970E4FB362A1BE91B52B79960AA5FB24031CEB33F4C47E38A751A6B8A24B9` with a valid signature. This build did not install or launch the app. The serial test run, visual acceptance, live writer/verifier, current-artifact release reviews and distribution decision remain open.
+
+Security tried isolated lockfile alternatives for the moderate tooling advisories. A compatible minimatch 11.0.12 update cleared one advisory without reducing the 14 affected-package count. The other advisory paths require a migration across dependency majors. The suggested packager downgrade introduced high findings in the trial. These trials were outside the delivery tree. Evaluate the compatible lint dependency patch after the current suite; avoid interpreting an unchanged count as an unchanged advisory set.
+
 The previous serial run was deliberately stopped because its source changed mid-run. It has no passing result. After that process exited, the installed cross-spawn package was updated offline in place. npm changed exactly one package. A direct read of its package manifest returned 7.1.1 and a Windows child-process smoke check passed. A new serial run with real provider integration disabled started on revision `d733f10`, alongside lint and the in-place Windows build. On the original machine the expected Vitest output file is `release/serial-d733f10.json`. Check exit codes and candidate hashes before recording these gates as passed.
 
 ## Previous Windows build — source revision `65ffe0b`
