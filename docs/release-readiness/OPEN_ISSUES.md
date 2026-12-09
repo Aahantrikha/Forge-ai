@@ -1,15 +1,15 @@
-## Current release gates — 2026-12-09, implementation revision `68fb6a1`
+## Current release gates — 2026-12-09, branch revision `8f01b11`
 
 **HOLD / NOT PRODUCTION READY.**
 
 | Priority | Open gate | Current state / next action |
 |---|---|---|
-| P1 | Corrected lifecycle runtime | Harness fix passed static QA/Security and `node --check`, but has not been rerun. Prior lifecycle run omitted OpenCode and did not retain the active app profile. Avoid repeated installs; validate one corrected run only when storage/evidence handling is resolved. |
-| P1 | Current-candidate UI acceptance | Client Acceptance is partial and withholds sign-off. Fresh action-time approval for exact ASAR UI check remains pending; use the existing disposable profile only. |
+| P1 | Corrected lifecycle runtime | Passed once on disposable identity after harness review. Independent QA and Security scoped reviews passed. The run verifies OpenCode and candidate ASAR hashes, install/upgrade refusal guards, app startup/shutdown, active-profile retention, SQLite `quick_check`, and scoped uninstall. Evidence: `evidence/windows-lifecycle-corrected-2026-12-09.json`. QA setup hashes differ from the default release setup; the default setup remains uninstalled. |
+| P1 | Current-candidate UI acceptance | Client Acceptance remains partial and withholds sign-off. The lifecycle run proved renderer startup/shutdown only. Projects/workflow selection, Task Detail/live logs/diff/review, Integration/Merge, Delivery Report, Settings, and the end-to-end writer→dependent-verifier journey remain unobserved. |
 | P1 | Writer → dependent verifier | Prior attempt stopped on free-model quota; verifier remained pending. No retry/model switch without new owner authorization. |
-| P1 | Final independent acceptance | Exact-package static reviews passed; whole-release Client, QA and Security acceptance remains open. |
+| P1 | Final independent acceptance | Lifecycle-specific QA and Security reviews passed; whole-release Client, QA and Security acceptance remains open. Client runtime UI/workflow review remains pending. |
 | P1 | Distribution posture | Default setup/app are unsigned; signing/publication remain owner-controlled. |
-| P2 | Storage retention | Settings meter is read-only. Lifecycle test Temp root remains (~900 MB at latest measurement); automatic review rejected cleanup. Preserve all user data and do not run more duplicated installs. |
+| P2 | Storage retention | Settings meter is read-only. A prior Temp root (~900 MB), a failed workspace-local partial root (~598 MB), and the successful lifecycle root remain. Automatic review rejected a recursive cleanup attempt; no alternate deletion path was used. Avoid further duplicate packages or installs. |
 
 # Open release issues
 

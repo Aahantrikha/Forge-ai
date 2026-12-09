@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-09",
+  "branch": "forge/business-owner-delivery-2026-11-29",
+  "harnessCommit": "8f01b114bb4c4b813eaf82a281d27026cbe72fa6",
+  "sourceCommit": "8f01b114bb4c4b813eaf82a281d27026cbe72fa6",
+  "command": "node tests/packaging/windows-lifecycle.cjs",
+  "exitCode": 0,
+  "result": "passed",
+  "independentReviews": {
+    "qa": "passed for the lifecycle evidence and its stated scope",
+    "security": "passed; no substantive security issue found in this lifecycle evidence",
+    "client": "partial; lifecycle scope accepted, full client acceptance withheld pending visual UI and workflow evidence"
+  },
+  "runRootRelative": "release/lifecycle-temp/forge-installer-0dYiCf",
+  "candidate": {
+    "asarSha256": "FFA77B9F490F70ADA952CE97AE641AECF044D6E2BE09C595585EABAF24A02990",
+    "setupSha256": "64ECF703ED8363286566CCC46A73F36D1A332D0B61F814FFBA95EF70EB1D9856",
+    "opencodeSha256": "520970E4FB362A1BE91B52B79960AA5FB24031CEB33F4C47E38A751A6B8A24B9"
+  },
+  "qaInstallers": [
+    {
+      "version": "0.1.0",
+      "setupSha256": "70ea6d38891e65836591881ffcd6f749031109d5a2c765f01127dbdf3b340a89",
+      "asarSha256": "999ac3cfb2e200b0dc71959a2dd5d888ab1fe0f5b277655998b76f74a19a886e",
+      "opencodeSha256": "520970e4fb362a1be91b52b79960aa5fb24031ceb33f4c47e38a751a6b8a24b9"
+    },
+    {
+      "version": "0.1.1",
+      "setupSha256": "8a6bd984d0dc4a3c4a79430bb21653b0a06a2998918266d1cbfcbf28a6b4de5c",
+      "asarSha256": "8943e39c75922c1ae34316faa39d1fdb59d287abdc1f04e61917f219225dbb59",
+      "opencodeSha256": "520970e4fb362a1be91b52b79960aa5fb24031ceb33f4c47e38a751a6b8a24b9"
+    }
+  ],
+  "checks": [
+    "occupied target refused without changing sentinel",
+    "missing and existing-empty install targets accepted",
+    "unreadable destination and registered subtree refused",
+    "foreign reserved files rejected during upgrade",
+    "0.1.0 installed, packaged app launched and exited normally",
+    "unreadable upgrade subtree, unrelated file, reserved files, and hard-linked executable refused",
+    "0.1.1 upgraded; installed ASAR and OpenCode hashes matched generated packages",
+    "second packaged app launch exited normally",
+    "SQLite PRAGMA quick_check returned ok on the active app profile",
+    "wrong-target uninstall, junction, and hard-linked ASAR refused",
+    "normal uninstall removed registration and app files while retaining active profile and unrelated files"
+  ],
+  "limitations": [
+    "QA installer identity and version metadata were disposable and differ from the default release identity.",
+    "The test built QA installers from the current candidate ASAR and OpenCode payload; QA setup hashes do not match the default release setup.",
+    "The harness runs PRAGMA quick_check. Independent Security also ran foreign_key_check with no rows; full integrity_check was not run.",
+    "This was a packaged startup/shutdown and installer lifecycle smoke test, not a visual client journey through Projects/workflow selection, Task Detail/live logs/diff/review, Integration/Merge, Delivery Report, or Settings.",
+    "The test did not invoke a provider or execute the writer-to-dependent-verifier acceptance workflow.",
+    "Forge's default setup and app remain unsigned; no signing, merge, or publication occurred."
+  ],
+  "cleanup": {
+    "completedRunRootRetained": true,
+    "completedRunRootBytes": 377586828,
+    "priorFailedWorkspaceRootRetained": true,
+    "automaticReview": "Recursive cleanup of the earlier generated root was rejected; no alternate deletion method was used."
+  }
+}
