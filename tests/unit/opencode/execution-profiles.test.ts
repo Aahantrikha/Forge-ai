@@ -125,8 +125,8 @@ describe('version pinning', () => {
     const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8')) as {
       packages: Record<string, { version?: string }>
     }
-    expect(pkg.overrides['cross-spawn']).toBe('7.1.0')
-    expect(lock.packages['node_modules/cross-spawn']?.version).toBe('7.1.0')
+    expect(pkg.overrides['cross-spawn']).toBe('7.1.1')
+    expect(lock.packages['node_modules/cross-spawn']?.version).toBe('7.1.1')
     expect(pkg.overrides.tar).toBe('8.0.4')
     expect(pkg.engines.node).toBe('>=22')
     expect(lock.packages['node_modules/tar']?.version).toBe('8.0.4')
