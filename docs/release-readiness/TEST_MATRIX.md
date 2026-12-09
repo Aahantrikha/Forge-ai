@@ -4,8 +4,9 @@
 | --- | --- | --- |
 | Independent static package QA | Passed | All 608 files in the 650-entry ASAR matched recorded lengths, SHA-256 and block digests. All seven dist/dist-electron outputs matched. The HTML's SVG, JS and CSS references resolved. QA also confirmed the four candidate hashes and signature statuses in the checkpoint. |
 | Windows installer payload | Passed | Read the nested app-64.7z archive from the actual setup in memory. SHA-256 of Forge AI.exe, resources/app.asar and resources/opencode/opencode.exe matched their unpacked counterparts. No installation or disk extraction was needed. |
-| Exact-source serial tests | Running at this checkpoint | The 14-test provider-free pipeline suite passed, including dependency dispatch, verification, integration and report generation. Wait for the whole suite exit and JSON result. |
-| Independent Security and Client release acceptance | Open | The separate current-package Security review stopped on workspace credits. The current UI and real writer/verifier journey still need runtime evidence. |
+| Exact-source serial tests | Passed | 106 files passed, 7 skipped; 1,335 tests passed, 20 skipped; 0 failures. Duration 1,143.51 seconds. JSON: `release/serial-d733f10-rerun.json` on the QA machine. Real provider tests were disabled. |
+| Current candidate UI review | Partial | Read-only UI inspection confirmed startup, Settings security and storage display, Chat and no-project messaging, Projects & Workflows empty state, built-in Agent Profiles, and empty History. The existing QA profile had no project/workflow/task data, so task detail, Integration & Merge, Delivery Report, and populated saved workflow screens could not be inspected. App closed normally. DB integrity was `ok`, foreign-key check empty, and no workflow records were created. |
+| Independent Security and Client release acceptance | Open | Whole-release Security and Client sign-off remains open. The separate exact-package Security review stopped on workspace credits. Static QA package review passed. Real writer/verifier journey remains incomplete. |
 
 See the [production readiness checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) for artifact hashes, disposal constraints and release status.
 
