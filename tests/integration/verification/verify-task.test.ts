@@ -11,6 +11,14 @@ const FAKE_AWS_KEY = ['AKIA', 'Q7XZ', 'R2LM', 'N4PB', 'W8KD'].join('')
 const FAKE_PEM = ['-----BEGIN ', 'RSA PRIVATE KEY-----'].join('')
 
 describe('VerificationService.verifyTask (real git, real commands)', () => {
+  it('rejects saved review work with a policy violation on an older attempt', async () => {
+    await withFixture(async (f) => {
+      const prepared = await f.prepareTask({ fileOwnership: ['test.txt'], files: { 'test.txt': 'test' }, earlierPolicyViolation: true })
+      await expect(f.verification.verifyAttempt(prepared.attempt.id)).rejects.toThrow('policy violation')
+      expect(f.context.repositories.verification.listRunsByTask(prepared.task.id)).toHaveLength(0)
+    })
+  })
+
   it('rechecks eligibility after teardown before starting a verification run', async () => {
     let release!: () => void
     const teardown = new Promise<void>((resolve) => { release = resolve })

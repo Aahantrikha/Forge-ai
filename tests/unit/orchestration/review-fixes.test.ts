@@ -176,6 +176,22 @@ describe('M2: non-retryable failures surfacing during teardown revoke retries', 
     }
   )
 
+  it('rejects a saved ready task whose older attempt was reclassified as a policy violation', () => {
+    const h = makeHarness()
+    h.approveAndStart()
+    readyTask(h, 'legacy', undefined, 5)
+    const ledger = ledgerFor(h)
+    const claim = (attempt: number) => ledger.claim({ taskId: 'legacy', attempt, assignment: assignment(), leaseOwner: 'A' })
+    const first = claim(1).attempt!
+    ledger.settle({ attemptId: first.id, state: 'abandoned' })
+    h.clock.advance(1_000)
+    ledger.settle({ attemptId: claim(2).attempt!.id, state: 'abandoned' })
+    h.context.repositories.dispatch.reclassifyTerminal(first.id, 'profile_violation', 'legacy result', h.clock.now())
+    h.clock.advance(5_000)
+    expect(() => claim(3)).toThrow('policy violation')
+    expect(attempts(h, 'legacy')).toHaveLength(2)
+  })
+
   it('ledger.revokeRetry fails a newer active attempt when the retry already started', () => {
     const h = makeHarness()
     h.approveAndStart()

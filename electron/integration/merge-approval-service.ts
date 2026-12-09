@@ -341,7 +341,7 @@ export class MergeApprovalService {
   async recoverInterrupted(onError?: (error: unknown) => void): Promise<void> {
     for (const record of this.repos.integration.listUnconfirmedMergeApprovals()) {
       try {
-        await this.reconcileConsumed(record)
+        await this.reconcileConsumed(record, true)
       } catch (error) {
         if (!onError) throw error
         onError(error)
@@ -349,7 +349,7 @@ export class MergeApprovalService {
     }
   }
 
-  private async reconcileConsumed(record: MergeApproval): Promise<MergeResult | null> {
+  private async reconcileConsumed(record: MergeApproval, recovering = false): Promise<MergeResult | null> {
     const intent = this.repos.integration.getMergeIntent(record.id)
     const binding = record.binding
     const approval = this.repos.approvals.getById(record.approvalId)
@@ -368,14 +368,33 @@ export class MergeApprovalService {
     }
     const workflow = this.repos.workflows.getById(record.workflowId)
     const run = this.repos.integration.latestRun(record.workflowId)
-    if (workflow?.status !== 'awaiting_merge_approval' || run?.id !== record.integrationRunId || run.status !== 'ready') return null
-    this.tx(() => {
+    if (!workflow || !['awaiting_merge_approval', 'failed'].includes(workflow.status) || run?.id !== record.integrationRunId || run.status !== 'ready') return null
+    const invalidated = this.tx(() => {
+      let reason = workflow.status === 'failed' ? workflow.failureReason ?? 'Workflow failed.' : null
+      if (!reason) {
+        try {
+          requireEligibleTasks(this.repos, record.workflowId)
+        } catch (error) {
+          if (!(error instanceof ForgeErrorImpl) || error.code !== 'CONFLICT') throw error
+          reason = error.message
+        }
+      }
       const completed = this.repos.integration.transitionMergeApproval(record.id, 'consumed', 'consumed', {
         mergeCommitSha: intent.commitSha,
         mergeMode: intent.mode,
         mergeWorktreePath: intent.worktreePath,
       })
       if (!completed) throw new ForgeErrorImpl('CONFLICT', 'Merge result changed concurrently.', { mergeApprovalId: record.id })
+      if (reason) {
+        const failureReason = `Git advanced the target to ${intent.commitSha}, but workflow acceptance failed. ${reason}`
+        this.repos.integration.updateRun(record.integrationRunId, { status: 'error', failureReason })
+        if (workflow.status === 'awaiting_merge_approval') {
+          this.workflows.transition(record.workflowId, 'awaiting_merge_approval', 'failed', {
+            actor: MERGE_ACTOR, reason: failureReason, patch: { failureReason, completedAt: this.clock.now() },
+          })
+        }
+        return failureReason
+      }
       this.repos.integration.updateRun(record.integrationRunId, { status: 'merged' })
       this.workflows.transition(record.workflowId, 'awaiting_merge_approval', 'completed', {
         actor: USER_ACTOR,
@@ -389,6 +408,10 @@ export class MergeApprovalService {
         payload: { mergeApprovalId: record.id, mergeSha: intent.commitSha, mode: intent.mode, targetBranch: binding.targetBranch },
       }))
     })
+    if (invalidated) {
+      if (recovering) return null
+      throw new ForgeErrorImpl('CONFLICT', invalidated, { mergeApprovalId: record.id, mergeCommitSha: intent.commitSha })
+    }
     return { mergeApprovalId: record.id, mergeCommitSha: intent.commitSha, mode: intent.mode, targetBranch: binding.targetBranch, worktreePath: intent.worktreePath }
   }
 

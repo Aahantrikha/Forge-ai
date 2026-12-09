@@ -166,10 +166,11 @@ describe('MergeApprovalService (real git)', () => {
   }, 120_000)
 
   it.each([
-    { recordIntent: true, refAdvanced: false },
-    { recordIntent: true, refAdvanced: true },
-    { recordIntent: false, refAdvanced: true },
-  ])('reconciles a consumed approval across restart (intent: $recordIntent, ref advanced: $refAdvanced)', async ({ recordIntent, refAdvanced }) => {
+    { recordIntent: true, refAdvanced: true, invalidated: true },
+    { recordIntent: true, refAdvanced: false, invalidated: false },
+    { recordIntent: true, refAdvanced: true, invalidated: false },
+    { recordIntent: false, refAdvanced: true, invalidated: false },
+  ])('reconciles a consumed approval across restart (intent: $recordIntent, ref advanced: $refAdvanced, invalidated: $invalidated)', async ({ recordIntent, refAdvanced, invalidated = false }) => {
     await withFixture(async (f) => {
       f.approveProfile()
       await verifiedTasks(f, [{ fileOwnership: ['a.txt'], files: { 'a.txt': 'A\n' } }])
@@ -186,6 +187,10 @@ describe('MergeApprovalService (real git)', () => {
       if (refAdvanced) git(f.repo, 'update-ref', 'refs/heads/main', record.binding.sourceHeadSha, record.binding.targetHeadSha)
       expect(repositories.integration.getMergeApproval(record.id)?.mergeCommitSha).toBeNull()
 
+      if (invalidated) {
+        const attempt = repositories.dispatch.listByWorkflow(f.workflow.id)[0]
+        repositories.dispatch.reclassifyTerminal(attempt.id, 'security_violation', 'late security finding')
+      }
       const restarted = new MergeApprovalService({ database, repositories, approvals: f.approvals })
       await restarted.recoverInterrupted()
       await restarted.recoverInterrupted()
@@ -195,8 +200,12 @@ describe('MergeApprovalService (real git)', () => {
         status: refAdvanced ? 'consumed' : 'stale',
         mergeCommitSha: confirmed ? record.binding.sourceHeadSha : null,
       })
-      expect(f.refreshWorkflow().status).toBe(confirmed ? 'completed' : 'awaiting_merge_approval')
-      expect(repositories.events.listByWorkflow(f.workflow.id).filter((event) => event.type === 'merge:completed')).toHaveLength(confirmed ? 1 : 0)
+      expect(f.refreshWorkflow().status).toBe(invalidated ? 'failed' : confirmed ? 'completed' : 'awaiting_merge_approval')
+      if (invalidated) {
+        expect(repositories.integration.getRun(record.integrationRunId)).toMatchObject({ status: 'error', failureReason: expect.stringContaining('policy violation') })
+        expect(git(f.repo, 'rev-parse', 'main')).toBe(record.binding.sourceHeadSha)
+      }
+      expect(repositories.events.listByWorkflow(f.workflow.id).filter((event) => event.type === 'merge:completed')).toHaveLength(confirmed && !invalidated ? 1 : 0)
       if (!refAdvanced) expect((await restarted.requestApproval(f.workflow.id)).status).toBe('pending')
     })
   }, 120_000)

@@ -2,6 +2,7 @@ import {
   computeRetryBackoffMs,
   dispatchIdempotencyKey,
   isActiveDispatchState,
+  hasPolicyViolation,
   isRetryableFailure,
   isTerminalWorkflowStatus,
   DEFAULT_BACKOFF_POLICY,
@@ -227,6 +228,8 @@ export class DispatchLedger {
           attemptCount: task.attemptCount,
         })
       }
+      const violation = this.repo.listByTask(task.id).find(hasPolicyViolation)
+      if (violation) throw new ForgeErrorImpl('CONFLICT', 'A prior task attempt reported a policy violation.', { taskId: task.id, attemptId: violation.id })
       const maxAttempts = effectiveMaxAttempts(task, input.assignment)
       if (input.attempt > maxAttempts) {
         throw new ForgeErrorImpl('CONFLICT', 'Task has exhausted its attempts.', { taskId: task.id, maxAttempts })

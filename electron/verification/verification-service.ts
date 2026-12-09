@@ -2,6 +2,7 @@ import {
   ATTEMPT_FAILING_CLASSES,
   DEFAULT_BACKOFF_POLICY,
   computeRetryBackoffMs,
+  hasPolicyViolation,
   isRetryableFailure,
   isTerminalWorkflowStatus,
   type BackoffPolicy,
@@ -213,6 +214,8 @@ export class VerificationService {
       throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Attempt does not belong to the task.', { attemptId: subject.attemptId })
     }
     if (attempt.state !== 'succeeded') throw new ForgeErrorImpl('CONFLICT', `Attempt is "${attempt.state}", expected "succeeded".`, { attemptId: attempt.id })
+    const violation = this.repos.dispatch.listByTask(task.id).find(hasPolicyViolation)
+    if (violation) throw new ForgeErrorImpl('CONFLICT', 'A prior task attempt reported a policy violation.', { taskId: task.id, attemptId: violation.id })
     const latest = this.repos.dispatch.latestForTask(task.id)
     if (latest?.id !== attempt.id) throw new ForgeErrorImpl('CONFLICT', 'Only the latest attempt of a task can be verified.', { attemptId: attempt.id })
     if (!attempt.worktreePath || !samePath(attempt.worktreePath, subject.worktreePath)) {

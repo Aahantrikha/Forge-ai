@@ -85,6 +85,7 @@ export interface PrepareTaskInput {
   dependencies?: string[]
   agentId?: string
   maxAttempts?: number
+  earlierPolicyViolation?: boolean
   /** What the executor claims it changed (defaults to the real file list). */
   reportedFiles?: string[]
   /** Runs after `git add -A`, before the commit (e.g. stage a symlink entry via plumbing). */
@@ -235,7 +236,7 @@ export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, optio
         profile: assignmentProfile, mode: 'manual', source: 'user', actor: 'test',
         rationale: 'verification fixture', suggestedRole: null,
       })
-      const claimed = repositories.dispatch.insertClaimed({
+      const claimInput = {
         workflowId: workflow.id,
         taskId: task.id,
         attempt: fresh.attemptCount + 1,
@@ -247,7 +248,13 @@ export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, optio
         timeoutMs: 600_000,
         maxAttempts: input.maxAttempts ?? 3,
         deadlineAt: now + 3_600_000,
-      })
+      }
+      if (input.earlierPolicyViolation) {
+        const prior = repositories.dispatch.insertClaimed(claimInput)
+        repositories.dispatch.tryTransition(prior.id, 'claimed', 'failed', { failureClass: 'security_violation', finishedAt: now })
+        claimInput.attempt++
+      }
+      const claimed = repositories.dispatch.insertClaimed(claimInput)
       repositories.tasks.transitionStatus(task.id, 'ready', 'running', { reason: 'test', patch: { attemptCount: claimed.attempt, worktreeId: worktree.id } })
       repositories.dispatch.tryTransition(claimed.id, 'claimed', 'running', { worktreeId: worktree.id, worktreePath: worktree.path })
       const attempt = repositories.dispatch.tryTransition(claimed.id, 'running', 'succeeded', { finishedAt: Date.now(), leaseExpiresAt: null })!

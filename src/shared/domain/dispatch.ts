@@ -75,6 +75,11 @@ export function isRetryableFailure(failureClass: DispatchFailureClass): boolean 
   return !NON_RETRYABLE_FAILURES.includes(failureClass)
 }
 
+// Policy violations remain binding even if a later attempt reports success.
+export function hasPolicyViolation(attempt: Pick<DispatchAttempt, 'failureClass'>): boolean {
+  return attempt.failureClass === 'security_violation' || attempt.failureClass === 'profile_violation'
+}
+
 /**
  * released: removed via WorktreeProvisioner.release (non-forced).
  * retained_dirty: release refused because of uncommitted changes; kept, never force-removed.

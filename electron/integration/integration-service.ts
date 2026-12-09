@@ -9,6 +9,7 @@ import type {
   WorkflowStatus,
   Worktree,
 } from '../../src/shared/domain'
+import { hasPolicyViolation } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import type { ForgeDatabase } from '../persistence/database'
 import type { Repositories } from '../persistence/repositories'
@@ -30,8 +31,7 @@ export function requireEligibleTasks(repos: Repositories, workflowId: string): T
   if (tasks.length === 0 || incomplete.length > 0) {
     throw new ForgeErrorImpl('CONFLICT', 'All tasks must be completed (verified) before integration.', { incomplete: incomplete.map((task) => task.id) })
   }
-  const violation = repos.dispatch.listByWorkflow(workflowId).find((attempt) =>
-    attempt.failureClass === 'security_violation' || attempt.failureClass === 'profile_violation')
+  const violation = repos.dispatch.listByWorkflow(workflowId).find(hasPolicyViolation)
   if (violation) {
     throw new ForgeErrorImpl('CONFLICT', 'A task attempt reported a policy violation.', { taskId: violation.taskId, attemptId: violation.id })
   }
