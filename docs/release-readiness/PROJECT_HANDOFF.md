@@ -1,6 +1,6 @@
-## Latest continuation — 2026-12-09, branch HEAD `1d179b4`
+## Latest continuation — 2026-12-09, implementation revision `68fb6a1`
 
-**HOLD / NOT PRODUCTION READY.** Branch `forge/business-owner-delivery-2026-11-29`, current HEAD `1d179b4467e47bb314a5abc7f419ca2c8c3c781c`, pushed to origin. The harness correction is commit `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`; this checkpoint is commit `1d179b4467e47bb314a5abc7f419ca2c8c3c781c`. Product `main` remains unchanged. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
+**HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed to origin. Latest app/test-harness implementation is commit `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`; follow-on branch commits update release documentation and evidence only. Product `main` remains unchanged. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
 
 Application-source evidence remains: focused selection-reconciliation tests 20/20; TypeScript, lint, and diff check passed; latest serial suite 105 files passed, 7 skipped, with 1,320 passed and 20 skipped (1,343 total), exit 0 in 1,197.26 s. `npm audit --omit=dev --audit-level=high` returned zero vulnerabilities. These checks predate only a test-harness correction; app source is unchanged. The 1,320 count was observed from live output; the persisted log is older at 1,317.
 

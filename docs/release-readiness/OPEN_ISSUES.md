@@ -1,4 +1,4 @@
-## Current release gates — 2026-12-09, branch HEAD `1d179b4`
+## Current release gates — 2026-12-09, implementation revision `68fb6a1`
 
 **HOLD / NOT PRODUCTION READY.**
 
