@@ -13,7 +13,7 @@
 
 # Open release issues
 
-## Current continuation — 2026-12-09, source commit `239ee15`
+## Previous candidate record — 2026-12-09, source commit `239ee15` (superseded by the current gates above)
 
 The exact-source unpacked candidate built from this working tree has not been launched or installed. The previous package was launched once under the existing disposable profile, but Windows exposed its window as minimized and Computer Use could not inspect the screens; it was closed normally and the old profile passed read-only SQLite integrity/FK checks. No workflow/provider interaction happened in that launch. The current 2026-12-09 build reused the existing `release/0.1.0` output folder; no second package directory or app install was made.
 

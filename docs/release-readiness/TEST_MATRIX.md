@@ -4,13 +4,13 @@
 
 A stale project/workflow selection fix now clears removed IDs to `null`; focused UI helper tests pass 20/20. TypeScript, lint and diff check pass. Latest full serial Vitest run passed 105 files, 7 skipped; 1,320 passed, 20 skipped (1,343 total), exit 0, 1,197.26 seconds. The older persisted log reports 1,317 passed and is superseded by this direct run output; no new durable log was captured.
 
-One in-place `npm run build` passed for this source; no install or duplicate package was made. ASAR: 10,653,955 B, SHA-256 `FFA77B9F490F70ADA952CE97AE641AECF044D6E2BE09C595585EABAF24A02990`; setup: 184,560,705 B, SHA-256 `64ECF703ED8363286566CCC46A73F36D1A332D0B61F814FFBA95EF70EB1D9856`; app: 250,417,152 B, SHA-256 `BFF8A5C10A3F7FEA3F9D203459518E9A84BDE3739E42D5009E325B2585A75D5D`. ASAR has 650 entries, zero dependency test/spec paths; packaged HTML, renderer CSS/JS, main and preload match build outputs. Independent exact-artifact Security, QA and Frontend static reviews passed. Setup and app are `NotSigned`.
+One in-place `npm run build` passed for this source; no install or duplicate package was made. ASAR: 10,653,955 B, SHA-256 `FFA77B9F490F70ADA952CE97AE641AECF044D6E2BE09C595585EABAF24A02990`; setup: 184,560,705 B, SHA-256 `64ECF703ED8363286566CCC46A73F36D1A332D0B61F814FFBA95EF70EB1D9856`; app: 250,417,152 B, SHA-256 `BFF8A5C10A3F7FEA3F9D203459518E9A84BDE3739E42D5009E325B2585A75D5D`. ASAR has 650 entries, zero dependency test/spec paths; packaged HTML, renderer CSS/JS, main and preload match build outputs. Independent exact-artifact Security, QA and Frontend static reviews passed. `npm audit --omit=dev --audit-level=high` returned zero vulnerabilities. Setup and app are `NotSigned`.
 
 The exact current ASAR `FFA77B9F…24A02990` awaits a fresh action-time owner response for a single read-only launch using the existing disposable profile. It has not been launched. No installation, workflow/provider action, profile edit, merge, signing, or publication occurred. A prior profile integrity check returned SQLite `ok` and no FK violations. Provider quota still blocks writer→verifier acceptance; do not retry or switch models without fresh authorization. Installed lifecycle, client screen acceptance, final whole-release QA/Security/Client sign-off, and unsigned distribution decision remain open. Do not merge/publish.
 
 # Release test matrix
 
-## Exact-source candidate — 2026-12-09, source commit `239ee15`
+## Previous exact-source candidate — 2026-12-09, source commit `239ee15` (superseded by the continuation above)
 
 | Gate | Result | Evidence / limit |
 |---|---|---|
