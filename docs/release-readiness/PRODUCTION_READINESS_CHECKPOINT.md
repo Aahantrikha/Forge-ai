@@ -1,4 +1,10 @@
-## Latest continuation — 2026-12-09, branch HEAD `6aa6b2a`
+## Release hold — source revision `9a96e7c`
+
+The existing Windows package predates the late-failure fix. Production verification now waits for earlier attempts on the same task to finish teardown. The ledger withdraws invalid completion, and retry, integration and merge check policy failures in task history. Focused scheduler, verification and real-Git tests passed, including preservation of the target commit after refusal. A complete serial suite with live providers disabled started on December 9. Its final result and independent whole-release sign-off are pending.
+
+Resume on `forge/business-owner-delivery-2026-11-29`. Check the serial run result, address review findings, rebuild in the existing output folder and repeat candidate acceptance against the corrected artifact. The UI workflow, provider quota, distribution and storage constraints below still apply. Preserve the two untracked QA directories.
+
+## Previous continuation — 2026-12-09, branch HEAD `6aa6b2a`
 
 **HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed to origin at `6aa6b2a9c305d1f4f79cd8bbfd90a5f799713084`. Current packaged app source last changed at `baa8edf`; the corrected installer harness is at `8f01b114bb4c4b813eaf82a281d27026cbe72fa6`, and its post-success temp cleanup guard is at `6e88339`; later commits record evidence/checkpoint only. Local and remote `main` remain `ccecb6a5fbdd211d98c2a4fcf33e41820010c616`. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
 

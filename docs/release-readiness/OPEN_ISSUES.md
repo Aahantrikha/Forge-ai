@@ -1,4 +1,8 @@
-## Current release gates — 2026-12-09, branch HEAD `6aa6b2a`
+## Source correction — 2026-12-09, revision `9a96e7c`
+
+The retry teardown fix has focused test coverage. The existing installer and lifecycle evidence predate this source revision. Complete the serial suite, independent review, build and acceptance on the corrected artifact before release.
+
+## Previous candidate gates — 2026-12-09, branch HEAD `6aa6b2a`
 
 **HOLD / NOT PRODUCTION READY.**
 
