@@ -100,6 +100,6 @@ export class TaskStateMachine {
 
   /** Verification failed: review -> failed (final unless explicitly retried). */
   rejectReview(taskId: string, reason: string, actor?: string): TaskTransitionResult {
-    return this.transition(taskId, 'review', 'failed', { reason, actor, patch: { failureReason: reason } })
+    return this.transition(taskId, 'review', 'failed', { reason, actor, patch: { failureReason: reason, resultSummary: null } })
   }
 }

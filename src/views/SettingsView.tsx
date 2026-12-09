@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { AGENTS } from '../app/agents'
 import { forgeApi } from '../shared/bridge'
-import type { AppInfo } from '../shared/ipc'
+import type { AppInfo, StorageUsageSnapshot } from '../shared/ipc'
 import { DatabaseIcon, ForgeMark } from '../components/icons'
 
 /**
@@ -13,6 +13,23 @@ import { DatabaseIcon, ForgeMark } from '../components/icons'
 export function SettingsView() {
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [loadState, setLoadState] = useState<'idle' | 'error-not-electron'>('idle')
+  const [storageUsage, setStorageUsage] = useState<StorageUsageSnapshot | null>(null)
+  const [storageState, setStorageState] = useState<'loading' | 'ready' | 'error'>('loading')
+
+  const refreshStorageUsage = useCallback((forceRefresh = false) => {
+    const settings = forgeApi?.settings
+    if (!settings) {
+      setStorageState('error')
+      return
+    }
+    setStorageState('loading')
+    void settings.getStorageUsage(forceRefresh).then((usage) => {
+      setStorageUsage(usage)
+      setStorageState('ready')
+    }).catch(() => {
+      setStorageState('error')
+    })
+  }, [])
 
   useEffect(() => {
     const api = forgeApi?.app
@@ -33,6 +50,10 @@ export function SettingsView() {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    refreshStorageUsage()
+  }, [refreshStorageUsage])
 
   return (
     <section className="view" aria-label="Settings">
@@ -114,17 +135,73 @@ export function SettingsView() {
             ))}
           </div>
 
-          <div className="panel">
-            <h2 className="settings-section-title">Persistence</h2>
-            <div className="callout callout-neutral">
-              <DatabaseIcon size={14} /> Chat and workflow data are stored locally in SQLite. Recent workspace
-              locations are stored on this device. Provider credentials are managed separately.
-            </div>
-          </div>
+          <StorageUsagePanel
+            usage={storageUsage}
+            state={storageState}
+            onRefresh={() => refreshStorageUsage(true)}
+          />
         </div>
       </div>
     </section>
   )
+}
+
+export function StorageUsagePanel({
+  usage,
+  state,
+  onRefresh,
+}: {
+  usage: StorageUsageSnapshot | null
+  state: 'loading' | 'ready' | 'error'
+  onRefresh: () => void
+}) {
+  return (
+    <div className="panel">
+      <h2 className="settings-section-title">Persistence</h2>
+      <div className="callout callout-neutral">
+        <DatabaseIcon size={14} /> Chat and workflow data are stored locally in SQLite. Recent workspace
+        locations are stored on this device. Artifacts and OpenCode data are also kept locally and can grow
+        over time. This estimate covers Forge's local profile only; it does not include workspace folders.
+        Provider credentials are managed separately.
+      </div>
+      {usage ? (
+        <>
+          <div role="status" aria-live="polite">
+            <SettingRow
+              name="Forge profile estimate"
+              detail={`Logical file size across ${usage.scannedFiles.toLocaleString()} files${usage.incomplete ? '; scan is partial' : ''}. Measured ${new Date(usage.generatedAt).toLocaleTimeString()}; files can change during measurement.`}
+              check={<span className="kv-version">{formatBytes(usage.totalBytes)}</span>}
+            />
+            <SettingRow name="Database and logs" check={<span className="kv-version">{formatBytes(usage.categories['database-and-logs'])}</span>} />
+            <SettingRow name="Artifacts" check={<span className="kv-version">{formatBytes(usage.categories.artifacts)}</span>} />
+            <SettingRow name="OpenCode data" check={<span className="kv-version">{formatBytes(usage.categories.opencode)}</span>} />
+            <SettingRow name="Other profile files" check={<span className="kv-version">{formatBytes(usage.categories.other)}</span>} />
+          </div>
+          {state === 'error' ? <div className="callout callout-neutral" role="status">Could not refresh; showing the last measurement.</div> : null}
+          {state === 'loading' ? <div className="callout callout-neutral" role="status" aria-live="polite">Refreshing Forge profile estimate…</div> : null}
+        </>
+      ) : (
+        <div className="callout callout-neutral" role="status" aria-live="polite">
+          {state === 'loading' ? 'Measuring Forge profile size…' : 'Forge profile size is unavailable.'}
+        </div>
+      )}
+      <button type="button" className="btn btn-sm" aria-label="Refresh Forge profile size estimate" onClick={onRefresh} disabled={state === 'loading'}>
+        {state === 'loading' ? 'Measuring…' : state === 'error' ? 'Retry measurement' : 'Refresh estimate'}
+      </button>
+    </div>
+  )
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024
+  let unit = units[0]
+  for (let index = 1; index < units.length && value >= 1024; index += 1) {
+    value /= 1024
+    unit = units[index]
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${unit}`
 }
 
 interface SettingRowProps {

@@ -150,6 +150,11 @@ export interface AsyncData<T> {
   reload: () => void
 }
 
+/** A newly enabled key is pending before its effect has started the loader. */
+export function isAsyncLoadPending(enabledKey: string | null, stateKey: string | null, stateLoading: boolean): boolean {
+  return !!enabledKey && (stateKey !== enabledKey || stateLoading)
+}
+
 /**
  * Loads data with `loader` whenever `enabledKey` or the refresh tick for
  * `refreshKeys` changes. Errors are surfaced, never swallowed; stale responses
@@ -193,7 +198,15 @@ export function useAsyncData<T>(
   }, [enabledKey, tick, manual])
 
   const reload = useCallback(() => setManual((value) => value + 1), [])
-  return { data: state.key === enabledKey ? state.data : null, error: state.error, loading: state.loading, reload }
+  const matchesKey = state.key === enabledKey
+  return {
+    data: matchesKey ? state.data : null,
+    error: matchesKey ? state.error : null,
+    // Effects run after the first render. Report a pending load immediately
+    // when a new key is enabled so consumers never render a false empty state.
+    loading: isAsyncLoadPending(enabledKey, state.key, state.loading),
+    reload,
+  }
 }
 
 /** Runs a user action, tracking busy state and surfacing any ForgeError. */

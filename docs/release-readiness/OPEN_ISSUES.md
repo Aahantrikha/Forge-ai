@@ -1,5 +1,36 @@
+## Current release gates — 2026-12-09, implementation revision `68fb6a1`
+
+**HOLD / NOT PRODUCTION READY.**
+
+| Priority | Open gate | Current state / next action |
+|---|---|---|
+| P1 | Corrected lifecycle runtime | Harness fix passed static QA/Security and `node --check`, but has not been rerun. Prior lifecycle run omitted OpenCode and did not retain the active app profile. Avoid repeated installs; validate one corrected run only when storage/evidence handling is resolved. |
+| P1 | Current-candidate UI acceptance | Client Acceptance is partial and withholds sign-off. Fresh action-time approval for exact ASAR UI check remains pending; use the existing disposable profile only. |
+| P1 | Writer → dependent verifier | Prior attempt stopped on free-model quota; verifier remained pending. No retry/model switch without new owner authorization. |
+| P1 | Final independent acceptance | Exact-package static reviews passed; whole-release Client, QA and Security acceptance remains open. |
+| P1 | Distribution posture | Default setup/app are unsigned; signing/publication remain owner-controlled. |
+| P2 | Storage retention | Settings meter is read-only. Lifecycle test Temp root remains (~900 MB at latest measurement); automatic review rejected cleanup. Preserve all user data and do not run more duplicated installs. |
+
 # Open release issues
 
+## Previous candidate record — 2026-12-09, source commit `239ee15` (superseded by the current gates above)
+
+The exact-source unpacked candidate built from this working tree has not been launched or installed. The previous package was launched once under the existing disposable profile, but Windows exposed its window as minimized and Computer Use could not inspect the screens; it was closed normally and the old profile passed read-only SQLite integrity/FK checks. No workflow/provider interaction happened in that launch. The current 2026-12-09 build reused the existing `release/0.1.0` output folder; no second package directory or app install was made.
+
+Current package: ASAR SHA-256 `7F0C5BE7B565B55DF6CACFB643821687685664EF1170A8CF9EF90EEE57743680`; setup SHA-256 `031294BAAFA88A12BD4A85BDA8D3E219C0F8A42E9DFD6554703C08F0FCF458FE`; app SHA-256 `A67DCC274B90CEC319E4F977BF38C3B7C89A977CC885C6C0DAD634463BB1039E`. Local checks found 650 ASAR entries, no dependency test/spec paths, exact HTML/main/preload/renderer asset byte matches, and the storage IPC in the packaged main. Independent Security, QA, and Frontend exact-package static reviews passed; runtime acceptance remains separate and open. Forge app/setup are unsigned.
+
+Still open: runtime/client acceptance of this candidate; successful dependent-verifier workflow (prior run exhausted free-model quota; no retry/model switch without fresh owner approval); exact-source installed lifecycle within the one-install/storage constraint; final independent whole-release QA/Security/Client sign-off; unsigned distribution decision; safe retention/cleanup policy (the meter only measures and does not delete). Keep **HOLD / NOT PRODUCTION READY**; do not merge or publish.
+
+## Current blockers — 2026-12-08, exact source `1674164`
+
+- **P1 — Candidate package review:** static Security/QA review passed for the size-trimmed exact-source package: 650 ASAR entries, zero dependency test/spec paths, source-to-ASAR links match. OpenCode binary is signed; Forge setup/app remain unsigned; exact-source install/upgrade/uninstall lifecycle is untested.
+- **P1 — Acceptance blocked by provider quota:** exact-source unpacked app run (workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`) dispatched one writer attempt. It called `forge_write_file`, then the provider returned `Free usage exceeded, subscribe to Go`; writer failed and dependent verifier remained pending. No retry/model switch, merge, or publication occurred. The owner approved one run only; a new attempt needs fresh approval.
+- **P1 — Truthful task summary:** root cause was a previous successful worker summary retained after later verification failure/cancellation/retry; Task Detail labeled it simply “Result.” Current source clears task-level summaries on failure/rejection/cancel/retry while preserving attempt history. Security scoped review passed; typecheck/lint/diff-check pass; serial suite passed (102 files, 1,295 passed, 20 skipped); focused dispatch-ledger suite passes 17/17 with direct failure/cancellation cases. The existing unpacked candidate predates the fix, so UI confirmation of this correction remains open.
+- **P1 — Client evidence and shutdown:** Task Detail, Integration, and Delivery Report UI/responsiveness evidence is missing. The owner closed the unpacked app normally; process inventory found no Forge AI/OpenCode process, and the isolated QA database passed `integrity_check` and `foreign_key_check`. No new candidate launch has occurred yet.
+- **P1 — Current-source installer lifecycle:** setup builds and is hash-linked to the source ASAR, but exact-source install/upgrade/uninstall lifecycle is not verified. Respect the one-install/storage constraint; do not install another copy.
+- **P1 — Independent final acceptance:** obtain updated QA, Security, and Client sign-off after the workflow and package evidence pass.
+- **P1 — Distribution posture:** current setup is NotSigned. Public signing/distribution decision and credentials remain owner-dependent.
+- **P2 — Storage growth visibility/retention:** Settings exposes no profile size or cleanup controls. SQLite events/chat/history, artifact files, and OpenCode cache have no app-level retention policy; per-command output and `forge.log` are bounded, and dirty/unmerged worktrees must remain protected. Deleting DB rows alone can orphan artifact files. Design a storage meter and explicit, recoverable cleanup after data-safety review; do not silently prune audits or user work. The package ASAR was reduced by 14.25% by excluding dependency test/spec files; no additional installation was made.
 ## Current blockers — 2026-12-08, installed acceptance
 
 **HOLD / NOT PRODUCTION READY.** The single installed disposable run reached the verifier but did not pass independent review. Preserve its DB/profile and do not install another copy.

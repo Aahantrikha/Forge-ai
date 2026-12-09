@@ -1,4 +1,4 @@
-// Run on Windows after building dist and dist-electron:
+// Run on Windows after npm run build has produced the exact candidate package:
 // node tests/packaging/windows-lifecycle.cjs
 // Both installers have a fresh QA identity. No existing Forge install is upgraded.
 const assert = require('node:assert/strict')
@@ -35,12 +35,27 @@ function sha256(file) {
 async function main() {
   assert.equal(process.platform, 'win32', 'This test exercises native Windows installers.')
   const projectDir = path.resolve(__dirname, '../..')
+  // Do not associate a lifecycle proof with only HEAD when tracked source is dirty.
+  execFileSync('git', ['diff-index', '--quiet', 'HEAD', '--'], { cwd: projectDir, stdio: 'ignore' })
+  const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], {
+    cwd: projectDir,
+    encoding: 'utf8',
+  }).split(/\r?\n/).filter(Boolean)
+  const preservedUntrackedRoots = new Set(['.test-temp', 'acceptance-profile-20261201'])
+  const unexpectedUntracked = untracked.filter((file) => {
+    const rootName = file.replaceAll('\\', '/').split('/')[0]
+    return !preservedUntrackedRoots.has(rootName)
+  })
+  assert.deepEqual(unexpectedUntracked, [], 'Lifecycle proof requires all untracked files to be explicitly accounted for.')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-installer-'))
   const guid = randomUUID()
   const name = 'forge-qa-' + guid.slice(0, 8)
   const id = 'test.forge.lifecycle.' + guid
   const installDir = path.join(root, name)
-  const userData = path.join(process.env.APPDATA, name)
+  // Keep the actual app profile inside this unique test root so the app-data
+  // retention assertion covers the profile Forge really used, while remaining
+  // isolated from any existing user or installation.
+  const userData = path.join(root, 'profile-data')
   const marker = path.join(userData, 'retention-test.txt')
   const knownFile = path.join(installDir, 'resources', 'app.asar')
   const uninstallKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + guid
@@ -56,7 +71,16 @@ async function main() {
     windowsVerbatimArguments: true,
   })
   const versionInstalled = () => JSON.parse(extractFile(knownFile, 'package.json').toString()).version
-  const smokeProfile = path.join(root, 'isolated-profile')
+  const smokeProfile = userData
+  const releaseVersion = require(path.join(projectDir, 'package.json')).version
+  const candidateResources = path.join(projectDir, 'release', releaseVersion, 'win-unpacked', 'resources')
+  const candidateAsar = path.join(candidateResources, 'app.asar')
+  const opencodeSource = path.join(candidateResources, 'opencode', 'opencode.exe')
+  assert.ok(fs.existsSync(opencodeSource), 'The bundled OpenCode runtime must exist before lifecycle packaging.')
+  const opencodeHash = sha256(opencodeSource)
+  const candidateAsarHash = sha256(candidateAsar)
+  const opencodeSourceRelative = path.relative(projectDir, opencodeSource)
+  const lifecycleArtifacts = []
   const currentSidOutput = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
   const currentSid = currentSidOutput.match(/S-1-(?:\d+-)+\d+/)?.[0]
   assert.ok(currentSid, 'Could not identify the current Windows user for ACL lifecycle checks.')
@@ -81,7 +105,15 @@ async function main() {
         productName: name,
         extraMetadata: { name, productName: name, version },
         electronDist: path.dirname(require('electron')),
-        win: { executableName: name, artifactName: name + '-setup.exe', signExecutable: false },
+        win: {
+          executableName: name,
+          artifactName: name + '-setup.exe',
+          signExecutable: false,
+          extraResources: [{
+            from: opencodeSourceRelative,
+            to: 'opencode/opencode.exe',
+          }],
+        },
         nsis: { guid, perMachine: false, allowElevation: false, createDesktopShortcut: false,
           createStartMenuShortcut: false, runAfterFinish: false },
       },
@@ -102,7 +134,43 @@ async function main() {
       },
     })
     assert.ok(verified, 'Refusing to run an installer without a verified disposable identity.')
-    return path.join(output, name + '-setup.exe')
+    const setupPath = path.join(output, name + '-setup.exe')
+    const asarPath = path.join(output, 'win-unpacked', 'resources', 'app.asar')
+    const packagedOpenCode = path.join(output, 'win-unpacked', 'resources', 'opencode', 'opencode.exe')
+    assert.equal(sha256(packagedOpenCode), opencodeHash, 'The QA install must contain the production OpenCode runtime.')
+    const artifact = {
+      version,
+      setupPath,
+      setupSha256: sha256(setupPath),
+      asarSha256: sha256(asarPath),
+      opencodeSha256: sha256(packagedOpenCode),
+      defaultCandidateAsarSha256: candidateAsarHash,
+    }
+    lifecycleArtifacts.push(artifact)
+    const stagingDirectory = path.join(output, 'win-unpacked')
+    const relativeStagingPath = path.relative(root, stagingDirectory)
+    assert.ok(
+      relativeStagingPath && !relativeStagingPath.startsWith('..') && !path.isAbsolute(relativeStagingPath),
+      'Refusing to remove a staging directory outside the unique lifecycle root.'
+    )
+    const rootStats = fs.lstatSync(root)
+    const outputStats = fs.lstatSync(output)
+    const stagingStats = fs.lstatSync(stagingDirectory)
+    assert.ok(rootStats.isDirectory() && !rootStats.isSymbolicLink(), 'Expected a real unique lifecycle root.')
+    assert.ok(outputStats.isDirectory() && !outputStats.isSymbolicLink(), 'Expected a real version output directory.')
+    assert.ok(stagingStats.isDirectory() && !stagingStats.isSymbolicLink(), 'Expected a generated staging directory.')
+    const realRoot = fs.realpathSync(root)
+    const realOutput = fs.realpathSync(output)
+    const realStaging = fs.realpathSync(stagingDirectory)
+    for (const realPath of [realOutput, realStaging]) {
+      const relativeRealPath = path.relative(realRoot, realPath)
+      assert.ok(
+        relativeRealPath && !relativeRealPath.startsWith('..') && !path.isAbsolute(relativeRealPath),
+        'Refusing to remove a staging directory whose real path escapes the lifecycle root.'
+      )
+    }
+    fs.rmSync(stagingDirectory, { recursive: true, force: false })
+    return setupPath
   }
 
   console.log('Windows lifecycle evidence directory:', root)
@@ -157,8 +225,13 @@ async function main() {
   fs.mkdirSync(installDir) // Existing empty destination remains a supported install target.
   runInstaller(first, ['/S', '/currentuser', '/D=' + installDir])
   assert.equal(versionInstalled(), '0.1.0')
+  assert.equal(sha256(knownFile), lifecycleArtifacts[0].asarSha256, 'Installed 0.1.0 ASAR must match the tested package.')
+  assert.equal(
+    sha256(path.join(installDir, 'resources', 'opencode', 'opencode.exe')),
+    opencodeHash,
+    'Installed 0.1.0 OpenCode runtime must match the production binary.'
+  )
   assert.equal(registered(), true)
-  fs.mkdirSync(smokeProfile)
   launchAndClose(path.join(installDir, name + '.exe'), smokeProfile)
 
   const protectedResourcesDirectory = path.join(installDir, 'resources')
@@ -229,6 +302,12 @@ async function main() {
 
   runInstaller(second, ['/S', '/currentuser'])
   assert.equal(versionInstalled(), '0.1.1')
+  assert.equal(sha256(knownFile), lifecycleArtifacts[1].asarSha256, 'Upgraded 0.1.1 ASAR must match the tested package.')
+  assert.equal(
+    sha256(path.join(installDir, 'resources', 'opencode', 'opencode.exe')),
+    opencodeHash,
+    'Installed 0.1.1 OpenCode runtime must match the production binary.'
+  )
   launchAndClose(path.join(installDir, name + '.exe'), smokeProfile)
   assert.equal(fs.readFileSync(marker, 'utf8'), guid)
 
@@ -300,21 +379,26 @@ async function main() {
   assert.equal(registered(), false)
   assert.equal(fs.existsSync(uninstall), false, 'Expected normal NSIS uninstall to remove its installed executable.')
   assert.equal(fs.readFileSync(marker, 'utf8'), guid)
+  const retainedDatabase = new DatabaseSync(path.join(userData, 'forge.db'), { readOnly: true })
+  try {
+    assert.equal(retainedDatabase.prepare('PRAGMA quick_check').get().quick_check, 'ok')
+  } finally {
+    retainedDatabase.close()
+  }
   assert.equal(fs.readFileSync(foreign, 'utf8'), guid)
   assert.equal(fs.readFileSync(reservedDebugLog, 'utf8'), 'user-owned ' + guid)
   assert.equal(fs.readFileSync(reservedIcon, 'utf8'), 'user-owned icon ' + guid)
-  fs.unlinkSync(marker)
-  fs.rmdirSync(userData) // Non-recursive: unexpected content is preserved.
   fs.writeFileSync(path.join(root, 'lifecycle-passed.json'), JSON.stringify({
+    sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: projectDir, encoding: 'utf8' }).trim(),
     guid, name, installDir, smokeProfile,
-    installers: [first, second],
+    installers: lifecycleArtifacts,
     verified: ['occupied target refused', '0.1.0 installed',
       'nonexistent and existing-empty destinations accepted',
       'unreadable destinations and registered subtrees refused',
       'foreign debug.log and uninstallerIcon.ico rejected during upgrade', '0.1.1 upgraded',
-      'both renderers loaded', 'both versions exited normally', 'SQLite integrity',
+      'both renderers loaded', 'both versions exited normally', 'SQLite PRAGMA quick_check',
       'wrong-target uninstaller refused', 'junction refused', 'hardlinks refused for upgrade and uninstall',
-      'registration removed', 'profile and unrelated files retained'],
+      'registration removed', 'active app profile and unrelated files retained after uninstall'],
   }, null, 2), { flag: 'wx' })
   console.log('Verified fresh install, packaged launch and graceful exit on both versions, user-data retention and scoped uninstall.')
 }

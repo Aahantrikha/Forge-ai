@@ -34,7 +34,9 @@ import { resolveUserDataOverride } from './ipc/user-data'
 import { resolveRendererTarget } from './security/renderer-target'
 import { createPipelineServices } from './orchestration/workflow-services'
 import { OpencodeReviewer, type ReviewerAdapter } from './verification/opencode-reviewer'
+import { createStorageUsageReader } from './observability/storage-usage'
 import type { AgentEvent } from '../src/shared/agent'
+import { openBoundedTextLog } from './observability/bounded-text-log'
 
 // Task W: FORGE_USER_DATA_DIR (absolute) redirects userData BEFORE anything
 // below opens the database, the log or the OpenCode runtime. Used by smoke
@@ -49,19 +51,13 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 const logPath = path.join(app.getPath('userData'), 'electron-debug.log')
-try {
-  fs.writeFileSync(logPath, `[${new Date().toISOString()}] Main process initialized\n`)
-} catch {
-  // Ignored if userData is not yet created
-}
+const diagnosticLog = openBoundedTextLog(logPath)
 
 function debugLog(msg: string) {
-  try {
-    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`)
-  } catch {
-    // Ignore
-  }
+  diagnosticLog.write(`[${new Date().toISOString()}] ${msg}`)
 }
+
+debugLog('Main process initialized')
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -101,6 +97,7 @@ const SECURITY_STATUS: AppInfo['security'] = {
 
 let win: BrowserWindow | null = null
 const userDataPath = app.getPath('userData')
+const readStorageUsage = createStorageUsageReader()
 const forge = createForgeContext(userDataPath)
 const chatHistoryService = new ChatHistoryService(forge.repositories.chatHistory)
 const workspaceService = new WorkspaceService({
@@ -344,6 +341,9 @@ function registerIpcHandlers() {
     isDevelopment,
     security: SECURITY_STATUS,
   }))
+  rendererIpc.handle(IpcChannels.settingsGetStorageUsage, (_event, forceRefresh: unknown) =>
+    readStorageUsage(userDataPath, forceRefresh === true)
+  )
 
   // Workspace controls — every argument is validated at the trust boundary.
   rendererIpc.handle(IpcChannels.workspaceOpenFolder, () => workspaceService.openFolder())

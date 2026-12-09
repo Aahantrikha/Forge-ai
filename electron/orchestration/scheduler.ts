@@ -758,7 +758,7 @@ export class ExecutionScheduler {
         settled.push(...this.ledger.cancelActiveForTask(task.id, reason))
         const fresh = this.options.repositories.tasks.getById(task.id)!
         if (!['completed', 'cancelled', 'failed'].includes(fresh.status)) {
-          this.tasks.transition(fresh.id, fresh.status, 'cancelled', { reason, actor })
+          this.tasks.transition(fresh.id, fresh.status, 'cancelled', { reason, actor, patch: { resultSummary: null } })
         }
       }
       return settled
@@ -781,7 +781,7 @@ export class ExecutionScheduler {
       this.ledger.cancelActiveForTask(taskId, reason)
       const fresh = this.tasks.get(taskId)
       if (!['completed', 'cancelled', 'failed'].includes(fresh.status)) {
-        this.tasks.transition(taskId, fresh.status, 'cancelled', { reason, actor })
+        this.tasks.transition(taskId, fresh.status, 'cancelled', { reason, actor, patch: { resultSummary: null } })
       }
     })
     for (const entry of this.inFlight.values()) {

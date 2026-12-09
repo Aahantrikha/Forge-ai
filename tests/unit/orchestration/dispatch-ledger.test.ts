@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { ForgeDatabase } from '../../../electron/persistence/database'
 import { createRepositories } from '../../../electron/persistence/repositories'
 import { DispatchLedger } from '../../../electron/orchestration/dispatch-ledger'
+import { TaskStateMachine } from '../../../electron/orchestration/task-state-machine'
 import {
   computeRetryBackoffMs,
   dispatchIdempotencyKey,
@@ -219,6 +220,34 @@ describe('DispatchLedger leases, settle and retries', () => {
     expect(errorCode(() => ledger.claim({ taskId: 't1', attempt: 4, assignment: assignment(), leaseOwner: 'A' }))).toBe('CONFLICT')
   })
 
+  it('clears stale task summaries on dispatch failure while retaining the attempt result', () => {
+    const h = makeHarness()
+    h.approveAndStart()
+    readyTask(h, 't1')
+    const ledger = ledgerFor(h)
+    const attempt = claimRunning(h, ledger, 't1')
+    h.context.repositories.tasks.update('t1', { resultSummary: 'earlier successful attempt' })
+
+    const settled = ledger.settle({ attemptId: attempt.id, state: 'failed', reason: 'provider quota', summary: 'Provider quota exceeded.' })
+
+    expect(settled.task).toMatchObject({ status: 'ready', resultSummary: null })
+    expect(settled.attempt.resultSummary).toBe('Provider quota exceeded.')
+  })
+
+  it('clears a stale task summary when an active attempt is cancelled', () => {
+    const h = makeHarness()
+    h.approveAndStart()
+    readyTask(h, 't1')
+    const ledger = ledgerFor(h)
+    const attempt = claimRunning(h, ledger, 't1')
+    h.context.repositories.tasks.update('t1', { resultSummary: 'earlier successful attempt' })
+
+    const [settled] = ledger.cancelActiveForTask('t1', 'user cancelled')
+
+    expect(settled.attempt.id).toBe(attempt.id)
+    expect(settled.task).toMatchObject({ status: 'cancelled', resultSummary: null })
+  })
+
   it.each(['security_violation', 'profile_violation'] as const)('never retries a %s', (failureClass) => {
     const h = makeHarness()
     h.approveAndStart()
@@ -261,6 +290,21 @@ describe('DispatchLedger leases, settle and retries', () => {
     expect(late.settled).toBe(false)
     expect(h.context.repositories.dispatch.getById(cancelled.id)!.state).toBe('cancelled')
     expect(h.task('t2').status).toBe('cancelled')
+  })
+
+  it('clears the task summary when verification rejects a successful attempt but keeps attempt history', () => {
+    const h = makeHarness()
+    h.approveAndStart()
+    readyTask(h, 't1')
+    const ledger = ledgerFor(h)
+    const attempt = claimRunning(h, ledger, 't1')
+    ledger.settle({ attemptId: attempt.id, state: 'succeeded', summary: 'Committed 1 file(s); awaiting verification.' })
+
+    const tasks = new TaskStateMachine({ database: h.context.database, repositories: h.context.repositories, clock: h.clock })
+    tasks.rejectReview('t1', 'verification failed')
+
+    expect(h.task('t1')).toMatchObject({ status: 'failed', resultSummary: null, failureReason: 'verification failed' })
+    expect(h.context.repositories.dispatch.getById(attempt.id)?.resultSummary).toContain('awaiting verification')
   })
 
   it('overdue running attempts time out', () => {

@@ -394,7 +394,11 @@ export class WorkflowControlService {
     const after = this.retryBlocker(taskId)
     if (!confirmed) return { retried: false, reason: 'user_declined', task: after.task }
     if (after.problem) throw new ForgeErrorImpl('CONFLICT', after.problem, { taskId, reason: after.reason })
-    this.scheduler.tasks.transition(taskId, 'failed', 'ready', { reason: 'retry requested by user', actor, patch: { failureReason: null } })
+    this.scheduler.tasks.transition(taskId, 'failed', 'ready', {
+      reason: 'retry requested by user',
+      actor,
+      patch: { failureReason: null, resultSummary: null },
+    })
     this.scheduler.workflows.recompute(after.task.workflowId)
     await this.scheduler.tick(after.task.workflowId)
     return { retried: true, task: this.options.repositories.tasks.getById(taskId)! }

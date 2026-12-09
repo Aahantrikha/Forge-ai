@@ -1,18 +1,83 @@
+## Latest continuation — 2026-12-09, implementation revision `68fb6a1`
+
+**HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed to origin. Latest app/test-harness implementation is commit `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`; follow-on branch commits update release documentation and evidence only. Product `main` remains unchanged. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
+
+Application-source evidence remains: focused selection-reconciliation tests 20/20; TypeScript, lint, and diff check passed; latest serial suite 105 files passed, 7 skipped, with 1,320 passed and 20 skipped (1,343 total), exit 0 in 1,197.26 s. `npm audit --omit=dev --audit-level=high` returned zero vulnerabilities. These checks predate only a test-harness correction; app source is unchanged. The 1,320 count was observed from live output; the persisted log is older at 1,317.
+
+Current default candidate: ASAR `FFA77B9F490F70ADA952CE97AE641AECF044D6E2BE09C595585EABAF24A02990` (10,653,955 B), setup `64ECF703ED8363286566CCC46A73F36D1A332D0B61F814FFBA95EF70EB1D9856` (184,560,705 B), app `BFF8A5C10A3F7FEA3F9D203459518E9A84BDE3739E42D5009E325B2585A75D5D` (250,417,152 B). Exact-package static Security, QA and Frontend reviews passed. The default package contains signed OpenCode `opencode.exe` (213,026,184 B; SHA-256 `520970E4FB362A1BE91B52B79960AA5FB24031CEB33F4C47E38A751A6B8A24B9`). Forge setup/app are unsigned.
+
+One current-source lifecycle run passed on the previous harness revision at commit `287ea89`: random identity, fresh install/upgrade, installer refusal guards, packaged shell launch/normal exit twice, SQLite `quick_check`, and scoped uninstall/registry cleanup. Independent QA/Security later found that run's harness omitted the OpenCode resource and checked a separate profile from the retained sentinel. They also found missing installed-payload hash assertions. The harness was corrected and pushed in `68fb6a1`: it now includes and hashes OpenCode in stage and installed versions, uses the active smoke profile for retention checks, binds evidence to a clean source commit, rejects unexpected untracked roots, and checks installed ASAR hashes. `node --check` and `git diff --check` pass; QA and Security static reviews pass. **The corrected harness has not been run.** Do not present the older lifecycle run as a full-payload/profile-retention pass. Exact default setup remains uninstalled.
+
+Client Acceptance is **PARTIAL; final acceptance withheld**: static source supports the intended supervised flow but no latest-candidate UI journey was observed. Fresh action-time authorization for the exact ASAR read-only UI check remains pending. Writer→dependent-verifier acceptance is blocked by the previous free-model quota result; no retry/model switch without fresh owner authorization. Remaining gates: run the corrected full-payload lifecycle once without repeated installations, current candidate UI acceptance, successful verifier workflow if newly authorized, final whole-release QA/Security/Client sign-off, and unsigned distribution decision.
+
+The isolated lifecycle run's Temp tree remains at `C:/Users/AahanTrikha/AppData/Local/Temp/forge-installer-taxInU`. Latest measured size is 899,748,440 B (an earlier read measured 1,574,618,716 B; cause of the difference is unknown). The automatic review rejected recursive cleanup, and no alternate deletion route was attempted. Current C: free space is about 10.3 GB. No workflow/provider action, merge, signing, or publication occurred. Keep **HOLD**.
+
 # Release test matrix
 
-## Current in-progress fix — 2026-12-08
+## Previous exact-source candidate — 2026-12-09, source commit `239ee15` (superseded by the continuation above)
 
 | Gate | Result | Evidence / limit |
 |---|---|---|
-| Prior exact-source serial suite | Passed on earlier source only | 102 files passed; 1,292 tests passed, 20 skipped. Log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-exact-38fc4ad-20261208/full-suite.log`. This does **not** cover the current uncommitted audit diff. |
-| One installed disposable workflow | Failed end-to-end; retain evidence | Writer wrote exact five-byte `HELLO`; dependent verifier inherited commit and `node check.cjs` passed. Independent review failed; workflow is blocked, verifier is `failed/review_not_met`, with no integration run/merge approval. Demo `main` unchanged. See `PROJECT_HANDOFF.md`. |
-| Command request provenance fix | Focused/source review passed; full release gates open | Stores no command text or hash; uses the approval ID already bound to exact command/scope, a display-allowlisted literal label, matching worker execution approval ID, and Forge-computed retry boolean. Legacy command audit without approval ID fails closed. Focused regressions 5/5, TypeScript, lint, diff check, Backend and Security scoped reviews passed. Full serial suite/build/installed workflow not rerun for this diff. |
-| Client UI/close evidence | Open | No saved screenshot/responsiveness sample for Task Detail, Integration or Delivery Report; clean app shutdown not confirmed. Reuse the one installed QA app and profile; no reinstall. |
-| Current-source package/install | Not run for this patch | Existing unsigned package predates the current diff. Owner requested no repeated installs. Keep this gate open until source passes and any needed new UI action is separately authorized; never claim current-source install linkage. |
+| Serial suite | Passed | 105 files passed, 7 skipped; 1,317 passed, 20 skipped; exit 0; 2,024.62 s. Log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-storage-meter-final-20261209.log`. |
+| TypeScript / lint / diff | Passed | Final source: `npx tsc --noEmit`, `npm run lint`, `git diff --check`. |
+| Focused changes | Passed | Storage-meter and acceptance-render tests: 21/21; independent QA reran these current files. |
+| Build/package | Passed | One in-place `npm run build`; ASAR SHA-256 `7F0C5BE7B565B55DF6CACFB643821687685664EF1170A8CF9EF90EEE57743680`, 650 entries, zero dependency test/spec paths. Main/preload/HTML/renderer CSS/JS byte-match build outputs; storage IPC present. |
+| Artifact signatures | Not signed | Setup/app `NotSigned`; no signing certificate configured. |
+| UI/runtime/installer | Open | Current candidate is unlaunched/uninstalled. The previous hash showed a minimized window and could not be inspected. End-to-end writer/verifier remains blocked by the provider-quota failure; no retry. |
+| Overall readiness | HOLD | Independent Security/QA/Frontend exact-package static reviews passed. Runtime/client UI acceptance, successful verifier workflow, installed lifecycle, and distribution posture remain open; do not merge/publish. |
 
-Current delivery branch HEAD before the in-progress source/docs edits: `711c283`. Product `main` remains untouched. Current free disk space must be checked before further artifact-producing work.
+## Read-only unpacked UI check — 2026-12-08, optimized candidate
 
-## Current candidate — 2026-12-08, branch `forge/business-owner-delivery-2026-11-29`
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Candidate launch | Passed, limited | Opened unpacked `Forge AI.exe` once from the optimized package under the existing disposable profile; no install or workflow retry. |
+| Settings security panel | Passed, limited | Context isolation and renderer sandbox enabled; Node integration disabled; IPC whitelist enforced (93 channels). |
+| Task Detail / Integration / Delivery Report | Not reached; source fix pending runtime | The first accessibility snapshot preceded async loading and session selection began null. Source now shows pending immediately and selects the most-recent project/newest workflow when no valid selection exists, with ARIA active states. Runtime evidence still needed. |
+| Graceful close / database | Passed | Candidate closed normally; no Forge AI process remained. Read-only SQLite integrity was `ok`; foreign-key check returned no rows. |
+| Overall readiness | HOLD | This does not close provider-quota workflow acceptance, installed lifecycle, or independent final client sign-off. |
+
+## Working-tree storage/UI changes — 2026-12-08
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Settings storage disclosure | Focused render passed | Two new copy assertions; combined focused run passed 12/12 across the render and bounded-log test files. No storage accounting/cleanup behavior is implemented. |
+| Bounded debug log | Scoped Security pass, limited | Uses exclusive file creation and held-descriptor writes, refuses links/reparse points/hardlinks, compares identity, and caps one session file at 5 MiB / entries at 64 KiB. Security accepts with documented same-user rename limitation; diagnostics are best-effort. |
+| Exact-source package linkage | Open | These working-tree source changes postdate package `42c18d8`; no rebuild was performed. |
+| Agents project/workflow listing | Source fix focused-tested; runtime open | Initial AX snapshot preceded async loading and session selection began null. Source now reports pending immediately, selects most-recent project/newest workflow when no valid selection exists, and exposes ARIA active states. Fresh candidate UI check remains required. |
+
+## Supplemental source fix — 2026-12-08
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Task summary lifecycle fix | Scoped Security review passed | Failure, verification rejection, cancellation, revoked retry, and explicit retry clear the task-level summary; dispatch-attempt summary remains historical evidence. |
+| Serial suite | Passed before two additional regressions were added | 102 files passed, 1,295 tests passed, 20 skipped; exit 0; 1,088.50 s. |
+| Focused regression | Passed after additional cases | `tests/unit/orchestration/dispatch-ledger.test.ts`: 17/17, including verification rejection, dispatch failure, cancellation, and attempt-history retention. |
+| Typecheck / lint / diff check | Passed | `npx tsc --noEmit`, `npm run lint`, `git diff --check`. |
+| Exact-source package | Open | Existing setup/ASAR hashes predate this fix; no rebuild/install occurred. |
+
+## Size-optimized package — 2026-12-08
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Build | Passed | In-place `npm run build`; no install. Two non-fatal Zod Rollup annotation warnings. |
+| ASAR contents and size | Passed scoped Security/QA review | 650 entries; zero dependency test/spec paths; 10,645,552 bytes, down 1,769,337 bytes (14.25%) from the prior candidate. |
+| Source-to-ASAR linkage | Passed scoped QA review | `dist/index.html`, renderer CSS/JS, `dist-electron/main.js`, and `preload.mjs` byte-match build outputs. |
+| Artifacts | SHA-256 captured | ASAR `071CB5938F8D465DCA18B951742C31BF60A6AA8AC109CECA6C03A24CF724FBBC`; setup `3CD8C4CB24F25A0D0A67734585BFBF268269EFAC4D58E3E5AFC8044D79C437AA`; app exe `F15D19214BF240A8D053F6F772CB94B575F7F4266372BD0A029E5F814961B6DF`. |
+| Signatures | NotSigned | Forge app and setup unsigned; bundled OpenCode binary is signed. |
+| Runtime, lifecycle, client acceptance | Open | Candidate has not been launched or installed. Prior workflow hit free-model quota; verifier remained pending. |
+
+## Exact-source candidate — 2026-12-08, commit `16741643ad8c30a7395b13828c04f1ea12a49439`
+
+| Gate | Result | Evidence / limit |
+|---|---|---|
+| Serial source suite | Passed | 102 files passed; 1,294 tests passed, 20 skipped; 1,058.68 s. Log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-1674164-20261208/full-suite.log`. |
+| TypeScript, lint, diff, production audit | Passed | `npx tsc --noEmit`, `npm run lint`, `git diff --check`, `npm audit --omit=dev --audit-level=high` exit 0; audit found 0 production vulnerabilities. |
+| Build and source linkage | Passed | `npm run build` exit 0. Main/preload/HTML/renderer JS/CSS byte-match source build outputs in ASAR. Setup 184,811,404 bytes, SHA-256 `AC4D269EC33EEB87C23B169582B3A9D3DD57D88CBD772C05361C8E427D2FA403`; ASAR SHA-256 `C58A57E09B1A14C7F2D041656C52D5F0E54398FCD0EC7064CCD1D222F634CE58`. Authenticode `NotSigned`; Static package Security review passed; installer lifecycle remains unverified. |
+| Independent source review | Passed scoped QA review | QA reviewed current committed approval/request/retry/execution fix and tests. This does not certify UI or installed acceptance. |
+| Exact-source unpacked writer → verifier journey | Blocked; not a pass | Workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`; one writer attempt called only `forge_write_file` with `docs/hello.md`=`HELLO`, then provider quota failed (`Free usage exceeded, subscribe to Go`). Writer task failed; verifier stayed pending due dependency failure; execution board blocked/no runnable tasks. No retry/model switch, merge, or publish. No writer commit/verifier pass is claimed. No install was performed. |
+| UI and lifecycle acceptance | Partial; open | The exact-source unpacked app opened against the disposable profile and plan/assignment/execution approval were exercised. Full Task Detail/Integration/Delivery Report evidence, graceful shutdown, and post-close SQLite integrity remain unverified. Installer lifecycle for exact source remains unverified. |
+| Overall readiness | HOLD | Current-source test/build/package static review pass, but acceptance is blocked by model quota; exact-source lifecycle, successful dependent verification/review, truthful final report evidence, client acceptance, and final reviews remain open. |
+## Prior candidate `7f7bf05` — historical evidence
 
 | Gate | Result | Evidence / limit |
 |---|---|---|

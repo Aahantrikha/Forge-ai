@@ -1,12 +1,69 @@
 # Release engineering work log
 
-## 2026-12-08 — Installed acceptance audit and cross-platform handoff
+## 2026-12-09 — Bounded local storage estimate and exact-source package
 
-- The one random-identity installed QA run reached the dependent verifier. Writer commit `86c6f241c5fa3935b498ec55acb62ce887adcda6` added only `docs/hello.md` with exact bytes `HELLO`; verifier inherited the commit, changed no files, and `node check.cjs` passed. Independent review failed; persisted workflow is blocked, verifier is `failed/review_not_met`, and there is no integration run or merge approval. Demo `main` remained unchanged. QA, Security, and Client audits found no unauthorized process or merge. Client acceptance remains HOLD; see [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md).
+- Added a read-only profile-size estimate to Settings. It reports logical bytes by database/logs, artifacts, OpenCode, and other Forge-owned profile files; excludes workspace folders, returns no paths, does not delete data, skips links, and shows partial results honestly.
+- Backend scan limits: 10,000 entries, depth 24, and a cooperative 1.5-second target. Main-process reads coalesce concurrent requests, cache for 30 seconds, and throttle forced refresh to one per five seconds. Security re-review resolved the repeated-scan resource risk; one blocked filesystem call can exceed the cooperative time target.
+- Focused storage-meter + acceptance-render tests passed 21/21 (independently rerun by QA). Full serial suite passed 105 files, 7 skipped; 1,317 tests passed, 20 skipped; exit 0; 2,024.62 seconds. Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-storage-meter-final-20261209.log`. TypeScript, lint, and diff check passed.
+- One in-place build passed without installing or creating a duplicate package output directory. ASAR is 10,653,921 B, SHA-256 `7F0C5BE7B565B55DF6CACFB643821687685664EF1170A8CF9EF90EEE57743680`; setup is 184,561,640 B, SHA-256 `031294BAAFA88A12BD4A85BDA8D3E219C0F8A42E9DFD6554703C08F0FCF458FE`; app executable is 250,417,152 B, SHA-256 `A67DCC274B90CEC319E4F977BF38C3B7C89A977CC885C6C0DAD634463BB1039E`. ASAR has 650 entries and zero test/spec paths; HTML/main/preload/renderer assets match byte-for-byte. Forge setup/app are unsigned.
+- Independent Security, QA, and Frontend exact-package static re-reviews passed. `npm audit --omit=dev --audit-level=high` reported zero vulnerabilities. Current candidate has not been opened or installed. Previous minimized-window launch remains the only runtime evidence; it did not inspect screens. Provider-quota failure remains unchanged. Do not retry workflow/model, install, merge, sign, or publish without the applicable fresh owner authorization.
+- Source/docs remain uncommitted on branch based on `d425b4b`; product `main` is unchanged. Preserve `.test-temp/` and `acceptance-profile-20261201/`.
+
+## 2026-12-09 — Exact-source final suite and in-place package
+
+- Final serial Vitest passed: 104 files, 7 skipped; 1,307 passed, 20 skipped; exit 0, 1,112.12 seconds. Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-current-20261208/full-suite-final.log`. Final focused trio passed 20/20; typecheck, lint and diff-check passed.
+- Ran `npm run build` once in the existing release folder. Build/package exit 0; no install or duplicate package copy. ASAR/setup/app SHA-256 and sizes are recorded in STATUS.md and TEST_MATRIX.md. Main/preload/HTML/renderer JS/CSS byte-match. ASAR has 650 entries and no test/spec paths.
+- Setup and app remain unsigned. Independent QA/Security static package reviews passed. The owner approved one read-only launch for this exact hash; Windows kept the window minimized and Computer Use could not restore it, so no screens were inspected. A normal CloseMainWindow request closed the app; child processes drained. Existing disposable SQLite passed integrity/FK checks. No install or workflow retry occurred.
+- Committed and pushed source plus release checkpoint as `e06d282` to `origin/forge/business-owner-delivery-2026-11-29`. Product `main` is unchanged. `.test-temp/` and `acceptance-profile-20261201/` were not staged.
+
+## 2026-12-08 — Read-only candidate launch and closeout
+
+- Opened optimized unpacked `Forge AI.exe` once with the existing disposable profile; no reinstall, workflow retry, provider/model action, or profile edit was performed.
+- Opened the demo workspace. Settings reported context isolation and renderer sandbox enabled, Node integration disabled, and IPC whitelist enforced across 93 channels.
+- The Agent Workspace showed no selected workflow and no project row in its accessibility tree, leaving Task Detail, Integration & Merge, and Delivery Report disabled. Subsequent read-only SQLite inspection found one registered project, two blocked workflows, and four tasks; the UI/database discrepancy is now a release defect to diagnose.
+- Closed the candidate normally with Alt+F4. `Get-Process` found no remaining Forge AI processes. Read-only SQLite `integrity_check` returned `ok`; `foreign_key_check` returned no rows.
+- This is limited launch, Settings, and shutdown evidence. It does not supersede the earlier provider-quota failure, prove a successful verifier, or certify an installed lifecycle. Product `main` and merge/publication state were untouched.
+
+## 2026-12-08 — Storage disclosure and bounded-log proposal
+
+- Frontend added Settings copy clarifying that artifacts and OpenCode data are stored locally and can grow, and that storage meter/retention controls are not available.
+- Backend replaced the first unsafe logger draft with exclusive file creation, held-descriptor writes, link and identity checks, a 5 MiB per-session cap, and a 64 KiB entry cap. Focused logger cases cover hardlinks, mocked symlink/reparse metadata, exclusive-create races, path replacement, Unicode truncation and size cap.
+- Independent Security reviewed the hardened logger and found no confirmed blocker. Residual: a same-user process with access to the profile can race a rename of the owned file or parent; descriptor writes do not follow a replacement link. Best-effort logging may disable itself on unsafe/inaccessible paths and is not audit evidence.
+- Combined current focused tests passed 19/19; TypeScript, lint, and diff check passed. No user log/profile data was changed.
+- The optimized package predates these working-tree source changes; no rebuild/install or second UI launch occurred.
+
+## 2026-12-08 — Task result-summary integrity fix
+
+- Traced the apparent success/blocked mismatch to task-level `resultSummary`: executor success writes it when the task enters review, but verification rejection or later cancellation/failure/retry had not cleared it. Task Detail displayed the retained value as an unqualified “Result.”
+- Updated dispatch failure/revocation, verification rejection, scheduler cancellation and explicit retry transitions to clear the task-level summary. The dispatch-attempt record preserves its own summary as history.
+- Added regressions for verification rejection after successful execution, direct dispatch failure, and cancellation; asserted attempt history survives. Focused `dispatch-ledger.test.ts` passes 17/17.
+- Serial suite passed on the source fix before the final two tests were added: 102 files passed, 1,295 tests passed, 20 skipped, exit 0, 1,088.50 seconds. Typecheck, lint and diff check passed. Security scoped review passed; QA review requested direct failure/cancellation cases, now added and focused-tested.
+- The existing candidate package predates this fix. No rebuild/install was performed. The approved unpacked UI workflow remains blocked because the free provider quota was exhausted; no retry/model switch was performed. Release remains HOLD.
+- The unpacked app and OpenCode process remained open. Computer Use could read the blocked state but could not activate the captured window for a graceful close. No force-kill was used; post-close SQLite integrity remains unverified. Avoid in-place rebuild while these processes are alive.
+
+## 2026-12-08 — Storage footprint audit
+
+- Backend, Frontend and Security independently reviewed storage behavior without editing files. Settings currently gives only qualitative local-storage copy, with no profile footprint or retention controls.
+- Confirmed bounded controls: `forge.log` rotates at 5 MiB with one prior generation; execution output is capped per command (default 1 MiB). Main-process `electron-debug.log` is truncated at startup but can grow during one run.
+- Persistent SQLite events/messages/history, artifact files, and OpenCode cache lack an app-level retention/quota policy. Worktree cleanup safely preserves dirty/unmerged content; this must remain protected. DB cascades can orphan physical artifact files, so cleanup requires a coordinated resumable design.
+- No install, rebuild, cache purge, or data deletion was performed. The owner said they will restore and close the minimized QA app; verify its process exit before the next in-place package build.
+
+## 2026-12-08 — Trim package test files
+
+- QA independently identified 199 dependency test/spec entries in the package ASAR. Added electron-builder globs to exclude nested `test`, `tests`, and `__tests__` directories plus `*.test.*` / `*.spec.*` dependency files. Electron-builder v26 docs confirm these `files` globs apply in the app directory, including dependency contents; runtime/build output trees are separately included.
+- Rebuilt once in place after the QA app was closed. Build passed; ASAR now has 650 entries and no test/spec matches. Five important packaged outputs (HTML, renderer CSS/JS, main, preload) still byte-match the build outputs. ASAR size fell 14.25%; setup fell 251,232 bytes. No second install.
+- New ASAR/setup/app SHA-256: `071CB5938F8D465DCA18B951742C31BF60A6AA8AC109CECA6C03A24CF724FBBC`, `3CD8C4CB24F25A0D0A67734585BFBF268269EFAC4D58E3E5AFC8044D79C437AA`, `F15D19214BF240A8D053F6F772CB94B575F7F4266372BD0A029E5F814961B6DF`. Forge artifacts remain unsigned; static Security/QA reviews are pending. No app launch/install has occurred for the trimmed build.
+- Independent Security and QA both passed the scoped static review. No runtime launch or install was included; exact-source lifecycle and client workflow acceptance remain open.
+
+## 2026-12-08 — Exact-source acceptance attempt and cross-platform handoff
+
+- On workflow `277e2b52-ec2b-4e1c-bc42-36c580bf2b0a`, the exact-source unpacked candidate was opened from `release/0.1.0/win-unpacked/Forge AI.exe` with the disposable QA profile. No installation was performed. The user approved one isolated writer → dependent verifier run; the plan and current task assignments were approved in-app.
+- Writer was assigned `Docs Writer File Only@v2`: only `write_file`/`edit_file`, writable `docs/**`, 600-second profile timeout, zero profile retries. Verifier was assigned `Docs Verifier Exact Command@v1`: no write/edit, `run_command` constrained to the exact `node check.cjs` task, 600-second timeout, zero retries. The verifier depends on the writer; merge/publication were excluded.
+- The writer made one attempt and called only `forge_write_file` with `docs/hello.md` and `HELLO`. The provider then failed with `Model provider quota or billing limit reached (not retried): Free usage exceeded, subscribe to Go`. The task is `failed`, attempt 1; verifier remains pending because the dependency failed; execution board says `blocked` and `no runnable tasks`. This is a failed/blocked acceptance attempt, not a pass. No retry or model switch was authorized or performed. No integration/merge/publication occurred. No claim is made that a writer commit was created or that the dependent verifier ran.
 - Root traced the gap to attempt-bound tool audit events omitting `run_command` request detail/correlation. Backend and Security independently reviewed the source fix. Security found failed-write metadata scope, command disclosure through hashes, and missing execution approval-ID binding; root corrected these and added regressions. The final design stores no command text/hash and correlates with the existing single-use approval ID bound to the exact command. Legacy rows without approval IDs fail closed with retry guidance. Focused tests 5/5, typecheck, lint and diff check passed; Backend and Security scoped reviews passed. Full suite/package/installed acceptance remain open.
 - Added `PROJECT_HANDOFF.md` in release-readiness docs for cross-platform KT, fixed engineering roles, storage limits, exact release boundary, next actions, and a ready-to-copy continuation prompt. Updated status/checkpoint/issues/test matrix to replace stale “UI pending” state with the actual blocked run.
 - Owner explicitly authorized pushing current work to the GitHub delivery branch. Product `main`, merge, publication, and signing remain unapproved.
-- No new app build/install was started. User-owned/untracked QA artifacts were preserved. Latest free-space check was about 4.9 GB before current test attempts.
+- No new install, rebuild, or package duplication was performed during this UI attempt. User-owned/untracked QA artifacts were preserved. Recheck free space before any artifact work.
 
 ## 2026-11-29 — Resume continuous delivery
 
@@ -74,3 +131,49 @@
 - Generated `release/nsis-longpath-probe/Forge AI-Windows-0.1.0-Setup.exe` (308,151,172 bytes); verified ASAR contains root `package.json` and `dist-electron/main.js`. A disposable install under `work/installed-nsis` succeeded. Installed launch created `work/installed-profile/forge.db`, then Chromium logged `install_dir_access.cc:52`: the app directory lacks an `ALL APPLICATION PACKAGES` read/execute ACE. The host denied the suggested `icacls` change. No real profile/database was used.
 - Independent GUI diagnostic reproduced the same package ACL restriction and confirmed it originates from host directory ACLs; no application code change was indicated. Candidate launch processes were stopped and checked for remaining Forge AI processes.
 - Final quick checks after package/manifest changes: `npx tsc --noEmit` passed, `npm run lint` passed, and another regular-path NSIS build succeeded. Squirrel, clean installed UI, restart/recovery, real-provider E2E, signing/icon decisions, and production acceptance remain open.
+
+## 2026-12-08 — Current-source suite and package verification
+
+- Verified delivery HEAD `16741643ad8c30a7395b13828c04f1ea12a49439`; product `main` remains unchanged. Preserved untracked QA directories.
+- Current-source serial suite passed: 102 files, 1,294 tests passed, 20 skipped; exit 0, duration 1,058.68 seconds. Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-1674164-20261208/full-suite.log`.
+- TypeScript, lint, diff check, and `npm audit --omit=dev --audit-level=high` passed; audit reports 0 production vulnerabilities. Independent QA passed scoped source-diff review.
+- Ran `npm run build` once for the current source; no installation. Setup SHA-256 `AC4D269EC33EEB87C23B169582B3A9D3DD57D88CBD772C05361C8E427D2FA403`, size 184,811,404 bytes; ASAR SHA-256 `C58A57E09B1A14C7F2D041656C52D5F0E54398FCD0EC7064CCD1D222F634CE58`. Main, preload, renderer HTML/JS/CSS source outputs match the ASAR. Authenticode: NotSigned. Static Security package review passed; installer lifecycle remains unverified.
+- Disk free space after build: about 3.73 GB. Existing installed QA app is older source and remains the only install. Its workflow is still blocked with failed independent review; no integration/merge approval. Client UI evidence and clean shutdown remain open. Release remains HOLD.
+
+- Independent Security reviewed the exact candidate setup/ASAR. Hashes matched; no source maps, environment files, certs, or Git metadata were found; signed OpenCode executable verified. Static NSIS review found fail-closed target/ACL checks and scoped explicit-file uninstall. Forge setup/app are unsigned, and exact-source lifecycle was not run; ASAR includes some third-party Zod source/test files as a nonblocking trim opportunity.
+
+## 2026-12-09 — Selection reconciliation, final source suite and rebuilt candidate
+
+- Fixed stale project/workflow selections by reconciling missing IDs to `null`; focused helper suite passed 20/20. TypeScript, lint and diff check passed.
+- Full serial suite passed 105 files, 7 skipped; 1,320 passed, 20 skipped, exit 0, 1,197.26 seconds. The prior persisted suite log is stale at 1,317 passed; latest result was observed directly and no new persistent log was captured.
+- Built once in place; no install or duplicate package. ASAR `FFA77B9F490F70ADA952CE97AE641AECF044D6E2BE09C595585EABAF24A02990` (10,653,955 B); setup `64ECF703ED8363286566CCC46A73F36D1A332D0B61F814FFBA95EF70EB1D9856` (184,560,705 B); app `BFF8A5C10A3F7FEA3F9D203459518E9A84BDE3739E42D5009E325B2585A75D5D` (250,417,152 B). ASAR 650 entries, no dependency test/spec paths, all five app payloads byte-match build outputs. App/setup unsigned.
+- Independent exact-package Security, QA and Frontend reviews passed. Existing QA profile SQLite integrity was `ok`, foreign-key check empty.
+- Updated release docs to supersede the previous candidate evidence. Current ASAR read-only launch approval is pending; no UI launch, install, workflow/provider operation, merge or publication occurred.
+- Pushed source commit `baa8edf97cf0bb5fbed858f0578f2d458270b1b3`. After documentation commit, push only this delivery branch; preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
+- Release remains HOLD: UI/client acceptance, verifier (quota-limited), exact-source installed lifecycle, final whole-release sign-offs, and distribution signing decision are open.
+
+## 2026-12-09 — Current-source Windows installer lifecycle and independent client review
+
+- Ran `node tests/packaging/windows-lifecycle.cjs` on source commit `287ea89`; exit 0. Disposable identity `forge-qa-6c4048cf`, GUID `6c4048cf-5561-45b4-8361-e88f1b32b36e`; install/upgrade, refusal guards, packaged renderer load/normal exit for both versions, SQLite integrity, scoped uninstall, registry removal and retention assertions passed.
+- Harness-created 0.1.0 setup: 184,641,224 B, SHA-256 `02079D9FAC5B63AB064CFF7B10DAC8BA8C8FAB74103F501D816EFD80BBC581F1`; 0.1.1 setup: 184,641,085 B, SHA-256 `27A262A52F930ECF70865EC4035DD50340506EDDD9DAF82B201835519214AA6C`. Custom app identity means these hashes differ from the default release setup; exact default-artifact install remains open. Proof: `docs/release-readiness/evidence/windows-lifecycle-2026-12-09.json`.
+- Uninstaller removed its install files and registry identity; profile marker and foreign files were retained by assertions, then the lifecycle harness removed its disposable profile marker. No installer process or reparse point remained.
+- Harness temp root contains 1,574,618,716 bytes of generated packages/profiles. Removal was rejected by automatic review for the explicit Temp root; no alternate deletion method was attempted. Preserve this as an open storage issue.
+- Independent Client Acceptance report: PARTIAL / final withheld. Source and package evidence support workflow structure and merge guard, but runtime navigation/data loading/usability and exact-candidate UI screens are not verified. Writer→dependent-verifier remains incomplete due quota.
+- Latest production audit: `npm audit --omit=dev --audit-level=high`, zero vulnerabilities.
+
+### Independent lifecycle-review corrections — 2026-12-09
+
+- Security and QA independently reviewed the test harness and proof. The 0.1.0/0.1.1 source-current lifecycle guards and normal installer/uninstaller registry behavior pass in the custom identity.
+- Scope narrowed: SQLite check is `PRAGMA quick_check`, not `integrity_check`; app smoke used a separate temp `FORGE_USER_DATA_DIR`, so retained AppData sentinel is not the actual active Forge profile.
+- QA found the harness programmatic `win` override omitted `extraResources`, so generated QA installers did not contain OpenCode. The default candidate itself does contain signed OpenCode at the recorded path/hash; the current-source lifecycle package omitted it. QA compared all 608 application payload files and reports equality except intentional package identity/version metadata.
+- Lifecycle packages use a different appId/name/version identity, so the default release setup was not installed. Full-payload/default-identity lifecycle and active-profile retention remain open.
+- Updated evidence manifest to include current commit, hashes, review limits and the retained-temp storage issue.
+
+## 2026-12-09 — Lifecycle harness corrections and current release status
+
+- After the scoped lifecycle pass, independent QA/Security found the custom harness had omitted OpenCode extraResources and separated the active smoke profile from the retention marker. QA also noted missing installed-payload hash linkage.
+- Corrected `tests/packaging/windows-lifecycle.cjs`: verifies clean tracked HEAD and no unexpected untracked roots (allowing only preserved QA directories), includes production OpenCode resource, hashes staged/installed ASAR and OpenCode on both versions, uses the active smoke profile as the retained profile, and checks SQLite quick_check after uninstall. Evidence records QA setup and payload hashes plus source HEAD.
+- `node --check tests/packaging/windows-lifecycle.cjs`, `git diff --check`, and independent static QA/Security review passed. The corrected installer harness was not rerun to avoid repeated >1 GB build/install consumption; the prior lifecycle pass is expressly limited.
+- Pushed harness fix at `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`. Product main untouched; untracked test/profile roots preserved.
+- Client Acceptance report remains PARTIAL/final withheld; exact current UI journey and successful writer→verifier are not accepted.
+- The unique lifecycle Temp root remains. Latest read-only scan measured 899,748,440 B; earlier scan reported 1,574,618,716 B. The automatic review rejected recursive cleanup, no alternative deletion method was attempted.
