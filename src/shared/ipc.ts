@@ -169,6 +169,7 @@ export type {
 /** Whitelisted channel names. Every value is used by an explicit handler. */
 export const IpcChannels = {
   appGetInfo: 'forge:app:get-info',
+  settingsGetStorageUsage: 'forge:settings:get-storage-usage',
 
   // Workspace channels (Milestone 2)
   workspaceOpenFolder: 'forge:workspace:open-folder',
@@ -306,6 +307,20 @@ export interface AppInfo {
   platform: string
   isDevelopment: boolean
   security: SecurityStatus
+}
+
+/** Read-only estimate of Forge's own local profile; file paths are never returned. */
+export interface StorageUsageSnapshot {
+  totalBytes: number
+  categories: {
+    'database-and-logs': number
+    artifacts: number
+    opencode: number
+    other: number
+  }
+  scannedFiles: number
+  incomplete: boolean
+  generatedAt: number
 }
 
 /** Typed API exposed to the renderer via `contextBridge` as `window.forgeAI`. */
@@ -464,6 +479,7 @@ export interface ForgeApi {
     get(request: WorkflowRef): Promise<DeliveryReportReadModel>
   }
   settings: {
+    getStorageUsage(forceRefresh?: boolean): Promise<StorageUsageSnapshot>
     getDefaultModel(): Promise<DefaultModelSetting>
     /** Validated against the live model list; an unavailable model is refused. */
     setDefaultModel(request: SetDefaultModelRequest): Promise<DefaultModelSetting>

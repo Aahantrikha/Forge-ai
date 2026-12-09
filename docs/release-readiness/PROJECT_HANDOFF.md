@@ -1,6 +1,18 @@
 # Forge AI — Project Handoff and Knowledge Transfer
 
-## Current snapshot — 2026-12-08, source/package candidate `16741643ad8c30a7395b13828c04f1ea12a49439`
+## Current continuation — 2026-12-09, delivery branch HEAD `d425b4b`
+
+**Release HOLD / NOT PRODUCTION READY.** Repository: `C:/Users/AahanTrikha/Documents/Codex/2026-11-29/files-pasted-by-the-user-forge-2/work/ForgeAI-delivery`; branch `forge/business-owner-delivery-2026-11-29`; HEAD `d425b4bb1d6fc5bef3648cd33c8763fd5b3e0757`, synchronized with `origin`; product `main` remains `ccecb6a5fbdd211d98c2a4fcf33e41820010c616`. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`; never stage or delete them.
+
+The current working tree adds a read-only Settings storage estimate. It scans only Forge's own `userData` profile, reports logical bytes by database/logs, artifacts, OpenCode, and other files, never returns paths, skips links, and does not include workspace folders. A scan is bounded at 10,000 entries, depth 24, and a cooperative 1.5-second target; concurrent requests coalesce, recent results cache for 30 seconds, and forced refresh is throttled to one per five seconds. No cleanup/deletion control was added. Frontend, QA, and Security implementation re-reviews found no blocker; Security notes a single slow filesystem call can exceed the time target.
+
+The exact stable-source serial suite passed: 105 files, 7 skipped; 1,317 passed, 20 skipped; exit 0; 2,024.62 seconds. Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-storage-meter-final-20261209.log`. Current focused storage-meter/acceptance suite independently passed 21/21. `npx tsc --noEmit`, `npm run lint`, and `git diff --check` passed.
+
+One in-place build now includes the storage meter. ASAR SHA-256 `7F0C5BE7B565B55DF6CACFB643821687685664EF1170A8CF9EF90EEE57743680` (10,653,921 B); setup SHA-256 `031294BAAFA88A12BD4A85BDA8D3E219C0F8A42E9DFD6554703C08F0FCF458FE` (184,561,640 B); app SHA-256 `A67DCC274B90CEC319E4F977BF38C3B7C89A977CC885C6C0DAD634463BB1039E` (250,417,152 B). ASAR has 650 entries, zero dependency test/spec paths, and byte-matches HTML/main/preload/renderer CSS/JS. Independent Security, QA, and Frontend static package reviews passed. `npm audit --omit=dev --audit-level=high` returned zero vulnerabilities. This candidate has not been launched or installed. The previous hash's approved read-only launch showed a minimized window that Computer Use could not restore; it was closed normally and the reused disposable SQLite DB remained intact. Do not relaunch without fresh action-time authorization. Do not install another copy.
+
+The approved writer attempt remains blocked by provider free quota; verifier did not run. Do not retry or switch models without fresh owner approval. Merge, signing, and publication remain unapproved. Next: receive static package re-reviews, commit/push only intended source/docs, and continue runtime/client acceptance only with fresh action-time approval. Keep HOLD because workflow, client screen acceptance, exact-source installer lifecycle, and final distribution decision remain open.
+
+## Previous snapshot — 2026-12-08, source/package candidate `16741643ad8c30a7395b13828c04f1ea12a49439`
 
 **Release HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29`; `main` remains untouched. Current-source validation is complete: serial Vitest 102 files passed, 1,294 tests passed, 20 skipped, exit 0 (1,058.68 s); `npx tsc --noEmit`, `npm run lint`, `git diff --check`, and `npm audit --omit=dev --audit-level=high` passed (0 production vulnerabilities). Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-1674164-20261208/full-suite.log`.
 
@@ -41,7 +53,7 @@ The immediate acceptance workflow is a disposable writer → dependent verifier 
 - Remote: `https://github.com/Aahantrikha/Forge-ai.git` (`origin`).
 - Work only on `forge/business-owner-delivery-2026-11-29`; push to that branch when authorized.
 - Product `main` baseline: `ccecb6a5fbdd211d98c2a4fcf33e41820010c616`. Preserve it; no merge, force-push, or release publication without a separate owner instruction.
-- Current delivery HEAD is `16741643ad8c30a7395b13828c04f1ea12a49439`, pushed to origin. Always inspect Git state and remote SHA before relying on it.
+- Previous handoff revision named `16741643ad8c30a7395b13828c04f1ea12a49439`; the authoritative current commit is recorded at the top of this document. Always inspect Git state and remote SHA before relying on any handoff text.
 - Originating Windows workspace was under `%USERPROFILE%\Documents\Codex\2026-11-29\files-pasted-by-the-user-forge-2\work\ForgeAI-delivery`; on another machine, locate the cloned repository root instead of assuming this path.
 - Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`. Do not stage or remove them. Stage explicit intended files only.
 - Disposable demo repo `main` was clean at `8f62db9da9a1fe1deb7b23574fa458286af5861f`; it is a local demo remote, not GitHub.

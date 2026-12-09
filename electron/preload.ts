@@ -27,6 +27,7 @@ import type {
   ProviderId,
   RendererSpawnAgentRequest,
   StartExecutionRequest,
+  StorageUsageSnapshot,
   SubmitPromptOptions,
   Worktree,
   WorktreeDiff,
@@ -237,6 +238,8 @@ const api: ForgeApi = {
     get: (request) => invokeForge(IpcChannels.reportGet, request),
   },
   settings: {
+    getStorageUsage: (forceRefresh = false) =>
+      invokeForge<StorageUsageSnapshot>(IpcChannels.settingsGetStorageUsage, forceRefresh),
     getDefaultModel: () => invokeForge(IpcChannels.settingsGetDefaultModel),
     setDefaultModel: (request) => invokeForge(IpcChannels.settingsSetDefaultModel, request),
   },

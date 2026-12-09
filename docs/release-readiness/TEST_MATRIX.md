@@ -1,16 +1,16 @@
 # Release test matrix
 
-## Exact-source candidate — 2026-12-09, committed as `e06d282` (based on `42c18d8`)
+## Exact-source candidate — 2026-12-09, uncommitted source based on `d425b4b`
 
 | Gate | Result | Evidence / limit |
 |---|---|---|
-| Serial suite | Passed | 104 files passed, 7 skipped; 1,307 passed, 20 skipped; exit 0; 1,112.12 s. Log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-current-20261208/full-suite-final.log`. |
+| Serial suite | Passed | 105 files passed, 7 skipped; 1,317 passed, 20 skipped; exit 0; 2,024.62 s. Log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-storage-meter-final-20261209.log`. |
 | TypeScript / lint / diff | Passed | Final source: `npx tsc --noEmit`, `npm run lint`, `git diff --check`. |
-| Focused changes | Passed | Logger, Agent Workspace, and acceptance-render tests: 20/20. |
-| Build/package | Passed | One in-place `npm run build`; ASAR 650 entries, zero dependency test/spec paths. Main/preload/HTML/renderer CSS/JS byte-match build outputs. |
+| Focused changes | Passed | Storage-meter and acceptance-render tests: 21/21; independent QA reran these current files. |
+| Build/package | Passed | One in-place `npm run build`; ASAR SHA-256 `7F0C5BE7B565B55DF6CACFB643821687685664EF1170A8CF9EF90EEE57743680`, 650 entries, zero dependency test/spec paths. Main/preload/HTML/renderer CSS/JS byte-match build outputs; storage IPC present. |
 | Artifact signatures | Not signed | Setup/app `NotSigned`; no signing certificate configured. |
-| UI/runtime/installer | Open | Exact candidate launched once without installation, but its window was minimized and inaccessible to Computer Use. Normal close completed; SQLite integrity/FK checks pass. End-to-end writer/verifier remains blocked by the previous provider-quota failure; no retry. |
-| Overall readiness | HOLD | Static QA/Security package reviews passed. Runtime/client UI acceptance, successful verifier workflow, installed lifecycle, and distribution posture remain open; do not merge/publish. |
+| UI/runtime/installer | Open | Current candidate is unlaunched/uninstalled. The previous hash showed a minimized window and could not be inspected. End-to-end writer/verifier remains blocked by the provider-quota failure; no retry. |
+| Overall readiness | HOLD | Independent Security/QA/Frontend static package reviews passed. Runtime/client UI acceptance, successful verifier workflow, installed lifecycle, and distribution posture remain open; do not merge/publish. |
 
 ## Read-only unpacked UI check — 2026-12-08, optimized candidate
 

@@ -34,6 +34,7 @@ import { resolveUserDataOverride } from './ipc/user-data'
 import { resolveRendererTarget } from './security/renderer-target'
 import { createPipelineServices } from './orchestration/workflow-services'
 import { OpencodeReviewer, type ReviewerAdapter } from './verification/opencode-reviewer'
+import { createStorageUsageReader } from './observability/storage-usage'
 import type { AgentEvent } from '../src/shared/agent'
 import { openBoundedTextLog } from './observability/bounded-text-log'
 
@@ -96,6 +97,7 @@ const SECURITY_STATUS: AppInfo['security'] = {
 
 let win: BrowserWindow | null = null
 const userDataPath = app.getPath('userData')
+const readStorageUsage = createStorageUsageReader()
 const forge = createForgeContext(userDataPath)
 const chatHistoryService = new ChatHistoryService(forge.repositories.chatHistory)
 const workspaceService = new WorkspaceService({
@@ -339,6 +341,9 @@ function registerIpcHandlers() {
     isDevelopment,
     security: SECURITY_STATUS,
   }))
+  rendererIpc.handle(IpcChannels.settingsGetStorageUsage, (_event, forceRefresh: unknown) =>
+    readStorageUsage(userDataPath, forceRefresh === true)
+  )
 
   // Workspace controls — every argument is validated at the trust boundary.
   rendererIpc.handle(IpcChannels.workspaceOpenFolder, () => workspaceService.openFolder())

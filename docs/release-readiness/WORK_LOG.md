@@ -1,5 +1,14 @@
 # Release engineering work log
 
+## 2026-12-09 — Bounded local storage estimate and exact-source package
+
+- Added a read-only profile-size estimate to Settings. It reports logical bytes by database/logs, artifacts, OpenCode, and other Forge-owned profile files; excludes workspace folders, returns no paths, does not delete data, skips links, and shows partial results honestly.
+- Backend scan limits: 10,000 entries, depth 24, and a cooperative 1.5-second target. Main-process reads coalesce concurrent requests, cache for 30 seconds, and throttle forced refresh to one per five seconds. Security re-review resolved the repeated-scan resource risk; one blocked filesystem call can exceed the cooperative time target.
+- Focused storage-meter + acceptance-render tests passed 21/21 (independently rerun by QA). Full serial suite passed 105 files, 7 skipped; 1,317 tests passed, 20 skipped; exit 0; 2,024.62 seconds. Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-storage-meter-final-20261209.log`. TypeScript, lint, and diff check passed.
+- One in-place build passed without installing or creating a duplicate package output directory. ASAR is 10,653,921 B, SHA-256 `7F0C5BE7B565B55DF6CACFB643821687685664EF1170A8CF9EF90EEE57743680`; setup is 184,561,640 B, SHA-256 `031294BAAFA88A12BD4A85BDA8D3E219C0F8A42E9DFD6554703C08F0FCF458FE`; app executable is 250,417,152 B, SHA-256 `A67DCC274B90CEC319E4F977BF38C3B7C89A977CC885C6C0DAD634463BB1039E`. ASAR has 650 entries and zero test/spec paths; HTML/main/preload/renderer assets match byte-for-byte. Forge setup/app are unsigned.
+- Independent Security, QA, and Frontend exact-package static re-reviews passed. `npm audit --omit=dev --audit-level=high` reported zero vulnerabilities. Current candidate has not been opened or installed. Previous minimized-window launch remains the only runtime evidence; it did not inspect screens. Provider-quota failure remains unchanged. Do not retry workflow/model, install, merge, sign, or publish without the applicable fresh owner authorization.
+- Source/docs remain uncommitted on branch based on `d425b4b`; product `main` is unchanged. Preserve `.test-temp/` and `acceptance-profile-20261201/`.
+
 ## 2026-12-09 — Exact-source final suite and in-place package
 
 - Final serial Vitest passed: 104 files, 7 skipped; 1,307 passed, 20 skipped; exit 0, 1,112.12 seconds. Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-current-20261208/full-suite-final.log`. Final focused trio passed 20/20; typecheck, lint and diff-check passed.

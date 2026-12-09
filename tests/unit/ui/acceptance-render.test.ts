@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentNav } from '../../../src/app/agent-workspace'
 import { ChatView } from '../../../src/views/ChatView'
-import { SettingsView } from '../../../src/views/SettingsView'
+import { SettingsView, StorageUsagePanel } from '../../../src/views/SettingsView'
 import { ApprovalsScreen } from '../../../src/views/agents/ApprovalsScreen'
 import { BoardScreen } from '../../../src/views/agents/BoardScreen'
 import { IntegrationScreen } from '../../../src/views/agents/IntegrationScreen'
@@ -207,8 +207,65 @@ describe('acceptance states rendered by Forge', () => {
     expect(markup).toContain('Chat and workflow data are stored locally in SQLite.')
     expect(markup).toContain('Recent workspace locations are stored on this device.')
     expect(markup).toContain('Artifacts and OpenCode data are also kept locally and can grow over time.')
-    expect(markup).toContain('Forge does not yet provide a storage meter or retention controls.')
+    expect(markup).toContain('This estimate covers Forge&#x27;s local profile only; it does not include workspace folders.')
+    expect(markup).toContain('Measuring Forge profile size…')
+    expect(markup).toContain('Measuring…')
+    expect(markup).toContain('aria-live="polite"')
     expect(markup).not.toContain('Preferences storage arrives with SQLite in Milestone 8')
+  })
+
+  it('renders the scoped storage estimate, categories, partial status and accessible refresh affordance', () => {
+    const markup = renderToStaticMarkup(createElement(StorageUsagePanel, {
+      usage: {
+        totalBytes: 1_048_576,
+        categories: { 'database-and-logs': 10, artifacts: 20, opencode: 30, other: 40 },
+        scannedFiles: 4,
+        incomplete: true,
+        generatedAt: 0,
+      },
+      state: 'ready',
+      onRefresh: vi.fn(),
+    }))
+
+    expect(markup).toContain('1.0 MB')
+    expect(markup).toContain('scan is partial')
+    expect(markup).toContain('Database and logs')
+    expect(markup).toContain('Artifacts')
+    expect(markup).toContain('OpenCode data')
+    expect(markup).toContain('Other profile files')
+    expect(markup).toContain('role="status" aria-live="polite"')
+    expect(markup).toContain('class="btn btn-sm"')
+    expect(markup).toContain('Refresh Forge profile size estimate')
+  })
+
+  it('shows a retry action when profile measurement fails', () => {
+    const markup = renderToStaticMarkup(createElement(StorageUsagePanel, {
+      usage: null,
+      state: 'error',
+      onRefresh: vi.fn(),
+    }))
+
+    expect(markup).toContain('Forge profile size is unavailable.')
+    expect(markup).toContain('Retry measurement')
+    expect(markup).toContain('role="status" aria-live="polite"')
+  })
+
+  it('announces a refresh while retaining the last measured profile snapshot', () => {
+    const markup = renderToStaticMarkup(createElement(StorageUsagePanel, {
+      usage: {
+        totalBytes: 10,
+        categories: { 'database-and-logs': 10, artifacts: 0, opencode: 0, other: 0 },
+        scannedFiles: 1,
+        incomplete: false,
+        generatedAt: 0,
+      },
+      state: 'loading',
+      onRefresh: vi.fn(),
+    }))
+
+    expect(markup).toContain('10 B')
+    expect(markup).toContain('Refreshing Forge profile estimate…')
+    expect(markup).toContain('disabled=""')
   })
 
   it('renders an unconfirmed merge when approval history lacks a merge commit', () => {
