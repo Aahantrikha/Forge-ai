@@ -1,4 +1,8 @@
-## Release hold — source revision `9a96e7c`
+## Release hold — source revision `0d750cc`
+
+Follow-up to independent QA: saved tasks with an older policy violation are refused at dispatch and verification. If startup discovers that Git advanced under a consumed merge approval, Forge records the observed commit and flags invalid eligibility without certifying successful work. Three focused regression cases passed, as did typecheck and scoped lint. The serial suite started before this follow-up and cannot certify this exact revision. Recheck independent QA findings before rebuilding.
+
+## Source revision `9a96e7c`
 
 The existing Windows package predates the late-failure fix. Production verification now waits for earlier attempts on the same task to finish teardown. The ledger withdraws invalid completion, and retry, integration and merge check policy failures in task history. Focused scheduler, verification and real-Git tests passed, including preservation of the target commit after refusal. A complete serial suite with live providers disabled started on December 9. Its final result and independent whole-release sign-off are pending.
 
