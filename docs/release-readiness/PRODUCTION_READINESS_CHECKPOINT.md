@@ -1,4 +1,8 @@
-## Release hold — source revision `65ffe0b`
+## Release hold — revision `d733f10`
+
+The previous serial run was deliberately stopped because its source changed mid-run. It has no passing result. After that process exited, the installed cross-spawn package was updated offline in place. npm changed exactly one package. A direct read of its package manifest returned 7.1.1 and a Windows child-process smoke check passed. A new serial run with real provider integration disabled started on revision `d733f10`, alongside lint and the in-place Windows build. On the original machine the expected Vitest output file is `release/serial-d733f10.json`. Check exit codes and candidate hashes before recording these gates as passed.
+
+## Previous Windows build — source revision `65ffe0b`
 
 After packaging, Security verified a lockfile-only change from cross-spawn 7.1.0 to 7.1.1 for the Windows build-tool advisory. The delivery manifest and lockfile now specify that patch, and a fresh full npm audit of the updated lock reported 14 moderate, zero high and zero critical findings. The existing dependency installation and hashed Windows package below predate the tooling patch. After the running suite completes, install the locked tooling patch in the existing checkout, verify the actual installed version, run the final suite and rebuild in place before accepting an artifact built with the corrected toolchain.
 
