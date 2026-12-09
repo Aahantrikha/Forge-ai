@@ -1,3 +1,16 @@
+## Current release gates — 2026-12-09, source `baa8edf`
+
+**HOLD / NOT PRODUCTION READY.** Current source and package checks pass, but this does not close release acceptance.
+
+| Priority | Open gate | Current state / next action |
+|---|---|---|
+| P1 | Read-only client UI acceptance | Fresh action-time response pending for exact ASAR `FFA77B9F…24A02990`; no launch until approved. Use the existing disposable profile, inspect settings and workflow screens, close normally. |
+| P1 | Writer → dependent verifier | Previous attempt stopped on free-model quota; verifier remained pending. No retry or model switch without new explicit authorization. |
+| P1 | Exact-source installer/runtime lifecycle | Current source has not been installed/launched for lifecycle verification. Respect storage limits; no duplicate install. |
+| P1 | Final independent acceptance | Obtain final QA, Security and Client sign-off on the release evidence. Current static artifact reviews passed. |
+| P1 | Distribution posture | Setup/app are unsigned; signing and publication remain owner-controlled. |
+| P2 | Storage controls | Settings has a read-only approximate storage meter; no retention/deletion controls. Do not silently prune user data or audit history. |
+
 # Open release issues
 
 ## Current continuation — 2026-12-09, source commit `239ee15`

@@ -141,3 +141,13 @@
 - Disk free space after build: about 3.73 GB. Existing installed QA app is older source and remains the only install. Its workflow is still blocked with failed independent review; no integration/merge approval. Client UI evidence and clean shutdown remain open. Release remains HOLD.
 
 - Independent Security reviewed the exact candidate setup/ASAR. Hashes matched; no source maps, environment files, certs, or Git metadata were found; signed OpenCode executable verified. Static NSIS review found fail-closed target/ACL checks and scoped explicit-file uninstall. Forge setup/app are unsigned, and exact-source lifecycle was not run; ASAR includes some third-party Zod source/test files as a nonblocking trim opportunity.
+
+## 2026-12-09 — Selection reconciliation, final source suite and rebuilt candidate
+
+- Fixed stale project/workflow selections by reconciling missing IDs to `null`; focused helper suite passed 20/20. TypeScript, lint and diff check passed.
+- Full serial suite passed 105 files, 7 skipped; 1,320 passed, 20 skipped, exit 0, 1,197.26 seconds. The prior persisted suite log is stale at 1,317 passed; latest result was observed directly and no new persistent log was captured.
+- Built once in place; no install or duplicate package. ASAR `FFA77B9F490F70ADA952CE97AE641AECF044D6E2BE09C595585EABAF24A02990` (10,653,955 B); setup `64ECF703ED8363286566CCC46A73F36D1A332D0B61F814FFBA95EF70EB1D9856` (184,560,705 B); app `BFF8A5C10A3F7FEA3F9D203459518E9A84BDE3739E42D5009E325B2585A75D5D` (250,417,152 B). ASAR 650 entries, no dependency test/spec paths, all five app payloads byte-match build outputs. App/setup unsigned.
+- Independent exact-package Security, QA and Frontend reviews passed. Existing QA profile SQLite integrity was `ok`, foreign-key check empty.
+- Updated release docs to supersede the previous candidate evidence. Current ASAR read-only launch approval is pending; no UI launch, install, workflow/provider operation, merge or publication occurred.
+- Pushed source commit `baa8edf97cf0bb5fbed858f0578f2d458270b1b3`. After documentation commit, push only this delivery branch; preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
+- Release remains HOLD: UI/client acceptance, verifier (quota-limited), exact-source installed lifecycle, final whole-release sign-offs, and distribution signing decision are open.
