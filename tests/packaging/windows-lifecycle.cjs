@@ -141,6 +141,29 @@ async function main() {
       opencodeSha256: sha256(packagedOpenCode),
     }
     lifecycleArtifacts.push(artifact)
+    const stagingDirectory = path.join(output, 'win-unpacked')
+    const relativeStagingPath = path.relative(root, stagingDirectory)
+    assert.ok(
+      relativeStagingPath && !relativeStagingPath.startsWith('..') && !path.isAbsolute(relativeStagingPath),
+      'Refusing to remove a staging directory outside the unique lifecycle root.'
+    )
+    const rootStats = fs.lstatSync(root)
+    const outputStats = fs.lstatSync(output)
+    const stagingStats = fs.lstatSync(stagingDirectory)
+    assert.ok(rootStats.isDirectory() && !rootStats.isSymbolicLink(), 'Expected a real unique lifecycle root.')
+    assert.ok(outputStats.isDirectory() && !outputStats.isSymbolicLink(), 'Expected a real version output directory.')
+    assert.ok(stagingStats.isDirectory() && !stagingStats.isSymbolicLink(), 'Expected a generated staging directory.')
+    const realRoot = fs.realpathSync(root)
+    const realOutput = fs.realpathSync(output)
+    const realStaging = fs.realpathSync(stagingDirectory)
+    for (const realPath of [realOutput, realStaging]) {
+      const relativeRealPath = path.relative(realRoot, realPath)
+      assert.ok(
+        relativeRealPath && !relativeRealPath.startsWith('..') && !path.isAbsolute(relativeRealPath),
+        'Refusing to remove a staging directory whose real path escapes the lifecycle root.'
+      )
+    }
+    fs.rmSync(stagingDirectory, { recursive: true, force: false })
     return setupPath
   }
 
