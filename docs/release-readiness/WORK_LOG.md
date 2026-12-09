@@ -168,3 +168,12 @@
 - QA found the harness programmatic `win` override omitted `extraResources`, so generated QA installers did not contain OpenCode. The default candidate itself does contain signed OpenCode at the recorded path/hash; the current-source lifecycle package omitted it. QA compared all 608 application payload files and reports equality except intentional package identity/version metadata.
 - Lifecycle packages use a different appId/name/version identity, so the default release setup was not installed. Full-payload/default-identity lifecycle and active-profile retention remain open.
 - Updated evidence manifest to include current commit, hashes, review limits and the retained-temp storage issue.
+
+## 2026-12-09 — Lifecycle harness corrections and current release status
+
+- After the scoped lifecycle pass, independent QA/Security found the custom harness had omitted OpenCode extraResources and separated the active smoke profile from the retention marker. QA also noted missing installed-payload hash linkage.
+- Corrected `tests/packaging/windows-lifecycle.cjs`: verifies clean tracked HEAD and no unexpected untracked roots (allowing only preserved QA directories), includes production OpenCode resource, hashes staged/installed ASAR and OpenCode on both versions, uses the active smoke profile as the retained profile, and checks SQLite quick_check after uninstall. Evidence records QA setup and payload hashes plus source HEAD.
+- `node --check tests/packaging/windows-lifecycle.cjs`, `git diff --check`, and independent static QA/Security review passed. The corrected installer harness was not rerun to avoid repeated >1 GB build/install consumption; the prior lifecycle pass is expressly limited.
+- Pushed harness fix at `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`. Product main untouched; untracked test/profile roots preserved.
+- Client Acceptance report remains PARTIAL/final withheld; exact current UI journey and successful writer→verifier are not accepted.
+- The unique lifecycle Temp root remains. Latest read-only scan measured 899,748,440 B; earlier scan reported 1,574,618,716 B. The automatic review rejected recursive cleanup, no alternative deletion method was attempted.

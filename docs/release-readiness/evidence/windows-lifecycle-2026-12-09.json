@@ -65,5 +65,13 @@
     "asarPayloadComparison": "Independent QA reports all 608 app payload files match current default ASAR except intentional package.json name/productName/version metadata.",
     "quickCheckOnly": true,
     "defaultReleaseSetupInstalled": false
+  },
+  "tempArtifactFootprint": {
+    "root": "C:/Users/AahanTrikha/AppData/Local/Temp/forge-installer-taxInU",
+    "currentlyPresent": true,
+    "latestMeasuredBytes": 899748440,
+    "earlierMeasuredBytes": 1574618716,
+    "explanation": "Two build output trees and the isolated smoke profile remain. The difference between the two read-only size measurements is unexplained; no cleanup command succeeded or was run through an alternate mechanism.",
+    "automaticReview": "Recursive cleanup was rejected for this Temp-root target."
   }
 }

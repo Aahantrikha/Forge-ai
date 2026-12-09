@@ -1,15 +1,15 @@
-## Current release gates — 2026-12-09, source commit `287ea89`
+## Current release gates — 2026-12-09, branch HEAD `68fb6a1`
 
 **HOLD / NOT PRODUCTION READY.**
 
 | Priority | Open gate | Current state / next action |
 |---|---|---|
-| P1 | Default/full-payload lifecycle | Current-source disposable-identity lifecycle passed with limits. Its QA packages omitted OpenCode, AppData sentinel was not the active profile, and default identity/setup was not installed. Fix harness config/assertions and verify the complete payload without repeated installs. |
-| P1 | Current-candidate UI acceptance | Client Acceptance is partial and withholds sign-off. Fresh action-time approval for the exact ASAR UI check is pending; if granted, use only the existing disposable profile. |
-| P1 | Writer → dependent verifier | Previous attempt stopped at free-model quota; verifier remained pending. No retry/model switch without new authorization. |
-| P1 | Final independent acceptance | Scoped lifecycle QA/Security reviews completed; whole-release Client, QA and Security acceptance remains open. |
-| P1 | Distribution posture | Default setup/app are unsigned; signing and publication remain owner-controlled. |
-| P2 | Storage retention | Settings has a read-only approximate meter, no cleanup controls. Lifecycle test left 1.57 GB of generated artifacts in `C:/Users/AahanTrikha/AppData/Local/Temp/forge-installer-taxInU`; automatic review rejected cleanup. Preserve other user data. |
+| P1 | Corrected lifecycle runtime | Harness fix passed static QA/Security and `node --check`, but has not been rerun. Prior lifecycle run omitted OpenCode and did not retain the active app profile. Avoid repeated installs; validate one corrected run only when storage/evidence handling is resolved. |
+| P1 | Current-candidate UI acceptance | Client Acceptance is partial and withholds sign-off. Fresh action-time approval for exact ASAR UI check remains pending; use the existing disposable profile only. |
+| P1 | Writer → dependent verifier | Prior attempt stopped on free-model quota; verifier remained pending. No retry/model switch without new owner authorization. |
+| P1 | Final independent acceptance | Exact-package static reviews passed; whole-release Client, QA and Security acceptance remains open. |
+| P1 | Distribution posture | Default setup/app are unsigned; signing/publication remain owner-controlled. |
+| P2 | Storage retention | Settings meter is read-only. Lifecycle test Temp root remains (~900 MB at latest measurement); automatic review rejected cleanup. Preserve all user data and do not run more duplicated installs. |
 
 # Open release issues
 
