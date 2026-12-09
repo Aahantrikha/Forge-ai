@@ -48,6 +48,16 @@ export function defaultProjectSelection(
   return [...projects].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)[0]?.id ?? null
 }
 
+/** Apply the default-project decision, including clearing an invalid selection. */
+export function reconcileProjectSelection(
+  projects: readonly Pick<ProjectView, 'id' | 'lastOpenedAt'>[],
+  selectedId: string | null,
+  select: (projectId: string | null) => void
+): void {
+  const nextId = defaultProjectSelection(projects, selectedId)
+  if (nextId !== selectedId) select(nextId)
+}
+
 /** Keep a still-valid selection; otherwise choose the newest workflow. */
 export function defaultWorkflowSelection(
   workflows: readonly Pick<Workflow, 'id' | 'createdAt'>[],
@@ -55,4 +65,14 @@ export function defaultWorkflowSelection(
 ): string | null {
   if (selectedId && workflows.some((workflow) => workflow.id === selectedId)) return selectedId
   return [...workflows].sort((a, b) => b.createdAt - a.createdAt)[0]?.id ?? null
+}
+
+/** Apply the default-workflow decision, including clearing an invalid selection. */
+export function reconcileWorkflowSelection(
+  workflows: readonly Pick<Workflow, 'id' | 'createdAt'>[],
+  selectedId: string | null,
+  select: (workflowId: string | null) => void
+): void {
+  const nextId = defaultWorkflowSelection(workflows, selectedId)
+  if (nextId !== selectedId) select(nextId)
 }

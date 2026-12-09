@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { defaultProjectSelection, defaultWorkflowSelection, type AgentNav } from '../../app/agent-workspace'
+import { reconcileProjectSelection, reconcileWorkflowSelection, type AgentNav } from '../../app/agent-workspace'
 import { forgeClient } from '../../app/forge-client'
 import { useAction, useAsyncData, useRecentEvents } from '../../app/forge-events'
 import { clip, formatTimestamp, shortId } from '../../app/view-models/format'
@@ -34,14 +34,12 @@ export function ProjectsScreen({ nav }: { nav: AgentNav }) {
   // click affordance. Explicit selections are preserved while they exist.
   useEffect(() => {
     if (projects.loading || !projects.data) return
-    const nextProjectId = defaultProjectSelection(projects.data, projectId)
-    if (nextProjectId && nextProjectId !== projectId) selectProject(nextProjectId)
+    reconcileProjectSelection(projects.data, projectId, selectProject)
   }, [projectId, projects.data, projects.loading, selectProject])
 
   useEffect(() => {
     if (!projectId || workflows.loading || !workflows.data) return
-    const nextWorkflowId = defaultWorkflowSelection(workflows.data, workflowId)
-    if (nextWorkflowId && nextWorkflowId !== workflowId) selectWorkflow(nextWorkflowId)
+    reconcileWorkflowSelection(workflows.data, workflowId, selectWorkflow)
   }, [projectId, selectWorkflow, workflowId, workflows.data, workflows.loading])
 
   const goalIssue = validateGoal(goal)
