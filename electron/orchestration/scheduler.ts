@@ -1,5 +1,6 @@
 import path from 'node:path'
 import {
+  hasPolicyViolation,
   isRetryableFailure,
   isTerminalWorkflowStatus,
   type BackoffPolicy,
@@ -491,7 +492,23 @@ export class ExecutionScheduler {
   private applyReadySet(workflowId: string): { promoted: string[]; blocked: string[] } {
     return this.tx(() => {
       const tasks = this.options.repositories.tasks.listByWorkflow(workflowId)
-      const result = computeReadySet(tasks)
+      // Older versions could persist a queued retry or pending review after a policy failure.
+      // Reconcile it before computing dependency state and assigning concurrency slots.
+      const violations = new Map(
+        this.options.repositories.dispatch.listByWorkflow(workflowId)
+          .filter(hasPolicyViolation)
+          .map((attempt) => [attempt.taskId, attempt])
+      )
+      const reconciled = tasks.map((task) => {
+        if (task.status !== 'ready' && task.status !== 'review') return task
+        const violation = violations.get(task.id)
+        if (!violation) return task
+        const reason = `Attempt ${violation.attempt} recorded ${violation.failureClass}.`
+        return this.tasks.transition(task.id, task.status, 'failed', {
+          reason, patch: { failureReason: reason, resultSummary: null },
+        }).task
+      })
+      const result = computeReadySet(reconciled)
       const promoted: string[] = []
       const blocked: string[] = []
       for (const entry of result.promote) {

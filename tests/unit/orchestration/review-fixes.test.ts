@@ -192,6 +192,32 @@ describe('M2: non-retryable failures surfacing during teardown revoke retries', 
     expect(attempts(h, 'legacy')).toHaveLength(2)
   })
 
+  it.each(['ready', 'review'] as const)('repairs a saved %s policy violation before allocating the last slot', async (savedStatus) => {
+    const h = makeHarness()
+    h.approveAndStart()
+    readyTask(h, 'legacy', undefined, 5)
+    const ledger = ledgerFor(h)
+    const first = ledger.claim({ taskId: 'legacy', attempt: 1, assignment: assignment(), leaseOwner: 'A' }).attempt!
+    ledger.settle({ attemptId: first.id, state: 'abandoned' })
+    if (savedStatus === 'review') {
+      h.clock.advance(1_000)
+      const second = ledger.claim({ taskId: 'legacy', attempt: 2, assignment: assignment(), leaseOwner: 'A' }).attempt!
+      ledger.markRunning(second.id, 'claimed')
+      ledger.settle({ attemptId: second.id, state: 'succeeded', summary: 'stale success' })
+    }
+    h.context.repositories.dispatch.reclassifyTerminal(first.id, 'profile_violation', 'legacy result', h.clock.now())
+    h.addTask({ id: 'dependent', dependencies: ['legacy'] })
+    h.addTask({ id: 'valid', fileOwnership: ['src/valid.ts'] })
+    h.assignments.set('legacy').set('valid')
+    h.clock.advance(5_000)
+    const scheduler = h.scheduler({ globalConcurrency: 1 })
+    const tick = await scheduler.tick(h.workflowId)
+    expect(tick.dispatched.map((attempt) => attempt.taskId)).toEqual(['valid'])
+    expect(h.task('legacy')).toMatchObject({ status: 'failed', resultSummary: null })
+    expect(h.task('dependent').status).toBe('blocked')
+    await scheduler.whenIdle()
+  })
+
   it('ledger.revokeRetry fails a newer active attempt when the retry already started', () => {
     const h = makeHarness()
     h.approveAndStart()
