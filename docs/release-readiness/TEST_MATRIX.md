@@ -1,6 +1,6 @@
 # Release test matrix
 
-## Exact-source candidate — 2026-12-09, uncommitted source based on `d425b4b`
+## Exact-source candidate — 2026-12-09, source commit `239ee15`
 
 | Gate | Result | Evidence / limit |
 |---|---|---|
@@ -10,7 +10,7 @@
 | Build/package | Passed | One in-place `npm run build`; ASAR SHA-256 `7F0C5BE7B565B55DF6CACFB643821687685664EF1170A8CF9EF90EEE57743680`, 650 entries, zero dependency test/spec paths. Main/preload/HTML/renderer CSS/JS byte-match build outputs; storage IPC present. |
 | Artifact signatures | Not signed | Setup/app `NotSigned`; no signing certificate configured. |
 | UI/runtime/installer | Open | Current candidate is unlaunched/uninstalled. The previous hash showed a minimized window and could not be inspected. End-to-end writer/verifier remains blocked by the provider-quota failure; no retry. |
-| Overall readiness | HOLD | Independent Security/QA/Frontend static package reviews passed. Runtime/client UI acceptance, successful verifier workflow, installed lifecycle, and distribution posture remain open; do not merge/publish. |
+| Overall readiness | HOLD | Independent Security/QA/Frontend exact-package static reviews passed. Runtime/client UI acceptance, successful verifier workflow, installed lifecycle, and distribution posture remain open; do not merge/publish. |
 
 ## Read-only unpacked UI check — 2026-12-08, optimized candidate
 

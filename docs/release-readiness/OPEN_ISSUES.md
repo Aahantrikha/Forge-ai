@@ -1,10 +1,10 @@
 # Open release issues
 
-## Current continuation — 2026-12-09, uncommitted source based on `d425b4b`
+## Current continuation — 2026-12-09, source commit `239ee15`
 
 The exact-source unpacked candidate built from this working tree has not been launched or installed. The previous package was launched once under the existing disposable profile, but Windows exposed its window as minimized and Computer Use could not inspect the screens; it was closed normally and the old profile passed read-only SQLite integrity/FK checks. No workflow/provider interaction happened in that launch. The current 2026-12-09 build reused the existing `release/0.1.0` output folder; no second package directory or app install was made.
 
-Current package: ASAR SHA-256 `7F0C5BE7B565B55DF6CACFB643821687685664EF1170A8CF9EF90EEE57743680`; setup SHA-256 `031294BAAFA88A12BD4A85BDA8D3E219C0F8A42E9DFD6554703C08F0FCF458FE`; app SHA-256 `A67DCC274B90CEC319E4F977BF38C3B7C89A977CC885C6C0DAD634463BB1039E`. Local checks found 650 ASAR entries, no dependency test/spec paths, exact HTML/main/preload/renderer asset byte matches, and the storage IPC in the packaged main. Independent Security, QA, and Frontend static package reviews passed; runtime acceptance remains separate and open. Forge app/setup are unsigned.
+Current package: ASAR SHA-256 `7F0C5BE7B565B55DF6CACFB643821687685664EF1170A8CF9EF90EEE57743680`; setup SHA-256 `031294BAAFA88A12BD4A85BDA8D3E219C0F8A42E9DFD6554703C08F0FCF458FE`; app SHA-256 `A67DCC274B90CEC319E4F977BF38C3B7C89A977CC885C6C0DAD634463BB1039E`. Local checks found 650 ASAR entries, no dependency test/spec paths, exact HTML/main/preload/renderer asset byte matches, and the storage IPC in the packaged main. Independent Security, QA, and Frontend exact-package static reviews passed; runtime acceptance remains separate and open. Forge app/setup are unsigned.
 
 Still open: runtime/client acceptance of this candidate; successful dependent-verifier workflow (prior run exhausted free-model quota; no retry/model switch without fresh owner approval); exact-source installed lifecycle within the one-install/storage constraint; final independent whole-release QA/Security/Client sign-off; unsigned distribution decision; safe retention/cleanup policy (the meter only measures and does not delete). Keep **HOLD / NOT PRODUCTION READY**; do not merge or publish.
 
