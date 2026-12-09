@@ -45,6 +45,7 @@ export interface VerificationServiceOptions {
   reviewer: ReviewerPort
   attemptResults: AttemptResultSource
   artifacts: VerificationArtifactStore
+  waitForEarlierAttempts?(taskId: string, attemptNumber: number): Promise<void>
   ticker?: WorkflowTicker
   events?: EventPublisher
   clock?: Clock
@@ -191,6 +192,11 @@ export class VerificationService {
     if (this.inProgress.has(task.id)) throw new ForgeErrorImpl('CONFLICT', 'Task is already being verified.', { taskId: task.id })
     this.inProgress.add(task.id)
     try {
+      if (this.options.waitForEarlierAttempts) {
+        await this.options.waitForEarlierAttempts(task.id, attempt.attempt)
+        const current = this.assertPreconditions(subject)
+        return await this.runVerification(subject, current.task, current.attempt)
+      }
       return await this.runVerification(subject, task, attempt)
     } finally {
       this.inProgress.delete(task.id)

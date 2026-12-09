@@ -354,9 +354,11 @@ export class WorkflowControlService {
     if (!['executing', 'blocked', 'paused'].includes(workflow.status) || workflow.cancelRequestedAt) {
       return { task, problem: `The workflow is "${workflow.status}"; tasks can only be retried while it runs.`, reason: 'workflow_not_running' }
     }
-    const latest = this.options.repositories.dispatch.latestForTask(task.id)
-    if (latest?.failureClass && NON_OVERRIDABLE_FAILURES.has(latest.failureClass)) {
-      return { task, problem: `The last attempt failed with ${latest.failureClass}; a policy violation cannot be retried.`, reason: 'policy_violation' }
+    const violation = this.options.repositories.dispatch.listByTask(task.id).find(
+      (attempt) => attempt.failureClass && NON_OVERRIDABLE_FAILURES.has(attempt.failureClass)
+    )
+    if (violation) {
+      return { task, problem: `Attempt ${violation.attempt} recorded ${violation.failureClass}. A policy violation cannot be retried.`, reason: 'policy_violation' }
     }
     const assignment = createAssignmentLookup(this.options.repositories.taskAssignments).getActiveAssignment(task.id)
     if (!assignment) return { task, problem: 'The task has no active assignment.', reason: 'unassigned' }

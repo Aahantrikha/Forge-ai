@@ -265,6 +265,7 @@ type AbortCause = 'cancel' | 'timeout' | 'lease' | 'shutdown'
 type Settled<T> = { kind: 'result'; value: T } | { kind: 'error'; error: unknown }
 
 interface InFlight {
+  attemptNumber: number
   attemptId: string
   workflowId: string
   taskId: string
@@ -386,6 +387,12 @@ export class ExecutionScheduler {
   private track(promise: Promise<unknown>): void {
     const tracked = promise.catch((error) => this.reportError(error, 'background')).finally(() => this.background.delete(tracked))
     this.background.add(tracked)
+  }
+
+  /** Verification of the latest attempt must observe any earlier teardown outcome. */
+  async waitForEarlierAttempts(taskId: string, attemptNumber: number): Promise<void> {
+    const earlier = [...this.inFlight.values()].filter((entry) => entry.taskId === taskId && entry.attemptNumber < attemptNumber)
+    await Promise.all(earlier.map((entry) => entry.promise))
   }
 
   get inFlightCount(): number {
@@ -526,6 +533,7 @@ export class ExecutionScheduler {
   private launch(attempt: DispatchAttempt, task: Task, assignment: ActiveAssignment): void {
     const controller = new AbortController()
     const entry: InFlight = {
+      attemptNumber: attempt.attempt,
       attemptId: attempt.id,
       workflowId: attempt.workflowId,
       taskId: attempt.taskId,

@@ -23,6 +23,21 @@ import { inspectCommittedDiff, safeDiffPath } from '../verification/diff-publica
 import { assertNoConfiguredMergeDrivers, COMMIT_SHA, resolveCommit, runGit, statusEntries } from '../verification/git'
 import { assertUserActor, type VerificationProfileService } from '../verification/verification-profile-service'
 
+/** Recheck persisted evidence even for workflows completed by an earlier Forge version. */
+export function requireEligibleTasks(repos: Repositories, workflowId: string): Task[] {
+  const tasks = repos.tasks.listByWorkflow(workflowId)
+  const incomplete = tasks.filter((task) => task.status !== 'completed')
+  if (tasks.length === 0 || incomplete.length > 0) {
+    throw new ForgeErrorImpl('CONFLICT', 'All tasks must be completed (verified) before integration.', { incomplete: incomplete.map((task) => task.id) })
+  }
+  const violation = repos.dispatch.listByWorkflow(workflowId).find((attempt) =>
+    attempt.failureClass === 'security_violation' || attempt.failureClass === 'profile_violation')
+  if (violation) {
+    throw new ForgeErrorImpl('CONFLICT', 'A task attempt reported a policy violation.', { taskId: violation.taskId, attemptId: violation.id })
+  }
+  return tasks
+}
+
 export const INTEGRATION_ACTOR = 'forge-integration'
 
 export interface IntegrationServiceOptions {
@@ -188,11 +203,7 @@ export class IntegrationService {
     const repoPath = fs.realpathSync.native(project.path)
     const baseCommit = workflow.baseCommit
 
-    const tasks = this.repos.tasks.listByWorkflow(workflowId)
-    const incomplete = tasks.filter((task) => task.status !== 'completed')
-    if (tasks.length === 0 || incomplete.length > 0) {
-      throw new ForgeErrorImpl('CONFLICT', 'All tasks must be completed (verified) before integration.', { incomplete: incomplete.map((task) => task.id) })
-    }
+    const tasks = requireEligibleTasks(this.repos, workflowId)
     // Only the head Forge VERIFIED is integrated (never an executor claim).
     const verified = new Map<string, VerificationRun>()
     for (const task of tasks) {
@@ -320,6 +331,7 @@ export class IntegrationService {
         return outcome('blocked')
       }
       this.repos.verification.updateRun(verification.id, { profileId: profile.id, profileHash: profile.commandsHash })
+      requireEligibleTasks(this.repos, workflowId)
       const results = await this.options.runner.runProfile({ profile, workflowId, taskId: null, worktreePath: worktree.path })
       this.recordCommands(verification.id, results)
       const headAfter = await resolveCommit(worktree.path, 'HEAD')
@@ -332,6 +344,7 @@ export class IntegrationService {
         this.blockWorkflow(workflowId, reason)
         return outcome('verification_failed')
       }
+      requireEligibleTasks(this.repos, workflowId)
       this.repos.verification.updateRun(verification.id, { status: 'passed', finishedAt: this.clock.now() })
       runInTransaction(this.options.database, this.outbox, () => {
         integration.updateRun(run.id, { status: 'ready', finishedAt: this.clock.now() })
@@ -343,7 +356,12 @@ export class IntegrationService {
       })
       return outcome('ready')
     } catch (error) {
-      integration.updateRun(run.id, { status: 'error', failureReason: boundedReason(error, 'integration failed'), finishedAt: this.clock.now() })
+      const reason = boundedReason(error, 'integration failed')
+      const verificationId = integration.getRun(run.id)?.verificationRunId
+      if (verificationId && this.repos.verification.getRun(verificationId)?.status === 'running') {
+        this.repos.verification.updateRun(verificationId, { status: 'error', failureClass: 'internal_error', failureReason: reason, finishedAt: this.clock.now() })
+      }
+      integration.updateRun(run.id, { status: 'error', failureReason: reason, finishedAt: this.clock.now() })
       return outcome('error')
     }
   }

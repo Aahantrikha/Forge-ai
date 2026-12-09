@@ -411,7 +411,7 @@ export class DispatchLedger {
    * - still active => settle failed with the non-retryable class;
    * - terminal => reclassify it, then stop the task: fail a newer active
    *   attempt; otherwise ready -> failed (regardless of attemptCount) or
-   *   review -> failed with the classified reason.
+   *   invalidate review or completion with the classified reason.
    */
   revokeRetry(attemptId: string, failureClass: DispatchFailureClass, reason: string): RevokeResult {
     if (isRetryableFailure(failureClass)) {
@@ -447,6 +447,20 @@ export class DispatchLedger {
           patch: { failureReason: `${failureClass}: ${classified}`, resultSummary: null },
         })
         result.revokedRetry = true
+      } else if (task.status === 'completed') {
+        const failureReason = boundedReason(classified, failureClass)
+        this.tasks.transition(task.id, 'completed', 'failed', {
+          reason: failureReason,
+          patch: { failureReason, resultSummary: null },
+        })
+        const workflow = this.options.repositories.workflows.getById(task.workflowId)
+        if (workflow && !isTerminalWorkflowStatus(workflow.status)) {
+          const transition = this.options.repositories.workflows.transitionStatus(workflow.id, workflow.status, 'failed', {
+            reason: failureReason,
+            patch: { failureReason, completedAt: this.clock.now() },
+          })
+          this.outbox.defer(transition.event)
+        }
       } else if (task.status === 'review') {
         // a later attempt "succeeded", but an earlier one violated policy: never accept it
         this.tasks.transition(task.id, 'review', 'failed', {

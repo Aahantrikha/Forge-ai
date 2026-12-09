@@ -1,7 +1,7 @@
 import type { TaskStatus } from './task'
 
 /**
- * Explicit lifecycle for task state. Terminal states have no outgoing edges.
+ * Explicit lifecycle for task state. A late non-retryable attempt failure can invalidate completion.
  * `running -> review` is the normal exit of a successful execution attempt: an
  * agent's self-reported success is never completion; a separate verification
  * step moves `review -> completed` (there is no `running -> completed`).
@@ -17,7 +17,7 @@ export const TASK_STATUS_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> 
   awaiting_approval: ['running', 'blocked', 'failed', 'cancelled'],
   blocked: ['ready', 'cancelled'],
   review: ['completed', 'failed', 'cancelled'],
-  completed: [],
+  completed: ['failed'],
   failed: ['ready'],
   cancelled: [],
 }

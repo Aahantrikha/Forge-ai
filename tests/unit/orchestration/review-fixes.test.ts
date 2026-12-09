@@ -105,7 +105,14 @@ describe('M2: non-retryable failures surfacing during teardown revoke retries', 
     expect(scheduler.detectStuck().map((r) => r.retryScheduled)).toEqual([true])
     expect(h.task('a').status).toBe('ready')
 
+    let cleared = false
+    const earlier = scheduler.waitForEarlierAttempts('a', 2).then(() => { cleared = true })
+    await scheduler.waitForEarlierAttempts('a', 1) // excludes the current attempt
+    await scheduler.waitForEarlierAttempts('other', 2)
+    expect(cleared).toBe(false)
     h.executor.pending.get('a')!.resolve({ outcome: 'failed', summary: 'wrote outside worktree', failureClass: 'security_violation' })
+    await earlier
+    expect(h.task('a').status).toBe('failed')
     await scheduler.whenIdle()
     expect(attempts(h, 'a')).toEqual([
       expect.objectContaining({ state: 'timed_out', failureClass: 'security_violation', retryNotBefore: null }),
@@ -144,6 +151,30 @@ describe('M2: non-retryable failures surfacing during teardown revoke retries', 
     expect(attempts(h, 'a')[0]).toMatchObject({ state: 'timed_out', failureClass: 'timeout' })
     expect(h.task('a').status).toBe('ready')
   })
+
+  it.each(['executing', 'integration_review', 'awaiting_merge_approval'] as const)(
+    'invalidates verified completion and fails a workflow in %s on a late non-retryable failure',
+    (status) => {
+      const h = makeHarness()
+      h.approveAndStart()
+      readyTask(h, 't1', undefined, 5)
+      const ledger = ledgerFor(h)
+      const claim = (attempt: number) => ledger.claim({ taskId: 't1', attempt, assignment: assignment(), leaseOwner: 'A' }).attempt!
+      const first = claim(1)
+      ledger.settle({ attemptId: first.id, state: 'abandoned' })
+      h.clock.advance(1_000)
+      const second = claim(2)
+      ledger.markRunning(second.id, 'claimed')
+      ledger.settle({ attemptId: second.id, state: 'succeeded', summary: 'done' })
+      const { tasks, workflows } = h.context.repositories
+      tasks.transitionStatus('t1', 'review', 'completed')
+      if (status !== 'executing') workflows.transitionStatus(h.workflowId, 'executing', 'integration_review')
+      if (status === 'awaiting_merge_approval') workflows.transitionStatus(h.workflowId, 'integration_review', status)
+      ledger.revokeRetry(first.id, 'security_violation', 'late refusal')
+      expect(h.task('t1')).toMatchObject({ status: 'failed', resultSummary: null, failureReason: expect.stringContaining('security_violation') })
+      expect(workflowStatus(h)).toBe('failed')
+    }
+  )
 
   it('ledger.revokeRetry fails a newer active attempt when the retry already started', () => {
     const h = makeHarness()
