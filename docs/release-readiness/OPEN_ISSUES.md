@@ -1,6 +1,6 @@
 # Open release issues
 
-## Current continuation — 2026-12-09, branch `42c18d8`
+## Current continuation — 2026-12-09, commit `e06d282` (built source based on `42c18d8`)
 
 The exact-source unpacked candidate was launched once with the existing disposable profile and no install. Windows exposed the Forge AI window as minimized; Computer Use could not restore it or inspect its screens. A normal `CloseMainWindow` request closed the parent window/process, and the remaining Electron child processes drained within five seconds. No app UI, workflow, or provider interaction was completed. Read-only checks on the existing `forge.db` (729,088 bytes) returned `integrity_check: ok`, no foreign-key violations, and two blocked workflows. C: had about 3.89 GB free after the run. No duplicate app copy was made.
 

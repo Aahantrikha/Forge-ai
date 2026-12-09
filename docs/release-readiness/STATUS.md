@@ -1,6 +1,6 @@
 # Release readiness status
 
-## Latest exact-source candidate — 2026-12-09, working tree based on `42c18d8`
+## Latest exact-source candidate — 2026-12-09, committed as `e06d282` (based on `42c18d8`)
 
 **HOLD / NOT PRODUCTION READY.** Final serial Vitest passed 104 files, 7 skipped; 1,307 passed, 20 skipped, exit 0 (1,112.12 s); log `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-current-20261208/full-suite-final.log`. Focused trio 20/20, `npx tsc --noEmit`, `npm run lint`, and `git diff --check` passed. `npm run build` passed once in place. ASAR is 10,648,499 B, SHA-256 `90FA6803B8F1143815AEC62936C4313B13F65E259BCF09D13B31FE0C9AD3CC71`; setup is 184,560,757 B, SHA-256 `3EFBAEF863E5CECFD6A5C3855367E1ADAB568D43EE5760B330B27478E097CE63`; app executable is 250,417,152 B, SHA-256 `0AACB652C1B2310E2DD2389DC9B7A003DF826FA4BBB20646BA7B02A0DEC834D2`. ASAR contains 650 entries with zero dependency test/spec paths; HTML, renderer CSS/JS, main and preload byte-match current build outputs. Forge app/setup are `NotSigned`. Independent static package QA/Security reviews are pending. The new candidate has not been launched; no install or workflow retry occurred.
 

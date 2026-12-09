@@ -1,6 +1,6 @@
 # Release test matrix
 
-## Exact-source candidate — 2026-12-09, based on `42c18d8`
+## Exact-source candidate — 2026-12-09, committed as `e06d282` (based on `42c18d8`)
 
 | Gate | Result | Evidence / limit |
 |---|---|---|

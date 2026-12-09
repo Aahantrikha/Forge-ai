@@ -5,6 +5,7 @@
 - Final serial Vitest passed: 104 files, 7 skipped; 1,307 passed, 20 skipped; exit 0, 1,112.12 seconds. Log: `C:/Users/AahanTrikha/Documents/Codex/fai-temp/vitest-current-20261208/full-suite-final.log`. Final focused trio passed 20/20; typecheck, lint and diff-check passed.
 - Ran `npm run build` once in the existing release folder. Build/package exit 0; no install or duplicate package copy. ASAR/setup/app SHA-256 and sizes are recorded in STATUS.md and TEST_MATRIX.md. Main/preload/HTML/renderer JS/CSS byte-match. ASAR has 650 entries and no test/spec paths.
 - Setup and app remain unsigned. Independent QA/Security static package reviews passed. The owner approved one read-only launch for this exact hash; Windows kept the window minimized and Computer Use could not restore it, so no screens were inspected. A normal CloseMainWindow request closed the app; child processes drained. Existing disposable SQLite passed integrity/FK checks. No install or workflow retry occurred.
+- Committed and pushed source plus release checkpoint as `e06d282` to `origin/forge/business-owner-delivery-2026-11-29`. Product `main` is unchanged. `.test-temp/` and `acceptance-profile-20261201/` were not staged.
 
 ## 2026-12-08 — Read-only candidate launch and closeout
 
