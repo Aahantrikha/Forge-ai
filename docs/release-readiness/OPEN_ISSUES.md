@@ -1,5 +1,7 @@
 ## Source correction — 2026-12-09, revision `9a96e7c`
 
+Independent QA withheld sign-off after finding three legacy-record paths. A previously saved ready task could dispatch despite an earlier policy violation. A saved review task could begin verification under the same condition. Startup reconciliation of an already consumed merge approval could report workflow success from a matching Git ref despite a recorded violation. Track each correction and its regression result before accepting this source.
+
 The retry teardown fix has focused test coverage. The existing installer and lifecycle evidence predate this source revision. Complete the serial suite, independent review, build and acceptance on the corrected artifact before release.
 
 ## Previous candidate gates — 2026-12-09, branch HEAD `6aa6b2a`
