@@ -1,4 +1,12 @@
-## Latest continuation — 2026-12-09, implementation revision `68fb6a1`
+# Resume Forge AI on the delivery branch
+
+Read the newest entry in [the production readiness checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) first. The snapshots below describe earlier candidates. The corrected Windows lifecycle passed once on the prior package. Source revision `9a96e7c` subsequently changed task verification, retry, integration and merge eligibility. The existing installer predates those changes.
+
+### Prompt for the next platform
+
+> Resume Forge AI from GitHub branch `forge/business-owner-delivery-2026-11-29`. Read the newest production readiness checkpoint, open issues and this handoff before changing anything. Check local state and branch HEAD against origin. Coordinate the frontend, backend, security and client roles and obtain independent QA evidence. Continue through a verified Windows writer-to-dependent-verifier workflow and final release review. Reuse the existing checkout and package output, preserve QA profiles, and respect provider limits. Push reviewed changes and checkpoints to the delivery branch. Keep merge and publication subject to owner approval.
+
+## Historical continuation — 2026-12-09, implementation revision `68fb6a1`
 
 **HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed to origin. Latest app/test-harness implementation is commit `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`; follow-on branch commits update release documentation and evidence only. Product `main` remains unchanged. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
 
