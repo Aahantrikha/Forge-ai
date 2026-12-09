@@ -9,7 +9,7 @@
 | P1 | Writer → dependent verifier | Prior attempt stopped on free-model quota; verifier remained pending. No retry/model switch without new owner authorization. |
 | P1 | Final independent acceptance | Lifecycle-specific QA and Security reviews passed; whole-release Client, QA and Security acceptance remains open. Client runtime UI/workflow review remains pending. |
 | P1 | Distribution posture | Default setup/app are unsigned; signing/publication remain owner-controlled. |
-| P2 | Storage retention | Settings meter is read-only. A prior Temp root (~900 MB), a failed workspace-local partial root (~598 MB), and the successful lifecycle root remain. Automatic review rejected a recursive cleanup attempt; no alternate deletion path was used. Avoid further duplicate packages or installs. |
+| P2 | Storage retention | Settings meter is read-only. Three generated roots remain: prior Temp root 899,748,440 B, failed workspace-local partial root 598,400,687 B, and successful lifecycle root 377,586,828 B (about 1.88 GB total). Automatic review rejected cleanup attempts for generated roots; no alternate deletion path was used. Avoid further duplicate packages or installs. |
 
 # Open release issues
 

@@ -57,6 +57,6 @@
     "completedRunRootRetained": true,
     "completedRunRootBytes": 377586828,
     "priorFailedWorkspaceRootRetained": true,
-    "automaticReview": "Recursive cleanup of the earlier generated root was rejected; no alternate deletion method was used."
+    "automaticReview": "Recursive cleanup attempts for the prior generated root and this completed run's unique root were rejected; no alternate deletion method was used."
   }
 }

@@ -10,7 +10,7 @@ One corrected lifecycle run passed at branch revision `8f01b11`: random identity
 
 Client Acceptance is **PARTIAL; final acceptance withheld**: independent review accepted lifecycle startup/shutdown evidence but confirmed no visual journey was observed. Projects/workflow selection, Task Detail/live logs/diff/review, Integration/Merge, Delivery Report and Settings remain unverified at runtime. Writer→dependent-verifier acceptance is blocked by the previous free-model quota result; no retry/model switch without fresh owner authorization. Remaining gates: current-candidate UI acceptance, successful verifier workflow if newly authorized, final whole-release QA/Security/Client sign-off, and unsigned distribution decision.
 
-Generated lifecycle roots remain: previous external Temp tree (latest measured 899,748,440 B), earlier failed workspace-local root (~598,400,687 B), and the successful run under `release/lifecycle-temp/forge-installer-0dYiCf`. Automatic review rejected recursive cleanup of the prior root; no alternate deletion route was attempted. Current C: free space after the successful run is about 7.2 GB. No provider workflow, merge, signing, or publication occurred. Keep **HOLD**.
+Generated lifecycle roots remain: previous external Temp tree (899,748,440 B), earlier failed workspace-local root (598,400,687 B), and the successful run under `release/lifecycle-temp/forge-installer-0dYiCf` (377,586,828 B); approximately 1.88 GB total. Automatic review rejected recursive cleanup attempts for generated roots; no alternate deletion route was attempted. C: free space after the successful run was about 7.2 GB. No provider workflow, merge, signing, or publication occurred. Keep **HOLD**.
 
 # Forge AI Production Readiness Checkpoint
 
