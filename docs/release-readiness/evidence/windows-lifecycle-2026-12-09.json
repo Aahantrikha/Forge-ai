@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-09",
+  "branch": "forge/business-owner-delivery-2026-11-29",
+  "sourceCommit": "287ea89ff244084023c9fa6a9be87303f37c0cb2",
+  "command": "node tests/packaging/windows-lifecycle.cjs",
+  "exitCode": 0,
+  "qaIdentity": {
+    "name": "forge-qa-6c4048cf",
+    "guid": "6c4048cf-5561-45b4-8361-e88f1b32b36e"
+  },
+  "testInstallers": [
+    {
+      "version": "0.1.0",
+      "bytes": 184641224,
+      "sha256": "02079D9FAC5B63AB064CFF7B10DAC8BA8C8FAB74103F501D816EFD80BBC581F1"
+    },
+    {
+      "version": "0.1.1",
+      "bytes": 184641085,
+      "sha256": "27A262A52F930ECF70865EC4035DD50340506EDDD9DAF82B201835519214AA6C"
+    }
+  ],
+  "checks": [
+    "occupied target refused",
+    "0.1.0 installed; missing and existing-empty destinations accepted",
+    "unreadable destinations and registered unreadable subtrees refused",
+    "foreign debug.log and uninstallerIcon.ico rejected during upgrade",
+    "0.1.1 upgrade completed",
+    "both renderers loaded and both versions exited normally",
+    "SQLite PRAGMA quick_check returned ok for the isolated smoke profile",
+    "wrong-target uninstaller, junction, and hardlinks refused",
+    "random uninstall registration removed",
+    "unrelated install files and a pre-existing AppData sentinel remained after uninstall"
+  ],
+  "result": "passed",
+  "scopeLimit": "The harness built disposable-identity installers from this source; those installer hashes do not match the default release setup. This proves current-source NSIS lifecycle behavior, not installation of the default release artifact.",
+  "rawHarnessProofSha256": "1D3DB5790FE4EC1354FE7A65FFDFA9CE0905807B2D688B5FC9228E0681231C49",
+  "currentDefaultCandidate": {
+    "asarSha256": "FFA77B9F490F70ADA952CE97AE641AECF044D6E2BE09C595585EABAF24A02990",
+    "setupSha256": "64ECF703ED8363286566CCC46A73F36D1A332D0B61F814FFBA95EF70EB1D9856",
+    "opencodePath": "release/0.1.0/win-unpacked/resources/opencode/opencode.exe",
+    "opencodeBytes": 213026184,
+    "opencodeSha256": "520970E4FB362A1BE91B52B79960AA5FB24031CEB33F4C47E38A751A6B8A24B9"
+  },
+  "qaPackagedAsars": [
+    {
+      "version": "0.1.0",
+      "bytes": 10653973,
+      "sha256": "9EE19EF2719E9936154F9D47ED1E856C6000EFA3EECF80D52D4EDF96344F51E9"
+    },
+    {
+      "version": "0.1.1",
+      "bytes": 10653973,
+      "sha256": "C1A5E7CBD56571FD517348CBFD107808F1086182D98CDEB39F3B1D30972C502C"
+    }
+  ],
+  "limitations": [
+    "The smoke app used a separate isolated FORGE_USER_DATA_DIR; the retained AppData sentinel was not part of the active Forge profile, so actual app-profile retention across uninstall is unverified.",
+    "The lifecycle harness QA packages omitted the bundled OpenCode extraResource because its programmatic win override did not preserve electron-builder.json5 extraResources. The default candidate does contain the signed OpenCode executable at the recorded path/hash; lifecycle behavior of that full payload was not exercised.",
+    "The lifecycle test appId/product name differ from the default release identity; this proves source-current NSIS lifecycle behavior, not installation of the default release setup.",
+    "The harness output left 1,574,618,716 bytes in its unique Temp root. Automatic review rejected recursive cleanup; no alternate cleanup method was attempted."
+  ],
+  "qaIndependentFindings": {
+    "asarPayloadComparison": "Independent QA reports all 608 app payload files match current default ASAR except intentional package.json name/productName/version metadata.",
+    "quickCheckOnly": true,
+    "defaultReleaseSetupInstalled": false
+  }
+}

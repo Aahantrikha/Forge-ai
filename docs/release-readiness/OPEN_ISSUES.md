@@ -1,15 +1,15 @@
-## Current release gates — 2026-12-09, source `baa8edf`
+## Current release gates — 2026-12-09, source commit `287ea89`
 
-**HOLD / NOT PRODUCTION READY.** Current source and package checks pass, but this does not close release acceptance.
+**HOLD / NOT PRODUCTION READY.**
 
 | Priority | Open gate | Current state / next action |
 |---|---|---|
-| P1 | Read-only client UI acceptance | Fresh action-time response pending for exact ASAR `FFA77B9F…24A02990`; no launch until approved. Use the existing disposable profile, inspect settings and workflow screens, close normally. |
-| P1 | Writer → dependent verifier | Previous attempt stopped on free-model quota; verifier remained pending. No retry or model switch without new explicit authorization. |
-| P1 | Exact-source installer/runtime lifecycle | Current source has not been installed/launched for lifecycle verification. Respect storage limits; no duplicate install. |
-| P1 | Final independent acceptance | Obtain final QA, Security and Client sign-off on the release evidence. Current static artifact reviews passed. |
-| P1 | Distribution posture | Setup/app are unsigned; signing and publication remain owner-controlled. |
-| P2 | Storage controls | Settings has a read-only approximate storage meter; no retention/deletion controls. Do not silently prune user data or audit history. |
+| P1 | Default/full-payload lifecycle | Current-source disposable-identity lifecycle passed with limits. Its QA packages omitted OpenCode, AppData sentinel was not the active profile, and default identity/setup was not installed. Fix harness config/assertions and verify the complete payload without repeated installs. |
+| P1 | Current-candidate UI acceptance | Client Acceptance is partial and withholds sign-off. Fresh action-time approval for the exact ASAR UI check is pending; if granted, use only the existing disposable profile. |
+| P1 | Writer → dependent verifier | Previous attempt stopped at free-model quota; verifier remained pending. No retry/model switch without new authorization. |
+| P1 | Final independent acceptance | Scoped lifecycle QA/Security reviews completed; whole-release Client, QA and Security acceptance remains open. |
+| P1 | Distribution posture | Default setup/app are unsigned; signing and publication remain owner-controlled. |
+| P2 | Storage retention | Settings has a read-only approximate meter, no cleanup controls. Lifecycle test left 1.57 GB of generated artifacts in `C:/Users/AahanTrikha/AppData/Local/Temp/forge-installer-taxInU`; automatic review rejected cleanup. Preserve other user data. |
 
 # Open release issues
 

@@ -151,3 +151,20 @@
 - Updated release docs to supersede the previous candidate evidence. Current ASAR read-only launch approval is pending; no UI launch, install, workflow/provider operation, merge or publication occurred.
 - Pushed source commit `baa8edf97cf0bb5fbed858f0578f2d458270b1b3`. After documentation commit, push only this delivery branch; preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
 - Release remains HOLD: UI/client acceptance, verifier (quota-limited), exact-source installed lifecycle, final whole-release sign-offs, and distribution signing decision are open.
+
+## 2026-12-09 — Current-source Windows installer lifecycle and independent client review
+
+- Ran `node tests/packaging/windows-lifecycle.cjs` on source commit `287ea89`; exit 0. Disposable identity `forge-qa-6c4048cf`, GUID `6c4048cf-5561-45b4-8361-e88f1b32b36e`; install/upgrade, refusal guards, packaged renderer load/normal exit for both versions, SQLite integrity, scoped uninstall, registry removal and retention assertions passed.
+- Harness-created 0.1.0 setup: 184,641,224 B, SHA-256 `02079D9FAC5B63AB064CFF7B10DAC8BA8C8FAB74103F501D816EFD80BBC581F1`; 0.1.1 setup: 184,641,085 B, SHA-256 `27A262A52F930ECF70865EC4035DD50340506EDDD9DAF82B201835519214AA6C`. Custom app identity means these hashes differ from the default release setup; exact default-artifact install remains open. Proof: `docs/release-readiness/evidence/windows-lifecycle-2026-12-09.json`.
+- Uninstaller removed its install files and registry identity; profile marker and foreign files were retained by assertions, then the lifecycle harness removed its disposable profile marker. No installer process or reparse point remained.
+- Harness temp root contains 1,574,618,716 bytes of generated packages/profiles. Removal was rejected by automatic review for the explicit Temp root; no alternate deletion method was attempted. Preserve this as an open storage issue.
+- Independent Client Acceptance report: PARTIAL / final withheld. Source and package evidence support workflow structure and merge guard, but runtime navigation/data loading/usability and exact-candidate UI screens are not verified. Writer→dependent-verifier remains incomplete due quota.
+- Latest production audit: `npm audit --omit=dev --audit-level=high`, zero vulnerabilities.
+
+### Independent lifecycle-review corrections — 2026-12-09
+
+- Security and QA independently reviewed the test harness and proof. The 0.1.0/0.1.1 source-current lifecycle guards and normal installer/uninstaller registry behavior pass in the custom identity.
+- Scope narrowed: SQLite check is `PRAGMA quick_check`, not `integrity_check`; app smoke used a separate temp `FORGE_USER_DATA_DIR`, so retained AppData sentinel is not the actual active Forge profile.
+- QA found the harness programmatic `win` override omitted `extraResources`, so generated QA installers did not contain OpenCode. The default candidate itself does contain signed OpenCode at the recorded path/hash; the current-source lifecycle package omitted it. QA compared all 608 application payload files and reports equality except intentional package identity/version metadata.
+- Lifecycle packages use a different appId/name/version identity, so the default release setup was not installed. Full-payload/default-identity lifecycle and active-profile retention remain open.
+- Updated evidence manifest to include current commit, hashes, review limits and the retained-temp storage issue.
