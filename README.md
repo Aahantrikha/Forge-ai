@@ -44,6 +44,10 @@ The installer is written under `release\<version>`. The app requires a configure
 
 Keep important repositories committed or backed up before authorizing agent work. Agent worktrees are Git isolation, not an operating-system security boundary.
 
+## Manage local storage
+
+Open Settings to see how much space the Forge profile uses. Under **Network cache**, choose **Preview cache cleanup** to see the estimated size. **Clear network cache** removes cached network responses and refreshes the estimate. Forge may download these responses again when needed. Workflow history, artifacts and project files are kept.
+
 ## Development checks
 
 ```powershell

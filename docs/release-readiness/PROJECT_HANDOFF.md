@@ -13,7 +13,20 @@ The delivery branch is `forge/business-owner-delivery-2026-11-29`. Read its curr
 
 [GitHub delivery branch](https://github.com/Aahantrikha/Forge-ai/tree/forge/business-owner-delivery-2026-11-29)
 
-> Resume Forge AI from GitHub branch `forge/business-owner-delivery-2026-11-29`. Read the newest production readiness checkpoint, open issues and this handoff before changing anything. Check local state and branch HEAD against origin. Coordinate the frontend, backend, security and client roles and obtain independent QA evidence. Continue through a verified Windows writer-to-dependent-verifier workflow and final release review. Reuse the existing checkout and package output, preserve QA profiles, and respect provider limits. Push reviewed changes and checkpoints to the delivery branch. Keep merge and publication subject to owner approval.
+### How the team works
+
+The lead keeps one delivery branch, assigns a named owner to each change and checks the work against the release gates. Specialists share the contracts and evidence below. The owner makes product and distribution decisions.
+
+| Role | Responsibility |
+| --- | --- |
+| Architect and product designer | Check the plan against the product requirements and define the operator journey. |
+| Frontend engineer | Implement the journey and cover the states the operator can see, including failure and recovery. |
+| Backend engineer | Own persistence, scheduling, agent limits and the contracts consumed by the UI. |
+| Security engineer | Independently review permissions, command approval, data handling and package provenance. |
+| QA engineer | Reproduce defects, exercise the corrected path and identify exactly which build the evidence covers. |
+| Client representative | Walk the packaged workflow from goal to delivery and record whether the operator can accept the result. |
+
+When moving platforms, bring the Git commit, the latest checkpoint and sanitized results. Recreate disposable fixtures when necessary. Keep credentials, local profiles and generated installers on the machine where they belong. A test pass on older source remains historical evidence. Record the commit and artifact hash for each new acceptance result.
 
 ## Historical continuation — 2026-12-09, implementation revision `68fb6a1`
 
