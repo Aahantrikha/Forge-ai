@@ -2,6 +2,16 @@
 
 The latest unpacked run reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. Release remains on hold. See the [current run and remaining work](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
 
+## Static package verification for source `e33d2a8`
+
+QA checked the Windows installer built in the existing output folder. The nested archive had 77 entries. The three files below matched their unpacked counterparts byte for byte. QA streamed the payload into memory. The application archive had 650 entries, and the archived HTML, renderer JS/CSS, main and preload matched build output. The source changes were present during compilation and committed afterward. This check establishes artifact linkage. Runtime acceptance remains separate.
+
+| Packaged file | Bytes | SHA-256 | Authenticode |
+| --- | ---: | --- | --- |
+| Forge AI.exe | 250417152 | C573ABF48F6D1B7038370179C270AA2ACCB992FFDA7FE54942D2E0D76C4F4B0C | Unsigned |
+| resources/app.asar | 10663810 | 7A1DADFBCBA1F418701956D6C67E3B353B3388F4496CB990D79A0B30263B6E21 | n/a |
+| resources/opencode/opencode.exe | 213026184 | 520970E4FB362A1BE91B52B79960AA5FB24031CEB33F4C47E38A751A6B8A24B9 | Valid |
+
 ## Candidate verification — implementation revision `d733f10`
 
 | Check | Result | Scope |
