@@ -1,29 +1,43 @@
 # Forge AI
 
-Forge AI is a local-first Windows desktop app for planning and supervising AI-assisted software work. It turns a project goal into a reviewed plan, assigns tasks to configured agent profiles, executes work in Git worktrees, and records verification and integration evidence.
+Forge AI is a Windows desktop app for developers who want AI agents to work on a Git repository while they stay in control of what gets merged. Give Forge a goal, review the proposed tasks, and choose which files and tools each worker can use. When the work is ready, inspect the combined diff, command results and independent reviews before deciding whether to merge.
 
-## Contribute
+## What a run looks like
 
-Forge AI is publicly visible. A project-wide license decision is pending.
+In a verified Windows run, the goal was small enough to check by hand: create `docs/hello.md` containing exactly the five bytes `HELLO`, with no trailing newline.
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the active branch, development setup and open work. The [project handoff](docs/release-readiness/PROJECT_HANDOFF.md) records how to continue from the verified candidate.
+| Step | What happened |
+| --- | --- |
+| Plan | Forge proposed a writer and a verifier. The verifier depended on the writer finishing first. |
+| Assign | The writer could write under `docs/**`. The verifier had read access and could request the approved command `node check.cjs`. |
+| Execute | The writer created one file in its Git worktree. The verifier checked the writer’s output and exited successfully without changing a file. |
+| Review | The operator inspected the integrated diff and the delivery report, then stopped at merge approval. The demo’s main branch stayed at its original commit. |
 
-## Current delivery
+Both workers succeeded on their first attempt in the unpacked Windows app. The [run evidence](docs/release-readiness/evidence/live-writer-verifier-e33d2a8.json) records the exact Git bytes and check results.
 
-This branch contains a materially functional supervised MVP: project registration and planning; plan review and approval; agent profiles and task assignment; workflow controls and execution; task activity, logs, diffs, verification results, integration review, and merge approvals. The UI uses the typed Forge IPC bridge to reach main-process services. A control whose backend capability is unavailable is surfaced as unavailable rather than simulated.
+## Project status
 
-Chat is read-only. Planner execution rejects tool attempts. Worker file and command operations use Forge-owned policy checks. Merge approval is bound to the reviewed source and target revisions and diff. These are application-level controls, not an OS sandbox. Credential redaction is pattern-based defense in depth.
+Forge is available to run from source. Current work is on the [delivery branch](https://github.com/Aahantrikha/Forge-ai/tree/forge/business-owner-delivery-2026-11-29). Public Windows binary distribution is deferred, and the owner has not yet selected a project-wide license.
 
-The live pipeline test has completed a two-task project through planning, execution, review and merge using OpenCode. Independent acceptance of the installed Windows application is tracked in [the release checkpoint](docs/release-readiness/PRODUCTION_READINESS_CHECKPOINT.md).
+Workflow records stay in the local profile. Live planning and worker requests go to the configured OpenCode provider and can use its quota. Chat is read-only. Workers operate under their assigned tool and file permissions, and merge approval is tied to the revisions and diff the operator reviewed.
+
+The [test matrix](docs/release-readiness/TEST_MATRIX.md) distinguishes automated results, installer checks and live workflow acceptance.
 
 ## Run on Windows
 
-Install a current Node.js release with built-in `node:sqlite`, npm, and Git. The Windows development checks have run with Node.js 26.13.1. Run these commands from a PowerShell prompt in this repository.
+You need Git, npm and Node.js with built-in `node:sqlite`. Windows development checks have run with Node.js 26.13.1. From PowerShell, clone the active branch and install its dependencies once:
 
 ```powershell
+git clone --branch forge/business-owner-delivery-2026-11-29 https://github.com/Aahantrikha/Forge-ai.git
+cd Forge-ai
 npm ci
 node node_modules/electron/install.js
-$env:FORGE_USER_DATA_DIR = Join-Path $env:TEMP 'forge-ai-profile'
+```
+
+Start Forge from that checkout. Reuse the same profile path in later sessions to reopen your saved workflows:
+
+```powershell
+$env:FORGE_USER_DATA_DIR = Join-Path $env:LOCALAPPDATA 'ForgeAI-Dev'
 npm run dev
 ```
 
@@ -46,7 +60,7 @@ The installer is written under `release\<version>`. The app requires a configure
 3. Review the tasks, dependencies, file ownership and acceptance criteria. Assign each implementation task a profile whose tools and writable paths cover the change.
 4. Open **Delivery Settings**, select the same project and configure its **Verification profile**. Use a command that checks the project, such as `node` with the argument `check.cjs` if the repository contains that test script. Enter each argument on its own line. Save the profile, choose **Approve commands…**, and review the native confirmation.
 5. Approve the plan and start execution. Follow the tasks and inspect their diffs, command results and independent reviews. If verification reports that a command could not start, correct the profile in Delivery Settings and approve its new version. Forge can verify the existing worker commit.
-6. Review any integration conflicts and the exact proposed changes. Approve the merge, execute it, then open the delivery report.
+6. Review the combined diff and checks in **Integration & Merge**. You can open the **Delivery Report** and leave the change awaiting approval. Merging requires a separate decision.
 
 Keep important repositories committed or backed up before authorizing agent work. Agent worktrees are Git isolation, not an operating-system security boundary.
 
@@ -73,3 +87,7 @@ npx vitest run tests/integration/pipeline/real-pipeline.test.ts
 ```
 
 Use a disposable repository and isolated profile for manual or real-provider trials. Never point test runs at the real application database.
+
+## Contribute
+
+The desktop UI lives in [src](src), the Electron services for scheduling, persistence and execution in [electron](electron), and the automated checks in [tests](tests). Start with the [contributor guide](CONTRIBUTING.md) for open tasks and pull request instructions. If you are taking over an existing workstream, the [project handoff](docs/release-readiness/PROJECT_HANDOFF.md) explains team roles and how to resume from the verified candidate.
