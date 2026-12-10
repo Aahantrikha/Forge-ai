@@ -4,6 +4,8 @@ Forge AI is a local-first Windows desktop app for planning and supervising AI-as
 
 ## Contribute
 
+Forge AI is publicly visible. A project-wide license decision is pending.
+
 Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the active branch, development setup and open work. The [project handoff](docs/release-readiness/PROJECT_HANDOFF.md) records how to continue from the verified candidate.
 
 ## Current delivery

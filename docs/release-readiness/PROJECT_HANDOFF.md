@@ -19,7 +19,7 @@ The delivery branch is `forge/business-owner-delivery-2026-11-29`. Read its curr
 
 ### Prompt for the next platform
 
-> Resume Forge AI from the latest GitHub commit on `forge/business-owner-delivery-2026-11-29`. Read the newest production readiness checkpoint and test matrix first. Compare source, package hashes and verification evidence before inheriting any pass. Coordinate frontend, backend, security, client acceptance and independent QA. Verify the candidate built with the Settings network cache controls from e33d2a8. Broader retention for workflow history and artifacts remains open. The authorized writer and dependent verifier completed. Review the linked proof and current distribution gates. Reuse existing build outputs and disposable QA fixtures to conserve disk. Preserve user profiles, the untracked QA directories and product main. Seek owner approval for merge or publication.
+> Continue Forge AI as a public source collaboration. Start from GitHub branch `forge/business-owner-delivery-2026-11-29`, read CONTRIBUTING.md and the latest production readiness checkpoint, and choose an open contributor task. The live writer and verifier workflow already passed through integration. Preserve the approval boundary, reuse existing build outputs, and submit changes on a topic branch. The owner deferred Windows distribution and the project license decision.
 
 [GitHub delivery branch](https://github.com/Aahantrikha/Forge-ai/tree/forge/business-owner-delivery-2026-11-29)
 
