@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, dialog, ipcMain, session } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { IpcChannels, type AppInfo } from '../src/shared/ipc'
 import { ForgeErrorImpl } from '../src/shared/errors'
 import { WorkspaceService } from './workspace'
@@ -32,6 +32,7 @@ import { DefaultModelSettings } from './ipc/default-model-settings'
 import { registerPipelineIpc } from './ipc/pipeline-ipc'
 import { resolveUserDataOverride } from './ipc/user-data'
 import { resolveRendererTarget } from './security/renderer-target'
+import { assertRendererSender } from './security/renderer-sender'
 import { createPipelineServices } from './orchestration/workflow-services'
 import { OpencodeReviewer, type ReviewerAdapter } from './verification/opencode-reviewer'
 import { createStorageUsageReader } from './observability/storage-usage'
@@ -81,6 +82,9 @@ export const VITE_DEV_SERVER_URL = rendererTarget.kind === 'dev-server' ? render
 const isDevelopment = !!VITE_DEV_SERVER_URL
 export const MAIN_DIST = path.join(process.env.APP_ROOT, 'dist-electron')
 export const RENDERER_DIST = path.join(process.env.APP_ROOT, 'dist')
+const rendererEntry = path.join(RENDERER_DIST, 'index.html')
+const rendererDocument = rendererTarget.kind === 'dev-server' ? new URL(rendererTarget.url) : pathToFileURL(rendererEntry)
+rendererDocument.hash = ''
 
 process.env.VITE_PUBLIC = isDevelopment ? path.join(process.env.APP_ROOT, 'public') : RENDERER_DIST
 
@@ -331,7 +335,10 @@ const rendererIpc: IpcMainLike = {
   handle(channel, listener) {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
       if (!acceptingRendererCalls) throw new ForgeErrorImpl('CONFLICT', 'Forge is closing.')
-      const call = Promise.resolve().then(() => listener(event, ...args))
+      const call = Promise.resolve().then(() => {
+        assertRendererSender(event, win, rendererDocument)
+        return listener(event, ...args)
+      })
       pendingRendererCalls.add(call)
       return call.finally(() => pendingRendererCalls.delete(call))
     })
@@ -747,8 +754,8 @@ function createWindow() {
     debugLog(`Loading dev URL: ${rendererTarget.url}`)
     win.loadURL(rendererTarget.url)
   } else {
-    debugLog(`Loading file: ${path.join(RENDERER_DIST, 'index.html')}`)
-    win.loadFile(path.join(RENDERER_DIST, 'index.html'))
+    debugLog(`Loading file: ${rendererEntry}`)
+    win.loadFile(rendererEntry)
   }
 }
 
