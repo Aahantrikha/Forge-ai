@@ -128,6 +128,34 @@ describe('measureProfileStorage', () => {
     expect(other.categories.other).toBe('profile-b'.length)
   })
 
+  it('keeps the post-cleanup estimate when the previous scan finishes last', async () => {
+    let finishOldScan!: () => void
+    const oldScan = new Promise<void>((resolve) => { finishOldScan = resolve })
+    let scans = 0
+    const read = createStorageUsageReader(async () => {
+      const first = ++scans === 1
+      if (first) await oldScan
+      const bytes = first ? 800 : 200
+      return {
+        totalBytes: bytes,
+        categories: { 'database-and-logs': 0, artifacts: 0, opencode: 0, other: bytes },
+        scannedFiles: 1,
+        incomplete: false,
+        generatedAt: Date.now(),
+      }
+    })
+
+    const pending = read('profile-a')
+    await Promise.resolve()
+    read.invalidate('profile-a')
+    const fresh = await read('profile-a', true)
+    finishOldScan()
+    expect((await pending).totalBytes).toBe(800)
+    expect(fresh.totalBytes).toBe(200)
+    expect(await read('profile-a')).toBe(fresh)
+    expect(scans).toBe(2)
+  })
+
   it('invalidates an estimate after cache cleanup even inside the forced-refresh throttle window', async () => {
     let scans = 0
     const scan = async () => ({
