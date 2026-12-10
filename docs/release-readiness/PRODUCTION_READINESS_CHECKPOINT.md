@@ -1,3 +1,11 @@
+## December 10 storage and retry candidate
+
+Delivery source `e33d2a8` includes the effective retry count and Settings controls for previewing and clearing the Electron HTTP cache. Broader retention for profile history and artifacts remains open. TypeScript, full lint, 23 focused backend tests, and the Windows package build passed. The build reused the existing output folder. No installation occurred.
+
+The unsigned setup SHA-256 is `611616D7C2895623FF9872ED37EE056C7521D556ABB786391ED226E225D3D07C`. The ASAR SHA-256 is `7A1DADFBCBA1F418701956D6C67E3B353B3388F4496CB990D79A0B30263B6E21`. Collect independent package linkage results and the completed `release/serial-storage-retry.json` before recording full candidate verification. The 1,335-test pass below belongs to earlier source.
+
+After the new package passes verification, the owner has authorized one adjusted isolated live run with the same free DeepSeek model, 24,000 tokens per worker, zero retries and only `node check.cjs` for verification. Use the unpacked candidate. Record the outcome before any further attempt.
+
 ## December 10 live candidate acceptance
 
 Release remains on hold. The unpacked candidate opened with the disposable profile. Workflow `61e9a6b3-2b70-4637-a029-9ac25a505ef9` reached approved plan, assigned writer and verifier profiles, approval of `node check.cjs`, and execution start. The free DeepSeek writer failed its only attempt with 9,535 tokens observed against an 8,000-token limit. Task Detail showed zero changed files. The dependent verifier stayed blocked. The operator paused dispatch and closed the app normally. The earlier free-provider quota error belongs to a separate run.
