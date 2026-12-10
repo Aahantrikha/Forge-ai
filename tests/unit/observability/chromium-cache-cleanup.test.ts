@@ -35,6 +35,23 @@ describe('Chromium cache cleanup', () => {
     expect(clearCache).toHaveBeenCalledOnce()
   })
 
+  it('consumes a preview before a concurrent clear can reuse it', async () => {
+    let finishClear!: () => void
+    const pendingClear = new Promise<void>((resolve) => { finishClear = resolve })
+    const clearCache = vi.fn(() => pendingClear)
+    const cleanup = createChromiumCacheCleanup({ getCacheSize: async () => 20, clearCache })
+    const { previewId } = await cleanup.preview()
+
+    const first = cleanup.clear(previewId)
+    const duplicate = cleanup.clear(previewId)
+    finishClear()
+    const [accepted, rejected] = await Promise.allSettled([first, duplicate])
+
+    expect(accepted.status).toBe('fulfilled')
+    expect(rejected).toMatchObject({ status: 'rejected', reason: { code: 'CONFLICT' } })
+    expect(clearCache).toHaveBeenCalledOnce()
+  })
+
   it('rejects an expired preview before clearing and consumes it', async () => {
     let now = 0
     const clearCache = vi.fn(async () => undefined)
