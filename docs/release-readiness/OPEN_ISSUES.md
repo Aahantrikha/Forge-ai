@@ -21,7 +21,7 @@ The retry teardown fix has focused test coverage. The existing installer and lif
 
 # Open release issues
 
-## Current candidate gates — 2026-12-10, source `d733f10`, checkpoint `4218b25`
+## Current candidate gates — 2026-12-10, source `d733f10`, checkpoint `7a95884`
 
 **HOLD / NOT PRODUCTION READY.** The corrected Windows lifecycle harness passed once at `4218b25` using a fresh random QA identity and installers built from the current checkout. It recorded the default candidate ASAR hash and verified the bundled OpenCode payload hash; its QA ASAR hashes differ from the default ASAR because packaging metadata is overridden, and no normalized file-by-file comparison is part of the harness. Separate static package QA covers default-candidate linkage. Install/upgrade/refusal, packaged startup/shutdown, active-profile retention, SQLite quick-check, scoped uninstall, and registry cleanup passed. The harness removed its own unique Temp root after saving sanitized proof: [lifecycle evidence](evidence/windows-lifecycle-current-4218b25.json). The default release setup remains uninstalled; no user installation was replaced.
 
