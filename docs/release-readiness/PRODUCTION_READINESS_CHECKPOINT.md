@@ -10,6 +10,8 @@ The authorized adjusted run completed both tasks on their first attempt using th
 
 The full serial suite passed 1,345 tests with 20 skipped and zero failures. The default setup and Forge executable are unsigned. Public distribution remains on hold. The earlier quota, token-overrun and minimized-window entries below describe prior states.
 
+Independent QA passed the bounded workflow and persistence check. It verified the same five-byte Git blob in the writer, verifier and integration revisions, clean worktrees, unchanged fixture main, SQLite integrity and zero foreign-key violations. The database alone does not identify the package hash; the launch and package checks provide that evidence.
+
 Independent Client Acceptance passed the live writer and dependent verifier journey through the human merge boundary. Additional client evidence for this build remains open for live Task Detail log navigation and the interactive Settings cleanup experience. Independent Security accepted the exact candidate for controlled internal use with documented limitations. Security withheld public distribution acceptance pending a distribution decision and trusted signing.
 
 ## December 10 storage and retry candidate
