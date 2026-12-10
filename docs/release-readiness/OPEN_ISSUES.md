@@ -2,6 +2,12 @@
 
 The latest unpacked run reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. Release remains on hold. See the [current run and remaining work](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
 
+### Remaining storage work
+
+Settings on source `e33d2a8` previews and clears the Electron HTTP cache. The previously recorded 1.88 GB came from disposable installer test directories. That figure cannot establish how much space an ordinary user profile consumes. Successful lifecycle runs now remove their own generated root.
+
+Workflow history, artifacts and command logs can accumulate across runs. The original requirements call for durable records and specify no retention period. Broader retention remains a P2 product issue. A future cleanup control needs to identify the data, preserve pending work and approvals, and give the operator an explicit choice before deleting records.
+
 ## Source correction — 2026-12-09, revision `9a96e7c`
 
 Update at `0d750cc`: all three findings below have source corrections and focused passing tests. Whole-release verification remains pending.
