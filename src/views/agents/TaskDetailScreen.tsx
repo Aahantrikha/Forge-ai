@@ -152,7 +152,7 @@ export function TaskDetailScreen({ nav }: { nav: AgentNav }) {
         {diff.data ? <DiffViewer diff={diff.data.diff} truncated={diff.data.truncated} diffHash={diff.data.diffHash} /> : null}
       </Section>
 
-      <LogsSection taskId={taskId} />
+      <LogsSection key={taskId} taskId={taskId} />
     </div>
   )
 }
@@ -352,7 +352,7 @@ function LogsSection({ taskId }: { taskId: string }) {
   const tick = useRefreshTick([`logs:${taskId}`, `task:${taskId}`])
   const [state, setState] = useState<LogsState>(() => initialLogsState(taskId))
   const [error, setError] = useState<UiError | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [following, setFollowing] = useState(true)
   const [gate] = useState(createRequestGate)
   const stateRef = useRef(state)

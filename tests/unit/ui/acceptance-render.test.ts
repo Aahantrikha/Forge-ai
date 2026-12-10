@@ -1,4 +1,4 @@
-import { createElement } from 'react'
+import { Children, createElement, isValidElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgeClient } from '../../../src/app/forge-client'
@@ -10,6 +10,7 @@ import { BoardScreen } from '../../../src/views/agents/BoardScreen'
 import { IntegrationScreen } from '../../../src/views/agents/IntegrationScreen'
 import { PlanReviewScreen } from '../../../src/views/agents/PlanReviewScreen'
 import { ProjectsScreen } from '../../../src/views/agents/ProjectsScreen'
+import { TaskDetailScreen } from '../../../src/views/agents/TaskDetailScreen'
 
 const fixture = vi.hoisted(() => new Map<string, unknown>())
 const actionState = vi.hoisted(() => ({ calls: 0, planError: null as unknown }))
@@ -24,6 +25,7 @@ vi.mock('../../../src/app/forge-events', () => ({
     run: vi.fn(),
   }),
   useRecentEvents: () => [],
+  useRefreshTick: () => 0,
   useAsyncData: (_loader: unknown, key: string | null) => ({
     data: key ? fixture.get(key) ?? null : null,
     error: null,
@@ -56,6 +58,20 @@ function chat(modelId: string): string {
 }
 
 describe('acceptance states rendered by Forge', () => {
+  it('gives each selected task its own log component with a pending first page', () => {
+    const keys = ['writer', 'verifier'].map(taskId => {
+      const props = { nav: { ...nav, selection: { ...nav.selection, taskId } } }
+      const screen = TaskDetailScreen(props)
+      const logs = Children.toArray(screen.props.children).find(
+        child => isValidElement<{ taskId?: string }>(child) && child.props.taskId === taskId,
+      )
+      if (!isValidElement(logs)) throw new Error('Missing logs for selected task')
+      expect(renderToStaticMarkup(createElement(TaskDetailScreen, props))).toContain('Loading logs')
+      return logs.key
+    })
+    expect(keys[0]).not.toBe(keys[1])
+  })
+
   beforeEach(() => {
     fixture.clear()
     actionState.calls = 0
