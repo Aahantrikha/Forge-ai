@@ -1,3 +1,9 @@
+## Public Windows release decision
+
+The owner selected public distribution with trusted code signing. The current candidate is unsigned. No usable code signing certificate was found in the current-user or machine personal certificate stores, and GitHub reported no repository Actions secrets or environments. An authorized publisher identity and signing service or signing machine are required. Keep private keys and passwords with the signer.
+
+On the authorized Windows signing machine, use the project's existing packaging configuration with signing enabled and `--publish never`. Require signing during packaging (`--config.forceCodeSigning=true`). Run `build/verify-release-signatures.ps1 -ExpectedSignerThumbprint <approved-thumbprint>` on the results; obtain that public certificate identifier from the release owner or signing administrator independently. This checks the Forge installer and unpacked executable for valid Authenticode signatures, the approved signing certificate, and timestamps, and reports the signed hashes. It rejected the current unsigned installer during verification. Check the actual installer payload, bundled OpenCode and packaged behavior on the signed candidate before public release. The unsigned candidate's hashes identify the acceptance baseline.
+
 ## December 10 completed unpacked workflow
 
 The authorized adjusted run completed both tasks on their first attempt using the free DeepSeek model and the two version 2 profiles. The verifier ran the approved `node check.cjs`. The integrated Git blob is exactly five bytes (`HELLO`). Both task checks and integration passed. The delivery report and integrated diff were inspected in the unpacked Windows application. The fixture main branch stayed clean at the integration base. The workflow is awaiting merge approval and the candidate closed normally. The one-run authorization has been used. [Live acceptance evidence](evidence/live-writer-verifier-e33d2a8.json).
