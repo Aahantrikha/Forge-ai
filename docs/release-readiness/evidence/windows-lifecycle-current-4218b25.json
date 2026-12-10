@@ -1,0 +1,37 @@
+{
+  "sourceCommit": "4218b259dd65683886f75bc448e178744bc83481",
+  "lifecycleResult": "passed",
+  "cleanupStatus": "passed",
+  "installers": [
+    {
+      "version": "0.1.0",
+      "setupSha256": "17ce155029e5100a088ae4db9d9c1e777317920e7106da3388fb8770d9ada5f0",
+      "asarSha256": "bdfc218f82e0d69fa2c9cd6e34eb1e99d7094e8127e32918eb049ec567a50772",
+      "opencodeSha256": "520970e4fb362a1be91b52b79960aa5fb24031ceb33f4c47e38a751a6b8a24b9",
+      "defaultCandidateAsarSha256": "cf827135298708a7ca0d539fced49f9feafd1af6e21dc0a0c794a355c73d4719"
+    },
+    {
+      "version": "0.1.1",
+      "setupSha256": "d94a7c33754e2877f5898e82e92e15f8e617aa463ddcb58e6d0152d73c302a6d",
+      "asarSha256": "bcff53d067b524cf7ae4d511b4ecf75d955fc3803bcfeef468ff699f39d22d64",
+      "opencodeSha256": "520970e4fb362a1be91b52b79960aa5fb24031ceb33f4c47e38a751a6b8a24b9",
+      "defaultCandidateAsarSha256": "cf827135298708a7ca0d539fced49f9feafd1af6e21dc0a0c794a355c73d4719"
+    }
+  ],
+  "verified": [
+    "occupied target refused",
+    "0.1.0 installed",
+    "nonexistent and existing-empty destinations accepted",
+    "unreadable destinations and registered subtrees refused",
+    "foreign debug.log and uninstallerIcon.ico rejected during upgrade",
+    "0.1.1 upgraded",
+    "both renderers loaded",
+    "both versions exited normally",
+    "SQLite PRAGMA quick_check",
+    "wrong-target uninstaller refused",
+    "junction refused",
+    "hardlinks refused for upgrade and uninstall",
+    "registration removed",
+    "active app profile and unrelated files retained after uninstall"
+  ]
+}

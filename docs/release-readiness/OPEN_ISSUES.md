@@ -21,6 +21,18 @@ The retry teardown fix has focused test coverage. The existing installer and lif
 
 # Open release issues
 
+## Current candidate gates — 2026-12-10, source `d733f10`, checkpoint `4218b25`
+
+**HOLD / NOT PRODUCTION READY.** The corrected Windows lifecycle harness passed once at `4218b25` using a fresh random QA identity and installers built from the current checkout. It recorded the default candidate ASAR hash and verified the bundled OpenCode payload hash; its QA ASAR hashes differ from the default ASAR because packaging metadata is overridden, and no normalized file-by-file comparison is part of the harness. Separate static package QA covers default-candidate linkage. Install/upgrade/refusal, packaged startup/shutdown, active-profile retention, SQLite quick-check, scoped uninstall, and registry cleanup passed. The harness removed its own unique Temp root after saving sanitized proof: [lifecycle evidence](evidence/windows-lifecycle-current-4218b25.json). The default release setup remains uninstalled; no user installation was replaced.
+
+| Priority | Open gate | Current state / next action |
+|---|---|---|
+| P1 | Populated current-candidate UI acceptance | Existing read-only UI check used an empty disposable profile. The sanitized populated fixture is at `C:/Users/AahanTrikha/Documents/Codex/fai-temp/installed-fixture-final-20261202/forge-w-qmQvLS`; its original profile remains untouched. A 630 KB clone passed integrity and foreign-key checks, but supported Node Computer Use initialization failed twice before app launch. Resume with the supported UI runtime when available; inspect screens only and do not run a workflow/provider action. Clone path: `C:/Users/AahanTrikha/AppData/Local/Temp/forge-ui-acceptance-eb689759` (cleanup was rejected by automatic review; do not use an alternate deletion path). |
+| P1 | Writer → dependent verifier | The prior approved run exhausted free provider quota during the writer attempt; the verifier did not run. Do not retry or change models without fresh owner authorization. |
+| P1 | Whole-release independent reviews | Current-candidate static package QA passed. Independent QA and Security reviewed the new disposable lifecycle proof and accepted its bounded scope with limits. Fresh whole-release QA, Security and Client acceptance remain open. |
+| P1 | Distribution posture | Default Forge setup/app remain unsigned. Public distribution requires an owner decision and signing credentials; no signing, merge, or publication occurred. |
+| P2 | Storage policy | The Settings meter is read-only. There is no safe retention/cleanup control for profile history, artifacts, or OpenCode cache. Do not silently delete user data. The corrected lifecycle run's unique generated Temp root was removed after success; older retained QA roots remain outside that scoped cleanup. |
+
 ## Previous candidate record — 2026-12-09, source commit `239ee15` (superseded by the current gates above)
 
 The exact-source unpacked candidate built from this working tree has not been launched or installed. The previous package was launched once under the existing disposable profile, but Windows exposed its window as minimized and Computer Use could not inspect the screens; it was closed normally and the old profile passed read-only SQLite integrity/FK checks. No workflow/provider interaction happened in that launch. The current 2026-12-09 build reused the existing `release/0.1.0` output folder; no second package directory or app install was made.
