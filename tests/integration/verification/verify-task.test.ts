@@ -11,6 +11,31 @@ const FAKE_AWS_KEY = ['AKIA', 'Q7XZ', 'R2LM', 'N4PB', 'W8KD'].join('')
 const FAKE_PEM = ['-----BEGIN ', 'RSA PRIVATE KEY-----'].join('')
 
 describe('VerificationService.verifyTask (real git, real commands)', () => {
+  it('rejects saved review work with a policy violation on an older attempt', async () => {
+    await withFixture(async (f) => {
+      const prepared = await f.prepareTask({ fileOwnership: ['test.txt'], files: { 'test.txt': 'test' }, earlierPolicyViolation: true })
+      await expect(f.verification.verifyAttempt(prepared.attempt.id)).rejects.toThrow('policy violation')
+      expect(f.context.repositories.verification.listRunsByTask(prepared.task.id)).toHaveLength(0)
+    })
+  })
+
+  it('rechecks eligibility after teardown before starting a verification run', async () => {
+    let release!: () => void
+    const teardown = new Promise<void>((resolve) => { release = resolve })
+    const waitForEarlierAttempts = vi.fn(() => teardown)
+    await withFixture(async (f) => {
+      const prepared = await f.prepareTask({ fileOwnership: ['test.txt'], files: { 'test.txt': 'test' } })
+      const pending = f.verification.verifyTask(prepared.subject)
+      expect(waitForEarlierAttempts).toHaveBeenCalledWith(prepared.task.id, prepared.attempt.attempt)
+      const { tasks, verification } = f.context.repositories
+      expect(verification.listRunsByTask(prepared.task.id)).toHaveLength(0)
+      tasks.transitionStatus(prepared.task.id, 'review', 'failed')
+      release()
+      await expect(pending).rejects.toMatchObject({ code: 'CONFLICT' })
+      expect(verification.listRunsByTask(prepared.task.id)).toHaveLength(0)
+    }, { waitForEarlierAttempts })
+  })
+
   it('passes a scoped change: git-derived diff, approved commands via CommandPolicy, independent review, completeReview', async () => {
     await withFixture(async (f) => {
       f.approveProfile()
@@ -485,6 +510,15 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)
       expect(f.context.repositories.executions.listByWorkflow(f.workflow.id)).toHaveLength(0)
       confirmed = true
+      const dispatch = f.context.repositories.dispatch
+      const [latest] = dispatch.listByTask(prepared.task.id)
+      const history = vi.spyOn(dispatch, 'listByTask').mockReturnValue([
+        { ...latest, failureClass: 'security_violation' },
+        { ...latest, attempt: latest.attempt + 1 },
+      ])
+      await expect(control.retryTask(prepared.task.id)).rejects.toThrow('A policy violation cannot be retried')
+      expect(confirmation.confirm).toHaveBeenCalledTimes(1)
+      history.mockRestore()
       expect(await control.retryTask(prepared.task.id)).toMatchObject({ retried: true })
       expect(f.context.repositories.tasks.getById(prepared.task.id)?.status).toBe('ready')
       expect(f.context.repositories.dispatch.listByTask(prepared.task.id)).toHaveLength(1)

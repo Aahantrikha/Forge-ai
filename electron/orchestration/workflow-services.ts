@@ -262,6 +262,7 @@ export function createPipelineServices(options: PipelineServicesOptions): Pipeli
     reviewer: options.reviewer,
     attemptResults,
     artifacts,
+    waitForEarlierAttempts: (taskId, attemptNumber) => scheduler.waitForEarlierAttempts(taskId, attemptNumber),
     ticker: { tick: (workflowId) => scheduler.tick(workflowId) },
     events,
   })

@@ -48,7 +48,7 @@
     "opencode-ai@1.19.6": true
   },
   "overrides": {
-    "cross-spawn": "7.1.0",
+    "cross-spawn": "7.1.1",
     "tar": "8.0.4"
   },
   "engines": {

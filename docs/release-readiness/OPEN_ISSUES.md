@@ -1,17 +1,57 @@
-## Current release gates — 2026-12-09, implementation revision `68fb6a1`
+## Current direction: source contribution handoff
+
+The owner chose to continue Forge AI as a public source project for other developers. Windows signing and binary distribution are deferred. The earlier signing decision below is historical. Start with [the contributor guide](../../CONTRIBUTING.md). The verified application baseline is `e33d2a8`; later delivery commits contain evidence, handoff material and a signature-check utility for any future binary release.
+
+## December 10 completed unpacked workflow
+
+The authorized adjusted run completed both tasks on their first attempt using the free DeepSeek model and the two version 2 profiles. The verifier ran the approved `node check.cjs`. The integrated Git blob is exactly five bytes (`HELLO`). Both task checks and integration passed. The delivery report and integrated diff were inspected in the unpacked Windows application. The fixture main branch stayed clean at the integration base. The workflow is awaiting merge approval and the candidate closed normally. The one-run authorization has been used. [Live acceptance evidence](evidence/live-writer-verifier-e33d2a8.json).
+
+The full serial suite passed 1,345 tests with 20 skipped and zero failures. The default setup and Forge executable are unsigned. Public distribution remains on hold. The earlier quota, token-overrun and minimized-window entries below describe prior states.
+
+## December 10 acceptance update
+
+The latest unpacked run reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. Release remains on hold. See the [current run and remaining work](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
+
+### Remaining storage work
+
+Settings on source `e33d2a8` previews and clears the Electron HTTP cache. The previously recorded 1.88 GB came from disposable installer test directories. That figure cannot establish how much space an ordinary user profile consumes. Successful lifecycle runs now remove their own generated root.
+
+Workflow history, artifacts and command logs can accumulate across runs. The original requirements call for durable records and specify no retention period. Broader retention remains a P2 product issue. A future cleanup control needs to identify the data, preserve pending work and approvals, and give the operator an explicit choice before deleting records.
+
+## Source correction — 2026-12-09, revision `9a96e7c`
+
+Update at `0d750cc`: all three findings below have source corrections and focused passing tests. Whole-release verification remains pending.
+
+Independent QA withheld sign-off after finding three legacy-record paths. A previously saved ready task could dispatch despite an earlier policy violation. A saved review task could begin verification under the same condition. Startup reconciliation of an already consumed merge approval could report workflow success from a matching Git ref despite a recorded violation. Track each correction and its regression result before accepting this source.
+
+The retry teardown fix has focused test coverage. The existing installer and lifecycle evidence predate this source revision. Complete the serial suite, independent review, build and acceptance on the corrected artifact before release.
+
+## Previous candidate gates — 2026-12-09, branch HEAD `6aa6b2a`
 
 **HOLD / NOT PRODUCTION READY.**
 
 | Priority | Open gate | Current state / next action |
 |---|---|---|
-| P1 | Corrected lifecycle runtime | Harness fix passed static QA/Security and `node --check`, but has not been rerun. Prior lifecycle run omitted OpenCode and did not retain the active app profile. Avoid repeated installs; validate one corrected run only when storage/evidence handling is resolved. |
-| P1 | Current-candidate UI acceptance | Client Acceptance is partial and withholds sign-off. Fresh action-time approval for exact ASAR UI check remains pending; use the existing disposable profile only. |
+| P1 | Corrected lifecycle runtime | Passed once on disposable identity after harness review. Independent QA and Security scoped reviews passed. The run verifies OpenCode and candidate ASAR hashes, install/upgrade refusal guards, app startup/shutdown, active-profile retention, SQLite `quick_check`, and scoped uninstall. Evidence: `evidence/windows-lifecycle-corrected-2026-12-09.json`. QA setup hashes differ from the default release setup; the default setup remains uninstalled. |
+| P1 | Current-candidate UI acceptance | Client Acceptance remains partial and withholds sign-off. The lifecycle run proved renderer startup/shutdown only. Projects/workflow selection, Task Detail/live logs/diff/review, Integration/Merge, Delivery Report, Settings, and the end-to-end writer→dependent-verifier journey remain unobserved. |
 | P1 | Writer → dependent verifier | Prior attempt stopped on free-model quota; verifier remained pending. No retry/model switch without new owner authorization. |
-| P1 | Final independent acceptance | Exact-package static reviews passed; whole-release Client, QA and Security acceptance remains open. |
+| P1 | Final independent acceptance | Lifecycle-specific QA and Security reviews passed; whole-release Client, QA and Security acceptance remains open. Client runtime UI/workflow review remains pending. |
 | P1 | Distribution posture | Default setup/app are unsigned; signing/publication remain owner-controlled. |
-| P2 | Storage retention | Settings meter is read-only. Lifecycle test Temp root remains (~900 MB at latest measurement); automatic review rejected cleanup. Preserve all user data and do not run more duplicated installs. |
+| P2 | Storage retention | Settings meter is read-only. Three generated roots remain: prior Temp root 899,748,440 B, failed workspace-local partial root 598,400,687 B, and successful lifecycle root 377,586,828 B (about 1.88 GB total). Automatic review rejected cleanup attempts for these roots; no alternate deletion path was used. Harness revision `6e88339` now saves a sanitized proof and removes only its own unique root after a future successful run; failed runs retain artifacts. The change passed focused tests and independent static QA/Security, but the lifecycle was not rerun. |
 
 # Open release issues
+
+## Current candidate gates — 2026-12-10, source `d733f10`, checkpoint `7a95884`
+
+**HOLD / NOT PRODUCTION READY.** The corrected Windows lifecycle harness passed once at `4218b25` using a fresh random QA identity and installers built from the current checkout. It recorded the default candidate ASAR hash and verified the bundled OpenCode payload hash; its QA ASAR hashes differ from the default ASAR because packaging metadata is overridden, and no normalized file-by-file comparison is part of the harness. Separate static package QA covers default-candidate linkage. Install/upgrade/refusal, packaged startup/shutdown, active-profile retention, SQLite quick-check, scoped uninstall, and registry cleanup passed. The harness removed its own unique Temp root after saving sanitized proof: [lifecycle evidence](evidence/windows-lifecycle-current-4218b25.json). The default release setup remains uninstalled; no user installation was replaced.
+
+| Priority | Open gate | Current state / next action |
+|---|---|---|
+| P1 | Populated current-candidate UI acceptance | Existing read-only UI check used an empty disposable profile. The sanitized populated fixture is at `C:/Users/AahanTrikha/Documents/Codex/fai-temp/installed-fixture-final-20261202/forge-w-qmQvLS`; its original profile remains untouched. A 630 KB clone passed integrity and foreign-key checks, but supported Node Computer Use initialization failed twice before app launch. Resume with the supported UI runtime when available; inspect screens only and do not run a workflow/provider action. Clone path: `C:/Users/AahanTrikha/AppData/Local/Temp/forge-ui-acceptance-eb689759` (cleanup was rejected by automatic review; do not use an alternate deletion path). |
+| P1 | Writer → dependent verifier | The prior approved run exhausted free provider quota during the writer attempt; the verifier did not run. Do not retry or change models without fresh owner authorization. |
+| P1 | Whole-release independent reviews | Current-candidate static package QA passed. Independent QA and Security reviewed the new disposable lifecycle proof and accepted its bounded scope with limits. Fresh whole-release QA, Security and Client acceptance remain open. |
+| P1 | Distribution posture | Default Forge setup/app remain unsigned. Public distribution requires an owner decision and signing credentials; no signing, merge, or publication occurred. |
+| P2 | Storage policy | The Settings meter is read-only. There is no safe retention/cleanup control for profile history, artifacts, or OpenCode cache. Do not silently delete user data. The corrected lifecycle run's unique generated Temp root was removed after success; older retained QA roots remain outside that scoped cleanup. |
 
 ## Previous candidate record — 2026-12-09, source commit `239ee15` (superseded by the current gates above)
 

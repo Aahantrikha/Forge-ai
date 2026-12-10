@@ -45,7 +45,7 @@ const EXPECTED_TASK: Record<TaskStatus, TaskStatus[]> = {
   awaiting_approval: ['running', 'blocked', 'failed', 'cancelled'],
   blocked: ['ready', 'cancelled'],
   review: ['completed', 'failed', 'cancelled'],
-  completed: [],
+  completed: ['failed'],
   failed: ['ready'],
   cancelled: [],
 }

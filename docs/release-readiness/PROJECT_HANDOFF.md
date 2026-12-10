@@ -1,4 +1,44 @@
-## Latest continuation — 2026-12-09, implementation revision `68fb6a1`
+## Current direction: source contribution handoff
+
+The owner chose to continue Forge AI as a public source project for other developers. Windows signing and binary distribution are deferred. The earlier signing decision below is historical. Start with [the contributor guide](../../CONTRIBUTING.md). The verified application baseline is `e33d2a8`; later delivery commits contain evidence, handoff material and a signature-check utility for any future binary release.
+
+## December 10 completed unpacked workflow
+
+The authorized adjusted run completed both tasks on their first attempt using the free DeepSeek model and the two version 2 profiles. The verifier ran the approved `node check.cjs`. The integrated Git blob is exactly five bytes (`HELLO`). Both task checks and integration passed. The delivery report and integrated diff were inspected in the unpacked Windows application. The fixture main branch stayed clean at the integration base. The workflow is awaiting merge approval and the candidate closed normally. The one-run authorization has been used. [Live acceptance evidence](evidence/live-writer-verifier-e33d2a8.json).
+
+The full serial suite passed 1,345 tests with 20 skipped and zero failures. The owner selected public Windows distribution with trusted code signing. The default setup and Forge executable are unsigned. See the checkpoint for signing prerequisites and verification. The earlier quota, token-overrun and minimized-window entries below describe prior states.
+
+## December 10 acceptance update
+
+The latest unpacked run reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. Release remains on hold. See the [current run and remaining work](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
+
+# Resume Forge AI on the delivery branch
+
+Last recorded remote check: GitHub `main` pointed to `8d5e93b`, a merge of PR #6 containing delivery work through `885e1a5`. The local `main` pointer was `ccecb6a` at that time. This reference may be stale; verify live `main` before any integration. No action against remote `main` was taken.
+The delivery branch is `forge/business-owner-delivery-2026-11-29`. Read its current HEAD from Git. Commit `a13644c` corrects the attempt limit in the execution board and task detail. TypeScript, scoped lint, the 17 UI tests and the scripted pipeline regression passed. The Windows candidate and its full 1,335-test result predate this correction. The package still needs verification against the latest source.
+
+### Prompt for the next platform
+
+> Continue Forge AI as a public source collaboration. Start from GitHub branch `forge/business-owner-delivery-2026-11-29`, read CONTRIBUTING.md and the latest production readiness checkpoint, and choose an open contributor task. The live writer and verifier workflow already passed through integration. Preserve the approval boundary, reuse existing build outputs, and submit changes on a topic branch. The owner deferred Windows distribution and the project license decision.
+
+[GitHub delivery branch](https://github.com/Aahantrikha/Forge-ai/tree/forge/business-owner-delivery-2026-11-29)
+
+### How the team works
+
+The lead keeps one delivery branch, assigns a named owner to each change and checks the work against the release gates. Specialists share the contracts and evidence below. The owner makes product and distribution decisions.
+
+| Role | Responsibility |
+| --- | --- |
+| Architect and product designer | Check the plan against the product requirements and define the operator journey. |
+| Frontend engineer | Implement the journey and cover the states the operator can see, including failure and recovery. |
+| Backend engineer | Own persistence, scheduling, agent limits and the contracts consumed by the UI. |
+| Security engineer | Independently review permissions, command approval, data handling and package provenance. |
+| QA engineer | Reproduce defects, exercise the corrected path and identify exactly which build the evidence covers. |
+| Client representative | Walk the packaged workflow from goal to delivery and record whether the operator can accept the result. |
+
+When moving platforms, bring the Git commit, the latest checkpoint and sanitized results. Recreate disposable fixtures when necessary. Keep credentials, local profiles and generated installers on the machine where they belong. A test pass on older source remains historical evidence. Record the commit and artifact hash for each new acceptance result.
+
+## Historical continuation — 2026-12-09, implementation revision `68fb6a1`
 
 **HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed to origin. Latest app/test-harness implementation is commit `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`; follow-on branch commits update release documentation and evidence only. Product `main` remains unchanged. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
 

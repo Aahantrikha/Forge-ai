@@ -15,6 +15,9 @@ import type {
   AgentId,
   AgentModel,
   AgentSession,
+  CacheCleanupPreview,
+  CacheCleanupResult,
+  ClearCacheRequest,
   CreateSessionOptions,
   CreateWorktreeInput,
   ExecutionJobView,
@@ -240,6 +243,9 @@ const api: ForgeApi = {
   settings: {
     getStorageUsage: (forceRefresh = false) =>
       invokeForge<StorageUsageSnapshot>(IpcChannels.settingsGetStorageUsage, forceRefresh),
+    previewCacheCleanup: () => invokeForge<CacheCleanupPreview>(IpcChannels.settingsPreviewCacheCleanup),
+    clearCache: (request: ClearCacheRequest) =>
+      invokeForge<CacheCleanupResult>(IpcChannels.settingsClearCache, request),
     getDefaultModel: () => invokeForge(IpcChannels.settingsGetDefaultModel),
     setDefaultModel: (request) => invokeForge(IpcChannels.settingsSetDefaultModel, request),
   },

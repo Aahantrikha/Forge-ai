@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, Menu, dialog, ipcMain, session } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,6 +35,7 @@ import { resolveRendererTarget } from './security/renderer-target'
 import { createPipelineServices } from './orchestration/workflow-services'
 import { OpencodeReviewer, type ReviewerAdapter } from './verification/opencode-reviewer'
 import { createStorageUsageReader } from './observability/storage-usage'
+import { createChromiumCacheCleanup } from './observability/chromium-cache-cleanup'
 import type { AgentEvent } from '../src/shared/agent'
 import { openBoundedTextLog } from './observability/bounded-text-log'
 
@@ -98,6 +99,11 @@ const SECURITY_STATUS: AppInfo['security'] = {
 let win: BrowserWindow | null = null
 const userDataPath = app.getPath('userData')
 const readStorageUsage = createStorageUsageReader()
+const chromiumCacheCleanup = createChromiumCacheCleanup({
+  getCacheSize: () => session.defaultSession.getCacheSize(),
+  clearCache: () => session.defaultSession.clearCache(),
+  onCleared: () => readStorageUsage.invalidate(userDataPath),
+})
 const forge = createForgeContext(userDataPath)
 const chatHistoryService = new ChatHistoryService(forge.repositories.chatHistory)
 const workspaceService = new WorkspaceService({
@@ -344,6 +350,14 @@ function registerIpcHandlers() {
   rendererIpc.handle(IpcChannels.settingsGetStorageUsage, (_event, forceRefresh: unknown) =>
     readStorageUsage(userDataPath, forceRefresh === true)
   )
+  rendererIpc.handle(IpcChannels.settingsPreviewCacheCleanup, (_event, ...args: unknown[]) => {
+    validateArgs(IpcArgs.settingsPreviewCacheCleanup, args, IpcChannels.settingsPreviewCacheCleanup)
+    return chromiumCacheCleanup.preview()
+  })
+  rendererIpc.handle(IpcChannels.settingsClearCache, (_event, ...args: unknown[]) => {
+    const [request] = validateArgs(IpcArgs.settingsClearCache, args, IpcChannels.settingsClearCache)
+    return chromiumCacheCleanup.clear(request.previewId)
+  })
 
   // Workspace controls — every argument is validated at the trust boundary.
   rendererIpc.handle(IpcChannels.workspaceOpenFolder, () => workspaceService.openFolder())

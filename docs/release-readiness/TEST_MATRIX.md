@@ -1,4 +1,39 @@
-## Latest continuation — 2026-12-09, implementation revision `68fb6a1`
+## December 10 completed unpacked workflow
+
+The authorized adjusted run completed both tasks on their first attempt using the free DeepSeek model and the two version 2 profiles. The verifier ran the approved `node check.cjs`. The integrated Git blob is exactly five bytes (`HELLO`). Both task checks and integration passed. The delivery report and integrated diff were inspected in the unpacked Windows application. The fixture main branch stayed clean at the integration base. The workflow is awaiting merge approval and the candidate closed normally. The one-run authorization has been used. [Live acceptance evidence](evidence/live-writer-verifier-e33d2a8.json).
+
+The full serial suite passed 1,345 tests with 20 skipped and zero failures. The default setup and Forge executable are unsigned. Public distribution remains on hold. The earlier quota, token-overrun and minimized-window entries below describe prior states.
+
+## December 10 acceptance update
+
+The latest unpacked run reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. Release remains on hold. See the [current run and remaining work](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
+
+## Static package verification for source `e33d2a8`
+
+The default serial suite passed 1,345 tests with 20 skipped and zero failures. See the [sanitized report summary](evidence/serial-storage-retry-summary.json).
+
+QA checked the Windows installer built in the existing output folder. The nested archive had 77 entries. The three files below matched their unpacked counterparts byte for byte. QA streamed the payload into memory. The application archive had 650 entries, and the archived HTML, renderer JS/CSS, main and preload matched build output. The source changes were present during compilation and committed afterward. This check establishes artifact linkage. Runtime acceptance remains separate.
+
+| Packaged file | Bytes | SHA-256 | Authenticode |
+| --- | ---: | --- | --- |
+| Forge AI.exe | 250417152 | C573ABF48F6D1B7038370179C270AA2ACCB992FFDA7FE54942D2E0D76C4F4B0C | Unsigned |
+| resources/app.asar | 10663810 | 7A1DADFBCBA1F418701956D6C67E3B353B3388F4496CB990D79A0B30263B6E21 | n/a |
+| resources/opencode/opencode.exe | 213026184 | 520970E4FB362A1BE91B52B79960AA5FB24031CEB33F4C47E38A751A6B8A24B9 | Valid |
+
+## Candidate verification — implementation revision `d733f10`
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| Independent static package QA | Passed | All 608 files in the 650-entry ASAR matched recorded lengths, SHA-256 and block digests. All seven dist/dist-electron outputs matched. The HTML's SVG, JS and CSS references resolved. QA also confirmed the four candidate hashes and signature statuses in the checkpoint. |
+| Windows installer payload | Passed | Read the nested app-64.7z archive from the actual setup in memory. SHA-256 of Forge AI.exe, resources/app.asar and resources/opencode/opencode.exe matched their unpacked counterparts. No installation or disk extraction was needed. |
+| Exact-source serial tests | Passed | 106 files passed, 7 skipped; 1,335 tests passed, 20 skipped; 0 failures. Duration 1,143.51 seconds. JSON: `release/serial-d733f10-rerun.json` on the QA machine. Real provider tests were disabled. |
+| Current candidate UI review | Partial | Read-only UI inspection confirmed startup, Settings security and storage display, Chat and no-project messaging, Projects & Workflows empty state, built-in Agent Profiles, and empty History. The existing QA profile had no project/workflow/task data, so task detail, Integration & Merge, Delivery Report, and populated saved workflow screens could not be inspected. App closed normally. DB integrity was `ok`, foreign-key check empty, and no workflow records were created. |
+| Corrected Windows lifecycle harness | Passed, bounded disposable run | Source commit `4218b25`; random QA identity, current checkout and signed OpenCode payload hash-checked. Fresh install/0.1.1 upgrade, refusal guards, renderer startup/normal exit twice, active-profile SQLite quick-check/retention, scoped uninstall and registry cleanup passed. QA ASAR hashes differ from the default ASAR due identity metadata; normalized per-file linkage is covered by separate static package QA, not the lifecycle harness. Its unique Temp root was removed; the default setup remained uninstalled. [Sanitized proof](evidence/windows-lifecycle-current-4218b25.json). |
+| Independent Security and Client release acceptance | Open | Whole-release Security and Client sign-off remains open. The separate exact-package Security review stopped on workspace credits. Static QA package review passed. Real writer/verifier journey remains incomplete. |
+
+See the [production readiness checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) for artifact hashes, disposal constraints and release status.
+
+## Historical continuation — 2026-12-09, implementation revision `68fb6a1`
 
 **HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed to origin. Latest app/test-harness implementation is commit `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`; follow-on branch commits update release documentation and evidence only. Product `main` remains unchanged. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
 

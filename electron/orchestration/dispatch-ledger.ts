@@ -2,6 +2,7 @@ import {
   computeRetryBackoffMs,
   dispatchIdempotencyKey,
   isActiveDispatchState,
+  hasPolicyViolation,
   isRetryableFailure,
   isTerminalWorkflowStatus,
   DEFAULT_BACKOFF_POLICY,
@@ -131,7 +132,7 @@ export interface RevokeResult {
 }
 
 /** Effective attempt bound: min(task.maxAttempts, budgets.maxRetries + 1). */
-export function effectiveMaxAttempts(task: Pick<Task, 'maxAttempts'>, assignment: ActiveAssignment): number {
+export function effectiveMaxAttempts(task: Pick<Task, 'maxAttempts'>, assignment: Pick<ActiveAssignment, 'budgets'>): number {
   return Math.max(1, Math.min(task.maxAttempts, Math.max(0, assignment.budgets.maxRetries) + 1))
 }
 
@@ -227,6 +228,8 @@ export class DispatchLedger {
           attemptCount: task.attemptCount,
         })
       }
+      const violation = this.repo.listByTask(task.id).find(hasPolicyViolation)
+      if (violation) throw new ForgeErrorImpl('CONFLICT', 'A prior task attempt reported a policy violation.', { taskId: task.id, attemptId: violation.id })
       const maxAttempts = effectiveMaxAttempts(task, input.assignment)
       if (input.attempt > maxAttempts) {
         throw new ForgeErrorImpl('CONFLICT', 'Task has exhausted its attempts.', { taskId: task.id, maxAttempts })
@@ -411,7 +414,7 @@ export class DispatchLedger {
    * - still active => settle failed with the non-retryable class;
    * - terminal => reclassify it, then stop the task: fail a newer active
    *   attempt; otherwise ready -> failed (regardless of attemptCount) or
-   *   review -> failed with the classified reason.
+   *   invalidate review or completion with the classified reason.
    */
   revokeRetry(attemptId: string, failureClass: DispatchFailureClass, reason: string): RevokeResult {
     if (isRetryableFailure(failureClass)) {
@@ -447,6 +450,20 @@ export class DispatchLedger {
           patch: { failureReason: `${failureClass}: ${classified}`, resultSummary: null },
         })
         result.revokedRetry = true
+      } else if (task.status === 'completed') {
+        const failureReason = boundedReason(classified, failureClass)
+        this.tasks.transition(task.id, 'completed', 'failed', {
+          reason: failureReason,
+          patch: { failureReason, resultSummary: null },
+        })
+        const workflow = this.options.repositories.workflows.getById(task.workflowId)
+        if (workflow && !isTerminalWorkflowStatus(workflow.status)) {
+          const transition = this.options.repositories.workflows.transitionStatus(workflow.id, workflow.status, 'failed', {
+            reason: failureReason,
+            patch: { failureReason, completedAt: this.clock.now() },
+          })
+          this.outbox.defer(transition.event)
+        }
       } else if (task.status === 'review') {
         // a later attempt "succeeded", but an earlier one violated policy: never accept it
         this.tasks.transition(task.id, 'review', 'failed', {

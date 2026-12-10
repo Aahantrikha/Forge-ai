@@ -151,7 +151,7 @@ export function BoardScreen({ nav }: { nav: AgentNav }) {
                   {agent ? <div className="ag-small ag-muted ag-mono">{agent.modelConfig.modelId}</div> : null}
                   {task.startedAt ? <div className="ag-small ag-muted">elapsed {formatDuration(elapsedMs(task.startedAt, task.completedAt, now))}</div> : null}
                   {task.failureReason ? <div className="ag-small ag-field-error">{clip(task.failureReason, 140)}</div> : null}
-                  {isRetryable(task.status) && retryAvailable ? (
+                  {isRetryable(task.status) && assignment && task.attemptCount < task.maxAttempts && retryAvailable ? (
                     <button type="button" className="btn btn-sm" onClick={() => retry(task.id)} disabled={!!action.busy}>
                       Retry
                     </button>

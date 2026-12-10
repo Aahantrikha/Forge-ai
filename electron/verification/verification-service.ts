@@ -2,6 +2,7 @@ import {
   ATTEMPT_FAILING_CLASSES,
   DEFAULT_BACKOFF_POLICY,
   computeRetryBackoffMs,
+  hasPolicyViolation,
   isRetryableFailure,
   isTerminalWorkflowStatus,
   type BackoffPolicy,
@@ -45,6 +46,7 @@ export interface VerificationServiceOptions {
   reviewer: ReviewerPort
   attemptResults: AttemptResultSource
   artifacts: VerificationArtifactStore
+  waitForEarlierAttempts?(taskId: string, attemptNumber: number): Promise<void>
   ticker?: WorkflowTicker
   events?: EventPublisher
   clock?: Clock
@@ -191,6 +193,11 @@ export class VerificationService {
     if (this.inProgress.has(task.id)) throw new ForgeErrorImpl('CONFLICT', 'Task is already being verified.', { taskId: task.id })
     this.inProgress.add(task.id)
     try {
+      if (this.options.waitForEarlierAttempts) {
+        await this.options.waitForEarlierAttempts(task.id, attempt.attempt)
+        const current = this.assertPreconditions(subject)
+        return await this.runVerification(subject, current.task, current.attempt)
+      }
       return await this.runVerification(subject, task, attempt)
     } finally {
       this.inProgress.delete(task.id)
@@ -207,6 +214,8 @@ export class VerificationService {
       throw new ForgeErrorImpl('INVALID_ARGUMENT', 'Attempt does not belong to the task.', { attemptId: subject.attemptId })
     }
     if (attempt.state !== 'succeeded') throw new ForgeErrorImpl('CONFLICT', `Attempt is "${attempt.state}", expected "succeeded".`, { attemptId: attempt.id })
+    const violation = this.repos.dispatch.listByTask(task.id).find(hasPolicyViolation)
+    if (violation) throw new ForgeErrorImpl('CONFLICT', 'A prior task attempt reported a policy violation.', { taskId: task.id, attemptId: violation.id })
     const latest = this.repos.dispatch.latestForTask(task.id)
     if (latest?.id !== attempt.id) throw new ForgeErrorImpl('CONFLICT', 'Only the latest attempt of a task can be verified.', { attemptId: attempt.id })
     if (!attempt.worktreePath || !samePath(attempt.worktreePath, subject.worktreePath)) {

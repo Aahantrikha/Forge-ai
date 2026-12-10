@@ -2,6 +2,12 @@
 
 Forge AI is a local-first Windows desktop app for planning and supervising AI-assisted software work. It turns a project goal into a reviewed plan, assigns tasks to configured agent profiles, executes work in Git worktrees, and records verification and integration evidence.
 
+## Contribute
+
+Forge AI is publicly visible. A project-wide license decision is pending.
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the active branch, development setup and open work. The [project handoff](docs/release-readiness/PROJECT_HANDOFF.md) records how to continue from the verified candidate.
+
 ## Current delivery
 
 This branch contains a materially functional supervised MVP: project registration and planning; plan review and approval; agent profiles and task assignment; workflow controls and execution; task activity, logs, diffs, verification results, integration review, and merge approvals. The UI uses the typed Forge IPC bridge to reach main-process services. A control whose backend capability is unavailable is surfaced as unavailable rather than simulated.
@@ -43,6 +49,10 @@ The installer is written under `release\<version>`. The app requires a configure
 6. Review any integration conflicts and the exact proposed changes. Approve the merge, execute it, then open the delivery report.
 
 Keep important repositories committed or backed up before authorizing agent work. Agent worktrees are Git isolation, not an operating-system security boundary.
+
+## Manage local storage
+
+Open Settings to see how much space the Forge profile uses. Under **Network cache**, choose **Preview cache cleanup** to see the estimated size. **Clear network cache** removes cached network responses and refreshes the estimate. Forge may download these responses again when needed. Workflow history, artifacts and project files are kept.
 
 ## Development checks
 

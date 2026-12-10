@@ -105,7 +105,14 @@ describe('M2: non-retryable failures surfacing during teardown revoke retries', 
     expect(scheduler.detectStuck().map((r) => r.retryScheduled)).toEqual([true])
     expect(h.task('a').status).toBe('ready')
 
+    let cleared = false
+    const earlier = scheduler.waitForEarlierAttempts('a', 2).then(() => { cleared = true })
+    await scheduler.waitForEarlierAttempts('a', 1) // excludes the current attempt
+    await scheduler.waitForEarlierAttempts('other', 2)
+    expect(cleared).toBe(false)
     h.executor.pending.get('a')!.resolve({ outcome: 'failed', summary: 'wrote outside worktree', failureClass: 'security_violation' })
+    await earlier
+    expect(h.task('a').status).toBe('failed')
     await scheduler.whenIdle()
     expect(attempts(h, 'a')).toEqual([
       expect.objectContaining({ state: 'timed_out', failureClass: 'security_violation', retryNotBefore: null }),
@@ -143,6 +150,72 @@ describe('M2: non-retryable failures surfacing during teardown revoke retries', 
     await scheduler.whenIdle()
     expect(attempts(h, 'a')[0]).toMatchObject({ state: 'timed_out', failureClass: 'timeout' })
     expect(h.task('a').status).toBe('ready')
+  })
+
+  it.each(['executing', 'integration_review', 'awaiting_merge_approval'] as const)(
+    'invalidates verified completion and fails a workflow in %s on a late non-retryable failure',
+    (status) => {
+      const h = makeHarness()
+      h.approveAndStart()
+      readyTask(h, 't1', undefined, 5)
+      const ledger = ledgerFor(h)
+      const claim = (attempt: number) => ledger.claim({ taskId: 't1', attempt, assignment: assignment(), leaseOwner: 'A' }).attempt!
+      const first = claim(1)
+      ledger.settle({ attemptId: first.id, state: 'abandoned' })
+      h.clock.advance(1_000)
+      const second = claim(2)
+      ledger.markRunning(second.id, 'claimed')
+      ledger.settle({ attemptId: second.id, state: 'succeeded', summary: 'done' })
+      const { tasks, workflows } = h.context.repositories
+      tasks.transitionStatus('t1', 'review', 'completed')
+      if (status !== 'executing') workflows.transitionStatus(h.workflowId, 'executing', 'integration_review')
+      if (status === 'awaiting_merge_approval') workflows.transitionStatus(h.workflowId, 'integration_review', status)
+      ledger.revokeRetry(first.id, 'security_violation', 'late refusal')
+      expect(h.task('t1')).toMatchObject({ status: 'failed', resultSummary: null, failureReason: expect.stringContaining('security_violation') })
+      expect(workflowStatus(h)).toBe('failed')
+    }
+  )
+
+  it('rejects a saved ready task whose older attempt was reclassified as a policy violation', () => {
+    const h = makeHarness()
+    h.approveAndStart()
+    readyTask(h, 'legacy', undefined, 5)
+    const ledger = ledgerFor(h)
+    const claim = (attempt: number) => ledger.claim({ taskId: 'legacy', attempt, assignment: assignment(), leaseOwner: 'A' })
+    const first = claim(1).attempt!
+    ledger.settle({ attemptId: first.id, state: 'abandoned' })
+    h.clock.advance(1_000)
+    ledger.settle({ attemptId: claim(2).attempt!.id, state: 'abandoned' })
+    h.context.repositories.dispatch.reclassifyTerminal(first.id, 'profile_violation', 'legacy result', h.clock.now())
+    h.clock.advance(5_000)
+    expect(() => claim(3)).toThrow('policy violation')
+    expect(attempts(h, 'legacy')).toHaveLength(2)
+  })
+
+  it.each(['ready', 'review'] as const)('repairs a saved %s policy violation before allocating the last slot', async (savedStatus) => {
+    const h = makeHarness()
+    h.approveAndStart()
+    readyTask(h, 'legacy', undefined, 5)
+    const ledger = ledgerFor(h)
+    const first = ledger.claim({ taskId: 'legacy', attempt: 1, assignment: assignment(), leaseOwner: 'A' }).attempt!
+    ledger.settle({ attemptId: first.id, state: 'abandoned' })
+    if (savedStatus === 'review') {
+      h.clock.advance(1_000)
+      const second = ledger.claim({ taskId: 'legacy', attempt: 2, assignment: assignment(), leaseOwner: 'A' }).attempt!
+      ledger.markRunning(second.id, 'claimed')
+      ledger.settle({ attemptId: second.id, state: 'succeeded', summary: 'stale success' })
+    }
+    h.context.repositories.dispatch.reclassifyTerminal(first.id, 'profile_violation', 'legacy result', h.clock.now())
+    h.addTask({ id: 'dependent', dependencies: ['legacy'] })
+    h.addTask({ id: 'valid', fileOwnership: ['src/valid.ts'] })
+    h.assignments.set('legacy').set('valid')
+    h.clock.advance(5_000)
+    const scheduler = h.scheduler({ globalConcurrency: 1 })
+    const tick = await scheduler.tick(h.workflowId)
+    expect(tick.dispatched.map((attempt) => attempt.taskId)).toEqual(['valid'])
+    expect(h.task('legacy')).toMatchObject({ status: 'failed', resultSummary: null })
+    expect(h.task('dependent').status).toBe('blocked')
+    await scheduler.whenIdle()
   })
 
   it('ledger.revokeRetry fails a newer active attempt when the retry already started', () => {

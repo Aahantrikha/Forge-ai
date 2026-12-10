@@ -8,8 +8,10 @@ const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
 const { execFileSync, spawnSync } = require('node:child_process')
 const { build, Platform, Arch } = require('electron-builder')
+const JSON5 = require('json5')
 const { extractFile } = require('@electron/asar')
 const { DatabaseSync } = require('node:sqlite')
+const { removeGeneratedLifecycleRoot } = require('./lifecycle-temp.cjs')
 
 function launchAndClose(executable, profile) {
   const script = path.join(__dirname, 'windows-app-smoke.ps1')
@@ -80,6 +82,17 @@ async function main() {
   const opencodeHash = sha256(opencodeSource)
   const candidateAsarHash = sha256(candidateAsar)
   const opencodeSourceRelative = path.relative(projectDir, opencodeSource)
+  const lifecycleConfigPath = path.join(root, 'lifecycle-electron-builder.json5')
+  const lifecycleConfig = JSON5.parse(fs.readFileSync(path.join(projectDir, 'electron-builder.json5'), 'utf8'))
+  assert.deepEqual(lifecycleConfig.win.extraResources, [{
+    from: 'node_modules/opencode-windows-x64-baseline/bin/opencode.exe',
+    to: 'opencode/opencode.exe',
+  }], 'Unexpected production OpenCode resource mapping; review the lifecycle config override.')
+  // electron-builder deep-merges arrays. Use a generated base config without
+  // the default extraResource so only the hash-verified candidate binary is
+  // copied into each QA package (the node_modules copy is EBUSY on this host).
+  delete lifecycleConfig.win.extraResources
+  fs.writeFileSync(lifecycleConfigPath, JSON.stringify(lifecycleConfig, null, 2), { flag: 'wx' })
   const lifecycleArtifacts = []
   const currentSidOutput = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
   const currentSid = currentSidOutput.match(/S-1-(?:\d+-)+\d+/)?.[0]
@@ -99,7 +112,7 @@ async function main() {
       projectDir,
       targets: Platform.WINDOWS.createTarget('nsis', Arch.x64),
       config: {
-        extends: path.join(projectDir, 'electron-builder.json5'),
+        extends: lifecycleConfigPath,
         directories: { output },
         appId: id,
         productName: name,
@@ -388,18 +401,58 @@ async function main() {
   assert.equal(fs.readFileSync(foreign, 'utf8'), guid)
   assert.equal(fs.readFileSync(reservedDebugLog, 'utf8'), 'user-owned ' + guid)
   assert.equal(fs.readFileSync(reservedIcon, 'utf8'), 'user-owned icon ' + guid)
-  fs.writeFileSync(path.join(root, 'lifecycle-passed.json'), JSON.stringify({
+  const verified = ['occupied target refused', '0.1.0 installed',
+    'nonexistent and existing-empty destinations accepted',
+    'unreadable destinations and registered subtrees refused',
+    'foreign debug.log and uninstallerIcon.ico rejected during upgrade', '0.1.1 upgraded',
+    'both renderers loaded', 'both versions exited normally', 'SQLite PRAGMA quick_check',
+    'wrong-target uninstaller refused', 'junction refused', 'hardlinks refused for upgrade and uninstall',
+    'registration removed', 'active app profile and unrelated files retained after uninstall']
+  const passedEvidence = {
     sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: projectDir, encoding: 'utf8' }).trim(),
-    guid, name, installDir, smokeProfile,
-    installers: lifecycleArtifacts,
-    verified: ['occupied target refused', '0.1.0 installed',
-      'nonexistent and existing-empty destinations accepted',
-      'unreadable destinations and registered subtrees refused',
-      'foreign debug.log and uninstallerIcon.ico rejected during upgrade', '0.1.1 upgraded',
-      'both renderers loaded', 'both versions exited normally', 'SQLite PRAGMA quick_check',
-      'wrong-target uninstaller refused', 'junction refused', 'hardlinks refused for upgrade and uninstall',
-      'registration removed', 'active app profile and unrelated files retained after uninstall'],
-  }, null, 2), { flag: 'wx' })
+    lifecycleResult: 'passed',
+    cleanupStatus: 'pending',
+    installers: lifecycleArtifacts.map(({ version, setupSha256, asarSha256, opencodeSha256, defaultCandidateAsarSha256 }) => ({
+      version, setupSha256, asarSha256, opencodeSha256, defaultCandidateAsarSha256,
+    })),
+    verified,
+  }
+  const releaseRoot = path.join(projectDir, 'release')
+  const evidenceDirectory = path.join(releaseRoot, 'lifecycle-evidence')
+  const releaseStats = fs.lstatSync(releaseRoot)
+  assert.ok(releaseStats.isDirectory() && !releaseStats.isSymbolicLink(),
+    'Lifecycle evidence must be written under the real release output directory.')
+  const realProject = fs.realpathSync(projectDir)
+  const realReleaseRoot = fs.realpathSync(releaseRoot)
+  const releaseRelative = path.relative(realProject, realReleaseRoot)
+  assert.ok(releaseRelative && !releaseRelative.startsWith(`..${path.sep}`) && !path.isAbsolute(releaseRelative),
+    'Refusing to write lifecycle evidence outside the project release directory.')
+  fs.mkdirSync(evidenceDirectory, { recursive: true })
+  assert.ok(fs.lstatSync(evidenceDirectory).isDirectory() && !fs.lstatSync(evidenceDirectory).isSymbolicLink(),
+    'Lifecycle evidence directory must not be a symlink.')
+  const realEvidenceDirectory = fs.realpathSync(evidenceDirectory)
+  const evidenceRelative = path.relative(realProject, realEvidenceDirectory)
+  assert.ok(evidenceRelative && !evidenceRelative.startsWith(`..${path.sep}`) && !path.isAbsolute(evidenceRelative),
+    'Refusing to write lifecycle evidence outside the project release directory.')
+  const evidencePath = path.join(evidenceDirectory, `windows-lifecycle-${Date.now()}-${guid.slice(0, 8)}.json`)
+  fs.writeFileSync(evidencePath, JSON.stringify(passedEvidence, null, 2), { flag: 'wx' })
+  if (process.env.FORGE_KEEP_LIFECYCLE_ARTIFACTS === '1') {
+    passedEvidence.cleanupStatus = 'retained-for-review'
+    console.log('Lifecycle artifacts retained for review:', root)
+  } else {
+    try {
+      removeGeneratedLifecycleRoot(root, os.tmpdir())
+      passedEvidence.cleanupStatus = 'passed'
+    } catch (error) {
+      passedEvidence.cleanupStatus = 'failed'
+      passedEvidence.cleanupErrorCode = error && typeof error === 'object' && 'code' in error ? error.code : 'unknown'
+      fs.writeFileSync(evidencePath, JSON.stringify(passedEvidence, null, 2))
+      throw error
+    }
+    console.log('Lifecycle temp artifacts removed after saving sanitized proof.')
+  }
+  fs.writeFileSync(evidencePath, JSON.stringify(passedEvidence, null, 2))
+  console.log('Lifecycle proof:', path.relative(projectDir, evidencePath))
   console.log('Verified fresh install, packaged launch and graceful exit on both versions, user-data retention and scoped uninstall.')
 }
 

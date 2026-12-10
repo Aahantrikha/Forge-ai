@@ -7,6 +7,7 @@ import type {
   WorkflowControlResult,
   WorkflowStartExecutionResult,
 } from '../../src/shared/domain'
+import { hasPolicyViolation } from '../../src/shared/domain'
 import { ForgeErrorImpl } from '../../src/shared/errors'
 import { createAssignmentLookup } from '../agents/profiles/assignment-service'
 import type { TypedEventBus } from '../coordination/event-bus'
@@ -27,9 +28,6 @@ export const DISPATCH_DISABLED_NOTE =
 export const DISPATCH_ENABLED_NOTE =
   'Execution started: ready tasks are dispatched to isolated worktrees within the concurrency limits; ' +
   'each attempt is verified independently before it counts as completed.'
-
-/** Failure classes a human retry may NOT override: policy violations stay final. */
-const NON_OVERRIDABLE_FAILURES = new Set(['security_violation', 'profile_violation'])
 
 /** Gates handed to the scheduler factory (task W). */
 export interface SchedulerGates {
@@ -354,9 +352,9 @@ export class WorkflowControlService {
     if (!['executing', 'blocked', 'paused'].includes(workflow.status) || workflow.cancelRequestedAt) {
       return { task, problem: `The workflow is "${workflow.status}"; tasks can only be retried while it runs.`, reason: 'workflow_not_running' }
     }
-    const latest = this.options.repositories.dispatch.latestForTask(task.id)
-    if (latest?.failureClass && NON_OVERRIDABLE_FAILURES.has(latest.failureClass)) {
-      return { task, problem: `The last attempt failed with ${latest.failureClass}; a policy violation cannot be retried.`, reason: 'policy_violation' }
+    const violation = this.options.repositories.dispatch.listByTask(task.id).find(hasPolicyViolation)
+    if (violation) {
+      return { task, problem: `Attempt ${violation.attempt} recorded ${violation.failureClass}. A policy violation cannot be retried.`, reason: 'policy_violation' }
     }
     const assignment = createAssignmentLookup(this.options.repositories.taskAssignments).getActiveAssignment(task.id)
     if (!assignment) return { task, problem: 'The task has no active assignment.', reason: 'unassigned' }

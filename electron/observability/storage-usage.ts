@@ -19,7 +19,11 @@ export interface StorageUsageSnapshot {
 }
 
 export type StorageUsageScanner = (profilePath: string) => Promise<StorageUsageSnapshot>
-export type StorageUsageReader = (profilePath: string, forceRefresh?: boolean) => Promise<StorageUsageSnapshot>
+export interface StorageUsageReader {
+  (profilePath: string, forceRefresh?: boolean): Promise<StorageUsageSnapshot>
+  /** Drops a cached or in-flight estimate so a post-cleanup read measures current disk state. */
+  invalidate(profilePath: string): void
+}
 
 interface PendingDirectory {
   path: string
@@ -156,8 +160,9 @@ export function createStorageUsageReader(
   let cached: { profilePath: string; snapshot: StorageUsageSnapshot; expiresAt: number } | null = null
   let inFlight: { profilePath: string; promise: Promise<StorageUsageSnapshot> } | null = null
   let lastStartedAt = 0
+  let generation = 0
 
-  return (profilePath, forceRefresh = false) => {
+  const read: StorageUsageReader = (profilePath, forceRefresh = false) => {
     const now = Date.now()
     if (inFlight?.profilePath === profilePath) return inFlight.promise
     if (cached?.profilePath === profilePath && cached.expiresAt > now) {
@@ -165,9 +170,10 @@ export function createStorageUsageReader(
     }
 
     lastStartedAt = now
+    const requestGeneration = generation
     const request = Promise.resolve().then(() => scan(profilePath))
     const tracked = request.then((snapshot) => {
-      cached = { profilePath, snapshot, expiresAt: Date.now() + cacheMs }
+      if (requestGeneration === generation) cached = { profilePath, snapshot, expiresAt: Date.now() + cacheMs }
       return snapshot
     }).finally(() => {
       if (inFlight?.promise === tracked) inFlight = null
@@ -175,4 +181,14 @@ export function createStorageUsageReader(
     inFlight = { profilePath, promise: tracked }
     return tracked
   }
+
+  read.invalidate = (profilePath) => {
+    if (cached?.profilePath !== profilePath && inFlight?.profilePath !== profilePath) return
+    generation += 1
+    if (cached?.profilePath === profilePath) cached = null
+    if (inFlight?.profilePath === profilePath) inFlight = null
+    lastStartedAt = 0
+  }
+
+  return read
 }

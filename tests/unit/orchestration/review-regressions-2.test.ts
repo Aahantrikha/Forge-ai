@@ -65,6 +65,29 @@ function workflowStatus(h: Harness) {
 // ---------------------------------------------------------------------------
 
 describe('re-review: late non-retryable failures vs. newer attempts', () => {
+  it('withdraws completed work when an earlier executor reports a violation during teardown', async () => {
+    const h = makeHarness()
+    h.addTask({ id: 'a', maxAttempts: 2 })
+    h.assignments.set('a', assignment({ budgets: { timeoutMs: 1_000, maxRetries: 1 } }))
+    const executor = new ScriptedExecutor()
+    h.approveAndStart()
+    const scheduler = h.scheduler({ executor, abortGraceMs: 5_000 })
+    await scheduler.tick(h.workflowId)
+    await waitFor(() => executor.calls.length === 1)
+    h.clock.advance(1_001)
+    scheduler.detectStuck()
+    await scheduler.tick(h.workflowId)
+    await waitFor(() => executor.calls.length === 2)
+    executor.calls[1].resolve({ outcome: 'succeeded', summary: 'ready for review' })
+    await waitFor(() => h.task('a').status === 'review')
+    h.context.repositories.tasks.transitionStatus('a', 'review', 'completed')
+    executor.calls[0].reject(new ForgeErrorImpl('PERMISSION_DENIED', 'operation denied'))
+    await scheduler.whenIdle()
+    expect(attempts(h, 'a')[0].failureClass).toBe('security_violation')
+    expect(h.task('a').status).toBe('failed')
+    expect(workflowStatus(h)).toBe('failed')
+  })
+
   it('[DEFECT] a late security violation of attempt 1 still stops retries after attempt 2 already failed and re-queued', async () => {
     const h = makeHarness()
     h.addTask({ id: 'a', maxAttempts: 5 })

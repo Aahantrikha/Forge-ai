@@ -1,5 +1,6 @@
 import path from 'node:path'
 import {
+  hasPolicyViolation,
   isRetryableFailure,
   isTerminalWorkflowStatus,
   type BackoffPolicy,
@@ -265,6 +266,7 @@ type AbortCause = 'cancel' | 'timeout' | 'lease' | 'shutdown'
 type Settled<T> = { kind: 'result'; value: T } | { kind: 'error'; error: unknown }
 
 interface InFlight {
+  attemptNumber: number
   attemptId: string
   workflowId: string
   taskId: string
@@ -388,6 +390,12 @@ export class ExecutionScheduler {
     this.background.add(tracked)
   }
 
+  /** Verification of the latest attempt must observe any earlier teardown outcome. */
+  async waitForEarlierAttempts(taskId: string, attemptNumber: number): Promise<void> {
+    const earlier = [...this.inFlight.values()].filter((entry) => entry.taskId === taskId && entry.attemptNumber < attemptNumber)
+    await Promise.all(earlier.map((entry) => entry.promise))
+  }
+
   get inFlightCount(): number {
     return this.inFlight.size
   }
@@ -484,7 +492,23 @@ export class ExecutionScheduler {
   private applyReadySet(workflowId: string): { promoted: string[]; blocked: string[] } {
     return this.tx(() => {
       const tasks = this.options.repositories.tasks.listByWorkflow(workflowId)
-      const result = computeReadySet(tasks)
+      // Older versions could persist a queued retry or pending review after a policy failure.
+      // Reconcile it before computing dependency state and assigning concurrency slots.
+      const violations = new Map(
+        this.options.repositories.dispatch.listByWorkflow(workflowId)
+          .filter(hasPolicyViolation)
+          .map((attempt) => [attempt.taskId, attempt])
+      )
+      const reconciled = tasks.map((task) => {
+        if (task.status !== 'ready' && task.status !== 'review') return task
+        const violation = violations.get(task.id)
+        if (!violation) return task
+        const reason = `Attempt ${violation.attempt} recorded ${violation.failureClass}.`
+        return this.tasks.transition(task.id, task.status, 'failed', {
+          reason, patch: { failureReason: reason, resultSummary: null },
+        }).task
+      })
+      const result = computeReadySet(reconciled)
       const promoted: string[] = []
       const blocked: string[] = []
       for (const entry of result.promote) {
@@ -526,6 +550,7 @@ export class ExecutionScheduler {
   private launch(attempt: DispatchAttempt, task: Task, assignment: ActiveAssignment): void {
     const controller = new AbortController()
     const entry: InFlight = {
+      attemptNumber: attempt.attempt,
       attemptId: attempt.id,
       workflowId: attempt.workflowId,
       taskId: attempt.taskId,

@@ -18,6 +18,8 @@ import { computeDiffFacts } from '../verification/diff-facts'
 import { COMMIT_SHA, isAncestor, listWorktrees, resolveCommit, runGit, samePath, statusEntries } from '../verification/git'
 import { assertUserActor, stableHash, USER_ACTOR } from '../verification/verification-profile-service'
 
+import { requireEligibleTasks } from './integration-service'
+
 export const MERGE_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000
 export const MERGE_ACTOR = 'forge-merge'
 /** Refusal reason when the target moved since integration (lead decision R8): integrate again. */
@@ -161,6 +163,11 @@ export class MergeApprovalService {
     return workflow
   }
 
+  private assertEligible(workflowId: string): void {
+    this.requireWorkflow(workflowId)
+    requireEligibleTasks(this.repos, workflowId)
+  }
+
   /** Reads every value an approval is bound to from git, now. */
   async currentBinding(workflow: Workflow, run: IntegrationRun): Promise<MergeBinding> {
     const project = this.repos.projects.getById(workflow.projectId)
@@ -179,6 +186,7 @@ export class MergeApprovalService {
     const targetHeadSha = await resolveCommit(repoPath, `refs/heads/${targetBranch}`)
     if (!targetHeadSha) throw new ForgeErrorImpl('NOT_FOUND', 'Target branch does not exist.', { targetBranch })
     const diffHash = (await computeDiffFacts(repoPath, run.baseCommit, sourceHeadSha)).diffHash
+    this.assertEligible(workflow.id)
     return MergeBindingSchema.parse({ repoPath, sourceRef, sourceHeadSha, targetBranch, targetHeadSha, diffHash })
   }
 
@@ -212,6 +220,7 @@ export class MergeApprovalService {
       ? ` ATTENTION: ${run.overlaps.length} file overlap(s) between tasks (${run.overlaps.map((overlap) => `${overlap.taskIds.join('+')}: ${overlap.files.join(', ')}`).join('; ').slice(0, 1_000)}).`
       : ''
     return this.tx(() => {
+      this.assertEligible(workflowId)
       for (const open of this.repos.integration.listMergeApprovals(workflowId)) {
         if (open.status === 'pending' || open.status === 'approved') this.markStale(open, 'superseded by a newer merge approval request')
       }
@@ -239,6 +248,7 @@ export class MergeApprovalService {
     if (record.status !== 'pending') throw new ForgeErrorImpl('CONFLICT', `Merge approval is "${record.status}".`, { mergeApprovalId })
     await this.assertCurrent(record)
     return this.tx(() => {
+      this.assertEligible(record.workflowId)
       const decided = this.options.approvals.decide(record.approvalId, 'approved', USER_ACTOR, note ?? null, record.bindingHash)
       if (!decided || decided.status !== 'approved') {
         throw new ForgeErrorImpl('CONFLICT', 'The merge approval could not be recorded (expired or already decided).', { mergeApprovalId })
@@ -299,6 +309,7 @@ export class MergeApprovalService {
     // Record the exact intended ref value in the same transaction as consumption.
     // Restart recovery can confirm this result without re-running a merge.
     this.tx(() => {
+      this.assertEligible(record.workflowId)
       const used = this.options.approvals.consume(record.approvalId, record.bindingHash, 'git_merge')
       const consumed = used && this.repos.integration.transitionMergeApproval(record.id, 'approved', 'consumed')
       if (!consumed) throw new ForgeErrorImpl('CONFLICT', 'Merge approval was already used.', { mergeApprovalId })
@@ -311,6 +322,7 @@ export class MergeApprovalService {
       } else {
         const checkedOut = (await listWorktrees(binding.repoPath)).some((entry) => entry.branch === `refs/heads/${binding.targetBranch}`)
         if (checkedOut) throw new ForgeErrorImpl('CONFLICT', 'The target branch was checked out after confirmation.', { mergeApprovalId })
+        this.assertEligible(record.workflowId)
         // Compare-and-swap on the old ref prevents rewriting a moved branch.
         await runGit(binding.repoPath, ['update-ref', '-m', `forge: fast-forward ${binding.targetBranch} to integration ${binding.sourceHeadSha}`, `refs/heads/${binding.targetBranch}`, commitSha, binding.targetHeadSha])
       }
@@ -329,7 +341,7 @@ export class MergeApprovalService {
   async recoverInterrupted(onError?: (error: unknown) => void): Promise<void> {
     for (const record of this.repos.integration.listUnconfirmedMergeApprovals()) {
       try {
-        await this.reconcileConsumed(record)
+        await this.reconcileConsumed(record, true)
       } catch (error) {
         if (!onError) throw error
         onError(error)
@@ -337,7 +349,7 @@ export class MergeApprovalService {
     }
   }
 
-  private async reconcileConsumed(record: MergeApproval): Promise<MergeResult | null> {
+  private async reconcileConsumed(record: MergeApproval, recovering = false): Promise<MergeResult | null> {
     const intent = this.repos.integration.getMergeIntent(record.id)
     const binding = record.binding
     const approval = this.repos.approvals.getById(record.approvalId)
@@ -356,14 +368,33 @@ export class MergeApprovalService {
     }
     const workflow = this.repos.workflows.getById(record.workflowId)
     const run = this.repos.integration.latestRun(record.workflowId)
-    if (workflow?.status !== 'awaiting_merge_approval' || run?.id !== record.integrationRunId || run.status !== 'ready') return null
-    this.tx(() => {
+    if (!workflow || !['awaiting_merge_approval', 'failed'].includes(workflow.status) || run?.id !== record.integrationRunId || run.status !== 'ready') return null
+    const invalidated = this.tx(() => {
+      let reason = workflow.status === 'failed' ? workflow.failureReason ?? 'Workflow failed.' : null
+      if (!reason) {
+        try {
+          requireEligibleTasks(this.repos, record.workflowId)
+        } catch (error) {
+          if (!(error instanceof ForgeErrorImpl) || error.code !== 'CONFLICT') throw error
+          reason = error.message
+        }
+      }
       const completed = this.repos.integration.transitionMergeApproval(record.id, 'consumed', 'consumed', {
         mergeCommitSha: intent.commitSha,
         mergeMode: intent.mode,
         mergeWorktreePath: intent.worktreePath,
       })
       if (!completed) throw new ForgeErrorImpl('CONFLICT', 'Merge result changed concurrently.', { mergeApprovalId: record.id })
+      if (reason) {
+        const failureReason = `Git advanced the target to ${intent.commitSha}, but workflow acceptance failed. ${reason}`
+        this.repos.integration.updateRun(record.integrationRunId, { status: 'error', failureReason })
+        if (workflow.status === 'awaiting_merge_approval') {
+          this.workflows.transition(record.workflowId, 'awaiting_merge_approval', 'failed', {
+            actor: MERGE_ACTOR, reason: failureReason, patch: { failureReason, completedAt: this.clock.now() },
+          })
+        }
+        return failureReason
+      }
       this.repos.integration.updateRun(record.integrationRunId, { status: 'merged' })
       this.workflows.transition(record.workflowId, 'awaiting_merge_approval', 'completed', {
         actor: USER_ACTOR,
@@ -377,6 +408,10 @@ export class MergeApprovalService {
         payload: { mergeApprovalId: record.id, mergeSha: intent.commitSha, mode: intent.mode, targetBranch: binding.targetBranch },
       }))
     })
+    if (invalidated) {
+      if (recovering) return null
+      throw new ForgeErrorImpl('CONFLICT', invalidated, { mergeApprovalId: record.id, mergeCommitSha: intent.commitSha })
+    }
     return { mergeApprovalId: record.id, mergeCommitSha: intent.commitSha, mode: intent.mode, targetBranch: binding.targetBranch, worktreePath: intent.worktreePath }
   }
 
@@ -443,6 +478,7 @@ export class MergeApprovalService {
   private async advanceCheckedOutTarget(record: MergeApproval, worktreePath: string, binding: MergeBinding, commit: string): Promise<void> {
     // R7: re-check immediately before touching the worktree.
     await this.assertTargetWorktreeSafe(record.id, worktreePath, binding)
+    this.assertEligible(record.workflowId)
     // Writes the USER's worktree: normal attribute handling (eol, filters) exactly like the user's own git; hooks stay disabled.
     const advanced = await runGit(worktreePath, ['merge', '--ff-only', '--no-edit', '--no-verify', commit], { identity: true, allowFailure: true, attributes: 'repository' })
     const head = await resolveCommit(worktreePath, 'HEAD')

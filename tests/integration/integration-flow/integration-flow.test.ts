@@ -32,6 +32,28 @@ function remoteSnapshot(f: Fixture) {
 }
 
 describe('IntegrationService (real git)', () => {
+  it('rejects a policy finding delivered while the integration commands are running', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const [taskId] = await verifiedTasks(f, [{ fileOwnership: ['a.txt'], files: { 'a.txt': 'A\n' } }])
+      const repos = f.context.repositories
+      const attempt = repos.dispatch.latestForTask(taskId)!
+      const runCommands = f.runner.runProfile.bind(f.runner)
+      vi.spyOn(f.runner, 'runProfile').mockImplementationOnce(async (input) => {
+        const results = await runCommands(input)
+        repos.dispatch.reclassifyTerminal(attempt.id, 'profile_violation', 'late profile finding')
+        return results
+      })
+      const outcome = await f.integration.integrate(f.workflow.id)
+      expect(outcome.status).toBe('error')
+      expect(outcome.reason).toContain('policy violation')
+      const run = repos.integration.getRun(outcome.runId)!
+      expect(repos.verification.getRun(run.verificationRunId!)?.status).toBe('error')
+      await expect(f.integration.integrate(f.workflow.id)).rejects.toThrow('policy violation')
+      expect(git(f.repo, 'rev-parse', 'main')).toBe(f.baseCommit)
+    })
+  }, 120_000)
+
   it('two tasks conflicting on one file: conflict recorded, merge aborted, workflow blocked, repo state clean', async () => {
     await withFixture(async (f) => {
       f.approveProfile()
@@ -127,11 +149,28 @@ async function readyForMerge(f: Fixture): Promise<void> {
 }
 
 describe('MergeApprovalService (real git)', () => {
+  it('refuses a persisted policy violation even when task and approval still say completed and approved', async () => {
+    await withFixture(async (f) => {
+      await readyForMerge(f)
+      const request = await f.merges.requestApproval(f.workflow.id)
+      await f.merges.approve(request.id, 'user')
+      const repos = f.context.repositories
+      const attempt = repos.dispatch.listByWorkflow(f.workflow.id)[0]
+      repos.dispatch.reclassifyTerminal(attempt.id, 'security_violation', 'late policy finding')
+      expect(repos.tasks.getById(attempt.taskId)?.status).toBe('completed')
+      await expect(f.merges.executeMerge(request.id, 'user')).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' })
+      expect(repos.integration.getMergeApproval(request.id)?.status).toBe('stale')
+      await expect(f.merges.requestApproval(f.workflow.id)).rejects.toThrow('policy violation')
+      expect(git(f.repo, 'rev-parse', 'main')).toBe(f.baseCommit)
+    })
+  }, 120_000)
+
   it.each([
-    { recordIntent: true, refAdvanced: false },
-    { recordIntent: true, refAdvanced: true },
-    { recordIntent: false, refAdvanced: true },
-  ])('reconciles a consumed approval across restart (intent: $recordIntent, ref advanced: $refAdvanced)', async ({ recordIntent, refAdvanced }) => {
+    { recordIntent: true, refAdvanced: true, invalidated: true },
+    { recordIntent: true, refAdvanced: false, invalidated: false },
+    { recordIntent: true, refAdvanced: true, invalidated: false },
+    { recordIntent: false, refAdvanced: true, invalidated: false },
+  ])('reconciles a consumed approval across restart (intent: $recordIntent, ref advanced: $refAdvanced, invalidated: $invalidated)', async ({ recordIntent, refAdvanced, invalidated = false }) => {
     await withFixture(async (f) => {
       f.approveProfile()
       await verifiedTasks(f, [{ fileOwnership: ['a.txt'], files: { 'a.txt': 'A\n' } }])
@@ -148,6 +187,10 @@ describe('MergeApprovalService (real git)', () => {
       if (refAdvanced) git(f.repo, 'update-ref', 'refs/heads/main', record.binding.sourceHeadSha, record.binding.targetHeadSha)
       expect(repositories.integration.getMergeApproval(record.id)?.mergeCommitSha).toBeNull()
 
+      if (invalidated) {
+        const attempt = repositories.dispatch.listByWorkflow(f.workflow.id)[0]
+        repositories.dispatch.reclassifyTerminal(attempt.id, 'security_violation', 'late security finding')
+      }
       const restarted = new MergeApprovalService({ database, repositories, approvals: f.approvals })
       await restarted.recoverInterrupted()
       await restarted.recoverInterrupted()
@@ -157,8 +200,12 @@ describe('MergeApprovalService (real git)', () => {
         status: refAdvanced ? 'consumed' : 'stale',
         mergeCommitSha: confirmed ? record.binding.sourceHeadSha : null,
       })
-      expect(f.refreshWorkflow().status).toBe(confirmed ? 'completed' : 'awaiting_merge_approval')
-      expect(repositories.events.listByWorkflow(f.workflow.id).filter((event) => event.type === 'merge:completed')).toHaveLength(confirmed ? 1 : 0)
+      expect(f.refreshWorkflow().status).toBe(invalidated ? 'failed' : confirmed ? 'completed' : 'awaiting_merge_approval')
+      if (invalidated) {
+        expect(repositories.integration.getRun(record.integrationRunId)).toMatchObject({ status: 'error', failureReason: expect.stringContaining('policy violation') })
+        expect(git(f.repo, 'rev-parse', 'main')).toBe(record.binding.sourceHeadSha)
+      }
+      expect(repositories.events.listByWorkflow(f.workflow.id).filter((event) => event.type === 'merge:completed')).toHaveLength(confirmed && !invalidated ? 1 : 0)
       if (!refAdvanced) expect((await restarted.requestApproval(f.workflow.id)).status).toBe('pending')
     })
   }, 120_000)
