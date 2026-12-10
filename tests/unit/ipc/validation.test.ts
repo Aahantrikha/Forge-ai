@@ -30,6 +30,23 @@ describe('IPC argument validation — workspace channels', () => {
   })
 })
 
+describe('IPC argument validation — cache cleanup settings', () => {
+  it('accepts an empty preview request and only a strict UUID confirmation token', () => {
+    expect(validateArgs(
+      IpcArgs.settingsPreviewCacheCleanup,
+      [],
+      IpcChannels.settingsPreviewCacheCleanup
+    )).toEqual([])
+    expectInvalid(IpcArgs.settingsPreviewCacheCleanup, ['unexpected'])
+
+    const request = { previewId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479' }
+    expect(validateArgs(IpcArgs.settingsClearCache, [request], IpcChannels.settingsClearCache)).toEqual([request])
+    expectInvalid(IpcArgs.settingsClearCache, [])
+    expectInvalid(IpcArgs.settingsClearCache, [{ previewId: 'not-a-uuid' }])
+    expectInvalid(IpcArgs.settingsClearCache, [{ ...request, path: 'C:\\Users\\owner' }])
+  })
+})
+
 describe('IPC argument validation — worktree channels', () => {
   it('accepts a minimal and a fully populated worktree create input', () => {
     const minimal = { sourceRepository: 'C:\\repo\\project' }

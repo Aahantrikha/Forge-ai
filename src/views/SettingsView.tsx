@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { AGENTS } from '../app/agents'
 import { forgeApi } from '../shared/bridge'
-import type { AppInfo, StorageUsageSnapshot } from '../shared/ipc'
+import type { AppInfo, CacheCleanupPreview, CacheCleanupResult, StorageUsageSnapshot } from '../shared/ipc'
 import { DatabaseIcon, ForgeMark } from '../components/icons'
 
 /**
@@ -15,8 +15,10 @@ export function SettingsView() {
   const [loadState, setLoadState] = useState<'idle' | 'error-not-electron'>('idle')
   const [storageUsage, setStorageUsage] = useState<StorageUsageSnapshot | null>(null)
   const [storageState, setStorageState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const storageRequest = useRef(0)
 
   const refreshStorageUsage = useCallback((forceRefresh = false) => {
+    const request = ++storageRequest.current
     const settings = forgeApi?.settings
     if (!settings) {
       setStorageState('error')
@@ -24,10 +26,11 @@ export function SettingsView() {
     }
     setStorageState('loading')
     void settings.getStorageUsage(forceRefresh).then((usage) => {
+      if (request !== storageRequest.current) return
       setStorageUsage(usage)
       setStorageState('ready')
     }).catch(() => {
-      setStorageState('error')
+      if (request === storageRequest.current) setStorageState('error')
     })
   }, [])
 
@@ -188,7 +191,90 @@ export function StorageUsagePanel({
       <button type="button" className="btn btn-sm" aria-label="Refresh Forge profile size estimate" onClick={onRefresh} disabled={state === 'loading'}>
         {state === 'loading' ? 'Measuring…' : state === 'error' ? 'Retry measurement' : 'Refresh estimate'}
       </button>
+      {forgeApi?.settings?.previewCacheCleanup && <CacheCleanup onCleared={onRefresh} />}
     </div>
+  )
+}
+
+type CacheCleanupState =
+  | { phase: 'idle' | 'measuring' | 'clearing' | 'expired' | 'previewError' | 'clearError' }
+  | { phase: 'preview'; preview: CacheCleanupPreview }
+  | { phase: 'done'; result: CacheCleanupResult }
+
+function CacheCleanup({ onCleared }: { onCleared: () => void }) {
+  const [state, setState] = useState<CacheCleanupState>({ phase: 'idle' })
+  const busy = useRef(false)
+  useEffect(() => {
+    if (state.phase !== 'preview' || state.preview.estimatedBytes === 0) return
+    const timer = setTimeout(() => {
+      setState(current => current === state ? { phase: 'expired' } : current)
+    }, Math.max(0, state.preview.expiresAt - Date.now()))
+    return () => clearTimeout(timer)
+  }, [state])
+  const measure = async () => {
+    const settings = forgeApi?.settings
+    if (!settings || busy.current) return
+    busy.current = true
+    setState({ phase: 'measuring' })
+    try {
+      setState({ phase: 'preview', preview: await settings.previewCacheCleanup() })
+    } catch {
+      setState({ phase: 'previewError' })
+    } finally {
+      busy.current = false
+    }
+  }
+  const clear = async () => {
+    const settings = forgeApi?.settings
+    if (!settings || busy.current || state.phase !== 'preview') return
+    busy.current = true
+    setState({ phase: 'clearing' })
+    try {
+      const result = await settings.clearCache({ previewId: state.preview.previewId })
+      setState({ phase: 'done', result })
+      onCleared()
+    } catch {
+      setState({ phase: 'clearError' })
+    } finally {
+      busy.current = false
+    }
+  }
+  return <CacheCleanupControls state={state} onPreview={measure} onConfirm={clear} onCancel={() => setState({ phase: 'idle' })} />
+}
+
+export function CacheCleanupControls({ state, onPreview, onConfirm, onCancel }: {
+  state: CacheCleanupState
+  onPreview: () => void
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const preview = state.phase === 'preview' ? state.preview : null
+  const result = state.phase === 'done' ? state.result : null
+  return (
+    <section aria-label="Network cache">
+      <h3 className="settings-section-title">Network cache</h3>
+      <p className="row-detail">Forge caches network responses on this device. Clearing them may require downloading them again.</p>
+      <div role="status" aria-live="polite">
+        {state.phase === 'measuring' && 'Measuring network cache…'}
+        {state.phase === 'clearing' && 'Clearing network cache…'}
+        {state.phase === 'previewError' && 'Could not measure the network cache. Try previewing again.'}
+        {state.phase === 'expired' && 'The estimate expired. Preview again before clearing the cache.'}
+        {state.phase === 'clearError' && 'Cleanup could not be confirmed. Preview again to check the current cache size.'}
+        {preview && (preview.estimatedBytes === 0 ? 'The network cache is empty.' :
+          `Clear an estimated ${formatBytes(preview.estimatedBytes)} of cached network responses?`)}
+        {result && (result.observedAfterBytes === null || result.estimatedFreedBytes === null
+          ? 'Cache cleared. The remaining size could not be measured.'
+          : `Cache cleared. Estimated reduction: ${formatBytes(result.estimatedFreedBytes)}. Remaining cache: ${formatBytes(result.observedAfterBytes)}.`)}
+      </div>
+      <div className="ag-actions">
+        {preview && preview.estimatedBytes > 0 ? <>
+          <button type="button" className="btn btn-sm" onClick={onCancel}>Cancel</button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onConfirm}>Clear network cache</button>
+        </> : <button type="button" className="btn btn-sm" disabled={state.phase === 'measuring' || state.phase === 'clearing'} onClick={onPreview}>
+          Preview cache cleanup
+        </button>}
+      </div>
+    </section>
   )
 }
 

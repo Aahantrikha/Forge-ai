@@ -170,6 +170,8 @@ export type {
 export const IpcChannels = {
   appGetInfo: 'forge:app:get-info',
   settingsGetStorageUsage: 'forge:settings:get-storage-usage',
+  settingsPreviewCacheCleanup: 'forge:settings:preview-cache-cleanup',
+  settingsClearCache: 'forge:settings:clear-cache',
 
   // Workspace channels (Milestone 2)
   workspaceOpenFolder: 'forge:workspace:open-folder',
@@ -321,6 +323,25 @@ export interface StorageUsageSnapshot {
   scannedFiles: number
   incomplete: boolean
   generatedAt: number
+}
+
+export interface CacheCleanupPreview {
+  previewId: string
+  scope: 'chromium-http-cache'
+  estimatedBytes: number
+  expiresAt: number
+}
+
+export interface CacheCleanupResult {
+  scope: 'chromium-http-cache'
+  estimatedBeforeBytes: number
+  /** Electron may not return a post-clear measurement even when clearing succeeded. */
+  observedAfterBytes: number | null
+  estimatedFreedBytes: number | null
+}
+
+export interface ClearCacheRequest {
+  previewId: string
 }
 
 /** Typed API exposed to the renderer via `contextBridge` as `window.forgeAI`. */
@@ -480,6 +501,8 @@ export interface ForgeApi {
   }
   settings: {
     getStorageUsage(forceRefresh?: boolean): Promise<StorageUsageSnapshot>
+    previewCacheCleanup(): Promise<CacheCleanupPreview>
+    clearCache(request: ClearCacheRequest): Promise<CacheCleanupResult>
     getDefaultModel(): Promise<DefaultModelSetting>
     /** Validated against the live model list; an unavailable model is refused. */
     setDefaultModel(request: SetDefaultModelRequest): Promise<DefaultModelSetting>

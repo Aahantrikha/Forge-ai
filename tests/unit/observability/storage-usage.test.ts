@@ -127,4 +127,24 @@ describe('measureProfileStorage', () => {
     expect(refreshed).not.toBe(first)
     expect(other.categories.other).toBe('profile-b'.length)
   })
+
+  it('invalidates an estimate after cache cleanup even inside the forced-refresh throttle window', async () => {
+    let scans = 0
+    const scan = async () => ({
+      totalBytes: ++scans,
+      categories: { 'database-and-logs': 0, artifacts: 0, opencode: 0, other: scans },
+      scannedFiles: 1,
+      incomplete: false,
+      generatedAt: Date.now(),
+    })
+    const read = createStorageUsageReader(scan, { cacheMs: 60_000, minimumRefreshIntervalMs: 60_000 })
+
+    const before = await read('profile-a')
+    read.invalidate('profile-a')
+    const after = await read('profile-a', true)
+
+    expect(scans).toBe(2)
+    expect(after).not.toBe(before)
+    expect(after.totalBytes).toBe(2)
+  })
 })

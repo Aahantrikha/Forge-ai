@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgeClient } from '../../../src/app/forge-client'
 import type { AgentNav } from '../../../src/app/agent-workspace'
 import { ChatView } from '../../../src/views/ChatView'
-import { SettingsView, StorageUsagePanel } from '../../../src/views/SettingsView'
+import { CacheCleanupControls, SettingsView, StorageUsagePanel } from '../../../src/views/SettingsView'
 import { ApprovalsScreen } from '../../../src/views/agents/ApprovalsScreen'
 import { BoardScreen } from '../../../src/views/agents/BoardScreen'
 import { IntegrationScreen } from '../../../src/views/agents/IntegrationScreen'
@@ -267,6 +267,31 @@ describe('acceptance states rendered by Forge', () => {
     expect(markup).toContain('Forge profile size is unavailable.')
     expect(markup).toContain('Retry measurement')
     expect(markup).toContain('role="status" aria-live="polite"')
+  })
+
+  it('offers cache removal only after a nonempty preview and labels the reduction as an estimate', () => {
+    const actions = { onPreview: vi.fn(), onConfirm: vi.fn(), onCancel: vi.fn() }
+    const preview = { scope: 'chromium-http-cache' as const, previewId: 'preview-1', estimatedBytes: 2048, expiresAt: 100 }
+    const render = (state: Parameters<typeof CacheCleanupControls>[0]['state']) =>
+      renderToStaticMarkup(createElement(CacheCleanupControls, { state, ...actions }))
+    for (const phase of ['idle', 'measuring', 'clearing', 'expired', 'previewError', 'clearError'] as const) {
+      expect(render({ phase })).not.toContain('>Clear network cache<')
+    }
+    const empty = render({ phase: 'preview', preview: { ...preview, estimatedBytes: 0 } })
+    expect(empty).toContain('network cache is empty')
+    expect(empty).not.toContain('>Clear network cache<')
+    const ready = render({ phase: 'preview', preview })
+    expect(ready).toContain('Clear an estimated 2.0 KB')
+    expect(ready).toContain('>Cancel<')
+    expect(ready).toContain('>Clear network cache<')
+    const done = render({ phase: 'done', result: {
+      scope: 'chromium-http-cache', estimatedBeforeBytes: 2048, observedAfterBytes: 1024, estimatedFreedBytes: 1024,
+    } })
+    expect(done).toContain('Estimated reduction: 1.0 KB. Remaining cache: 1.0 KB.')
+    expect(done).not.toContain('>Clear network cache<')
+    expect(render({ phase: 'done', result: {
+      scope: 'chromium-http-cache', estimatedBeforeBytes: 2048, observedAfterBytes: null, estimatedFreedBytes: null,
+    } })).toContain('Cache cleared. The remaining size could not be measured.')
   })
 
   it('announces a refresh while retaining the last measured profile snapshot', () => {

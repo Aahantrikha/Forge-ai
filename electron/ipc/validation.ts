@@ -232,6 +232,8 @@ export const IpcArgs = {
   approvalHistory: z.tuple([ApprovalHistoryRequestSchema]),
   reportGet: z.tuple([WorkflowRefSchema]),
   settingsGetDefaultModel: z.tuple([]),
+  settingsPreviewCacheCleanup: z.tuple([]),
+  settingsClearCache: z.tuple([z.object({ previewId: z.string().uuid() }).strict()]),
   settingsSetDefaultModel: z.tuple([SetDefaultModelRequestSchema]),
 } as const
 
