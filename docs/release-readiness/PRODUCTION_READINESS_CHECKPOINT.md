@@ -2,6 +2,10 @@
 
 Delivery source `e33d2a8` includes the effective retry count and Settings controls for previewing and clearing the Electron HTTP cache. Broader retention for profile history and artifacts remains open. TypeScript, full lint, 23 focused backend tests, and the Windows package build passed. The build reused the existing output folder. No installation occurred.
 
+Independent Security reviewed the retry and cache changes against the previous verified application source. The scope check passed. The cleanup IPC accepts a preview identifier and calls the default Electron session's HTTP cache API. Security recorded an existing limitation: the shared IPC wrapper has no sender-frame identity check. Current renderer navigation and new windows are restricted. Whole-release security acceptance remains open.
+
+Read-only SQLite inspection of the previous live run (workflow `61e9a6b3-2b70-4637-a029-9ac25a505ef9`) confirmed one failed dispatch with a persisted attempt limit of one, a null head commit and null changed-files record. The verifier had zero attempts and the workflow had zero verification runs. The fixture passed SQLite quick-check. This corroborates the retry UI diagnosis.
+
 The unsigned setup SHA-256 is `611616D7C2895623FF9872ED37EE056C7521D556ABB786391ED226E225D3D07C`. The ASAR SHA-256 is `7A1DADFBCBA1F418701956D6C67E3B353B3388F4496CB990D79A0B30263B6E21`. Collect independent package linkage results and the completed `release/serial-storage-retry.json` before recording full candidate verification. The 1,335-test pass below belongs to earlier source.
 
 After the new package passes verification, the owner has authorized one adjusted isolated live run with the same free DeepSeek model, 24,000 tokens per worker, zero retries and only `node check.cjs` for verification. Use the unpacked candidate. Record the outcome before any further attempt.
