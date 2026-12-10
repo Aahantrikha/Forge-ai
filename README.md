@@ -2,6 +2,10 @@
 
 Forge AI is a local-first Windows desktop app for planning and supervising AI-assisted software work. It turns a project goal into a reviewed plan, assigns tasks to configured agent profiles, executes work in Git worktrees, and records verification and integration evidence.
 
+## Contribute
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the active branch, development setup and open work. The [project handoff](docs/release-readiness/PROJECT_HANDOFF.md) records how to continue from the verified candidate.
+
 ## Current delivery
 
 This branch contains a materially functional supervised MVP: project registration and planning; plan review and approval; agent profiles and task assignment; workflow controls and execution; task activity, logs, diffs, verification results, integration review, and merge approvals. The UI uses the typed Forge IPC bridge to reach main-process services. A control whose backend capability is unavailable is surfaced as unavailable rather than simulated.

@@ -1,3 +1,7 @@
+## Current direction: source contribution handoff
+
+The owner chose to continue Forge AI as a public source project for other developers. Windows signing and binary distribution are deferred. The earlier signing decision below is historical. Start with [the contributor guide](../../CONTRIBUTING.md). The verified application baseline is `e33d2a8`; later delivery commits contain evidence, handoff material and a signature-check utility for any future binary release.
+
 ## December 10 completed unpacked workflow
 
 The authorized adjusted run completed both tasks on their first attempt using the free DeepSeek model and the two version 2 profiles. The verifier ran the approved `node check.cjs`. The integrated Git blob is exactly five bytes (`HELLO`). Both task checks and integration passed. The delivery report and integrated diff were inspected in the unpacked Windows application. The fixture main branch stayed clean at the integration base. The workflow is awaiting merge approval and the candidate closed normally. The one-run authorization has been used. [Live acceptance evidence](evidence/live-writer-verifier-e33d2a8.json).

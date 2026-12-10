@@ -1,3 +1,7 @@
+## Current direction: source contribution handoff
+
+The owner chose to continue Forge AI as a public source project for other developers. Windows signing and binary distribution are deferred. The earlier signing decision below is historical. Start with [the contributor guide](../../CONTRIBUTING.md). The verified application baseline is `e33d2a8`; later delivery commits contain evidence, handoff material and a signature-check utility for any future binary release.
+
 ## Public Windows release decision
 
 The owner selected public distribution with trusted code signing. The current candidate is unsigned. No usable code signing certificate was found in the current-user or machine personal certificate stores, and GitHub reported no repository Actions secrets or environments. An authorized publisher identity and signing service or signing machine are required. Keep private keys and passwords with the signer.
