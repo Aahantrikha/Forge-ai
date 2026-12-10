@@ -1,3 +1,11 @@
+## December 10 completed unpacked workflow
+
+The authorized adjusted run completed both tasks on their first attempt using the free DeepSeek model and the two version 2 profiles. The verifier ran the approved `node check.cjs`. The integrated Git blob is exactly five bytes (`HELLO`). Both task checks and integration passed. The delivery report and integrated diff were inspected in the unpacked Windows application. The fixture main branch stayed clean at the integration base. The workflow is awaiting merge approval and the candidate closed normally. The one-run authorization has been used. [Live acceptance evidence](evidence/live-writer-verifier-e33d2a8.json).
+
+The full serial suite passed 1,345 tests with 20 skipped and zero failures. The default setup and Forge executable are unsigned. Public distribution remains on hold. The earlier quota, token-overrun and minimized-window entries below describe prior states.
+
+Independent Client Acceptance passed the live writer and dependent verifier journey through the human merge boundary. Additional client evidence for this build remains open for live Task Detail log navigation and the interactive Settings cleanup experience. Independent Security accepted the exact candidate for controlled internal use with documented limitations. Security withheld public distribution acceptance pending a distribution decision and trusted signing.
+
 ## December 10 storage and retry candidate
 
 Delivery source `e33d2a8` includes the effective retry count and Settings controls for previewing and clearing the Electron HTTP cache. Broader retention for profile history and artifacts remains open. TypeScript, full lint, 23 focused backend tests, and the Windows package build passed. The build reused the existing output folder. No installation occurred.
@@ -8,7 +16,7 @@ Read-only SQLite inspection of the previous live run (workflow `61e9a6b3-2b70-46
 
 The unsigned setup SHA-256 is `611616D7C2895623FF9872ED37EE056C7521D556ABB786391ED226E225D3D07C`. The ASAR SHA-256 is `7A1DADFBCBA1F418701956D6C67E3B353B3388F4496CB990D79A0B30263B6E21`. Independent QA matched all three installer payloads to the unpacked candidate in memory. See the [test matrix](TEST_MATRIX.md) for hashes and signature results. The serial suite exited successfully with 1,345 tests passed, 20 skipped and zero failed. Local report: `release/serial-storage-retry.json`, SHA-256 `835D033B8C6037FF70BF5D5F47CBCBE4F67A006723EB7F99885EC8CBBEE08B20`. The 1,335-test pass below belongs to earlier source.
 
-After the new package passes verification, the owner has authorized one adjusted isolated live run with the same free DeepSeek model, 24,000 tokens per worker, zero retries and only `node check.cjs` for verification. The verified unpacked candidate opened with the existing disposable profile. The adjusted workflow is `6af5ab86-de4a-4a9b-8801-0cf33e112345`. Plan generation succeeded, and both custom worker profiles are saved at version 2 with 24,000 tokens, 600 seconds and zero retries. The workflow is awaiting approval. Resume this workflow by assigning the two v2 profiles, reviewing the existing approved command, and checking the start summary. The UI tool reported the candidate minimized during reconnection. Worker execution has not started.
+The adjusted live run on this candidate is complete. The preceding section records its outcome.
 
 ## December 10 live candidate acceptance
 

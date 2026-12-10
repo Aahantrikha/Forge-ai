@@ -1,0 +1,150 @@
+{
+  "applicationCommit": "e33d2a8",
+  "workflow": "6af5ab86-de4a-4a9b-8801-0cf33e112345",
+  "state": "awaiting_merge_approval",
+  "attempts": [
+    {
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-1-write-docs-hello",
+      "attempt": 1,
+      "max_attempts": 1,
+      "state": "succeeded",
+      "model_id": "opencode/deepseek-v4.1-flash-free",
+      "head_commit": "2b7494af7ee510651efa6e858942794266387af8",
+      "changed_files_json": "[\"docs/hello.md\"]"
+    },
+    {
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-2-verify-docs-hello",
+      "attempt": 1,
+      "max_attempts": 1,
+      "state": "succeeded",
+      "model_id": "opencode/deepseek-v4.1-flash-free",
+      "head_commit": "2b7494af7ee510651efa6e858942794266387af8",
+      "changed_files_json": "[]"
+    }
+  ],
+  "integration": {
+    "status": "ready",
+    "base_commit": "8f62db9da9a1fe1deb7b23574fa458286af5861f",
+    "head_commit": "1022ea3035c0ff7cfc615f2b0f5db0d25d0040ce",
+    "diff_hash": "e4ce6b248f29476c9bcf7291d08baa6691db4e16980e5ef9ef39ae2461121496"
+  },
+  "checks": [
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-1-write-docs-hello",
+      "run_status": "passed",
+      "name": "subject",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-1-write-docs-hello",
+      "run_status": "passed",
+      "name": "diff",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-1-write-docs-hello",
+      "run_status": "passed",
+      "name": "file ownership",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-1-write-docs-hello",
+      "run_status": "passed",
+      "name": "secrets and files",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-1-write-docs-hello",
+      "run_status": "passed",
+      "name": "node check.cjs",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-1-write-docs-hello",
+      "run_status": "passed",
+      "name": "independent review",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-2-verify-docs-hello",
+      "run_status": "passed",
+      "name": "subject",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-2-verify-docs-hello",
+      "run_status": "passed",
+      "name": "diff",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-2-verify-docs-hello",
+      "run_status": "passed",
+      "name": "file ownership",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-2-verify-docs-hello",
+      "run_status": "passed",
+      "name": "secrets and files",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-2-verify-docs-hello",
+      "run_status": "passed",
+      "name": "node check.cjs",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "scope": "task",
+      "task_id": "6af5ab86-de4a-4a9b-8801-0cf33e112345.task-2-verify-docs-hello",
+      "run_status": "passed",
+      "name": "independent review",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "integration",
+      "task_id": null,
+      "run_status": "passed",
+      "name": "integration diff",
+      "status": "passed",
+      "exit_code": null
+    },
+    {
+      "scope": "integration",
+      "task_id": null,
+      "run_status": "passed",
+      "name": "node check.cjs",
+      "status": "passed",
+      "exit_code": 0
+    }
+  ],
+  "gitBlobHex": "48454c4c4f",
+  "fixtureMain": "8f62db9da9a1fe1deb7b23574fa458286af5861f",
+  "mergeApproved": false,
+  "sqliteQuickCheck": "ok",
+  "foreignKeyViolations": 0
+}

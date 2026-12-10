@@ -1,3 +1,9 @@
+## December 10 completed unpacked workflow
+
+The authorized adjusted run completed both tasks on their first attempt using the free DeepSeek model and the two version 2 profiles. The verifier ran the approved `node check.cjs`. The integrated Git blob is exactly five bytes (`HELLO`). Both task checks and integration passed. The delivery report and integrated diff were inspected in the unpacked Windows application. The fixture main branch stayed clean at the integration base. The workflow is awaiting merge approval and the candidate closed normally. The one-run authorization has been used. [Live acceptance evidence](evidence/live-writer-verifier-e33d2a8.json).
+
+The full serial suite passed 1,345 tests with 20 skipped and zero failures. The default setup and Forge executable are unsigned. Public distribution remains on hold. The earlier quota, token-overrun and minimized-window entries below describe prior states.
+
 ## December 10 acceptance update
 
 The latest unpacked run reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. Release remains on hold. See the [current run and remaining work](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
@@ -9,7 +15,7 @@ The delivery branch is `forge/business-owner-delivery-2026-11-29`. Read its curr
 
 ### Prompt for the next platform
 
-> Resume Forge AI from the latest GitHub commit on `forge/business-owner-delivery-2026-11-29`. Read the newest production readiness checkpoint and test matrix first. Compare source, package hashes and verification evidence before inheriting any pass. Coordinate frontend, backend, security, client acceptance and independent QA. Verify the candidate built with the Settings network cache controls from e33d2a8. Broader retention for workflow history and artifacts remains open. The last authorized live writer reached 9,535/8,000 tokens and failed before the verifier could execute. After the new package passes verification, the owner has authorized one isolated run on the same free DeepSeek model with 24,000 tokens per worker, zero retries and only `node check.cjs` for verification. Check the latest run evidence before using this single authorization. Reuse existing build outputs and disposable QA fixtures to conserve disk. Preserve user profiles, the untracked QA directories and product main. Seek owner approval for merge or publication.
+> Resume Forge AI from the latest GitHub commit on `forge/business-owner-delivery-2026-11-29`. Read the newest production readiness checkpoint and test matrix first. Compare source, package hashes and verification evidence before inheriting any pass. Coordinate frontend, backend, security, client acceptance and independent QA. Verify the candidate built with the Settings network cache controls from e33d2a8. Broader retention for workflow history and artifacts remains open. The authorized writer and dependent verifier completed. Review the linked proof and current distribution gates. Reuse existing build outputs and disposable QA fixtures to conserve disk. Preserve user profiles, the untracked QA directories and product main. Seek owner approval for merge or publication.
 
 [GitHub delivery branch](https://github.com/Aahantrikha/Forge-ai/tree/forge/business-owner-delivery-2026-11-29)
 
