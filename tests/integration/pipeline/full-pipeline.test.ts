@@ -337,6 +337,9 @@ describe('W-4 full pipeline (always on)', () => {
     expect(JSON.stringify(detail)).not.toContain(h.base)
     const view = normalizeTaskDetail(detail, gamma)
     expect(view.verification[0].checks.length).toBe(detail.verification.checks.length)
+    const recordedLimit = h.repos.dispatch.latestForTask(gamma)!.maxAttempts
+    expect(view.maxAttempts).toBe(recordedLimit)
+    expect(view.attempts[0].maxAttempts).toBe(recordedLimit)
     expect(view.reviews[0].overall).toBe('pass')
     const diff = await h.invoke<DiffReadModel>(IpcChannels.taskGetDiff, { taskId: gamma })
     expect(diff).toMatchObject({ truncated: false, diffHash: expect.stringMatching(/^[0-9a-f]{64}$/) })

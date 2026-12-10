@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { forgeClient } from '../../../src/app/forge-client'
 import type { AgentNav } from '../../../src/app/agent-workspace'
 import { ChatView } from '../../../src/views/ChatView'
 import { SettingsView, StorageUsagePanel } from '../../../src/views/SettingsView'
@@ -130,6 +131,24 @@ describe('acceptance states rendered by Forge', () => {
     expect(markup).toContain('Prepare a release')
     expect(markup.match(/aria-pressed="true"/g)).toHaveLength(1)
   })
+
+  it.each([[1, 1, false], [1, 2, true], [2, 2, false]] as const)(
+    'shows retry availability for attempt %i of %i',
+    (attemptCount, maxAttempts, canRetry) => {
+      const availability = vi.spyOn(forgeClient, 'isAvailable').mockReturnValue(true)
+      try {
+        fixture.set('wf:workflow-1', { workflow, tasks: [
+          { id: 'writer', objective: 'Write file', status: 'failed', attemptCount, maxAttempts },
+        ] })
+        fixture.set('asg:workflow-1', [{ taskId: 'writer', profileVersion: 1, profileSnapshot: { profile: { name: 'Writer' } } }])
+        const markup = renderToStaticMarkup(createElement(BoardScreen, { nav }))
+        expect(markup).toContain(`attempt ${attemptCount}/${maxAttempts}`)
+        expect(markup.includes('>Retry</button>')).toBe(canRetry)
+      } finally {
+        availability.mockRestore()
+      }
+    },
+  )
 
   it('keeps a disabled dispatch capability visible on the board', () => {
     fixture.set('wf:workflow-1', { workflow, tasks: [], planFingerprint: 'plan-fingerprint' })

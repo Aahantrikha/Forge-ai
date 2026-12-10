@@ -428,6 +428,7 @@ export function registerPipelineIpc(ipc: IpcMainLike, deps: PipelineIpcDependenc
       return {
         id: attempt.id,
         attempt: attempt.attempt,
+        maxAttempts: attempt.maxAttempts,
         state: attempt.state,
         failureClass: attempt.failureClass,
         failureReason: attempt.failureReason ? scrubText(attempt.failureReason, MAX_DETAIL_TEXT) : null,

@@ -1,3 +1,7 @@
+## December 10 acceptance update
+
+The latest unpacked run reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. Release remains on hold. See the [current run and remaining work](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
+
 ## Source correction — 2026-12-09, revision `9a96e7c`
 
 Update at `0d750cc`: all three findings below have source corrections and focused passing tests. Whole-release verification remains pending.

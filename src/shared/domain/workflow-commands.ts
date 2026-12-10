@@ -410,6 +410,7 @@ export interface ApproveVerificationProfileResult {
 export interface TaskAttemptView {
   id: string
   attempt: number
+  maxAttempts: number
   state: string
   failureClass: string | null
   failureReason: string | null

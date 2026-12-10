@@ -132,7 +132,7 @@ export interface RevokeResult {
 }
 
 /** Effective attempt bound: min(task.maxAttempts, budgets.maxRetries + 1). */
-export function effectiveMaxAttempts(task: Pick<Task, 'maxAttempts'>, assignment: ActiveAssignment): number {
+export function effectiveMaxAttempts(task: Pick<Task, 'maxAttempts'>, assignment: Pick<ActiveAssignment, 'budgets'>): number {
   return Math.max(1, Math.min(task.maxAttempts, Math.max(0, assignment.budgets.maxRetries) + 1))
 }
 

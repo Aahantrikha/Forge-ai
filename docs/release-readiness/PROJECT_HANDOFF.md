@@ -1,3 +1,7 @@
+## December 10 acceptance update
+
+The latest unpacked run reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. Release remains on hold. See the [current run and remaining work](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
+
 # Resume Forge AI on the delivery branch
 
 Last recorded remote check: GitHub `main` pointed to `8d5e93b`, a merge of PR #6 containing delivery work through `885e1a5`. The local `main` pointer was `ccecb6a` at that time. This reference may be stale; verify live `main` before any integration. No action against remote `main` was taken.

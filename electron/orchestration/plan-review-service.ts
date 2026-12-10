@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import {
   PlanArtifactSchema,
+  clampProfileBudgets,
   type Approval,
   type ApprovePlanResult,
   type Artifact,
@@ -23,6 +24,7 @@ import type { TypedEventBus } from '../coordination/event-bus'
 import type { Repositories } from '../persistence/repositories'
 import type { ForgeDatabase } from '../persistence/database'
 import { HUMAN_ACTOR, recordConfirmedApproval, revokeApprovedApprovals } from './confirmed-approvals'
+import { effectiveMaxAttempts } from './dispatch-ledger'
 import type { ExecutionStartGate } from './execution-start-gate'
 import { displayText, type HumanConfirmation } from './human-confirmation'
 import { planFingerprint } from './plan-materialization-service'
@@ -252,11 +254,19 @@ export class PlanReviewService implements PlanApprovalGate {
       }
     }
     const byId = new Map((plan?.tasks ?? []).map((task) => [task.id, task]))
-    const tasks: WorkflowTaskView[] = this.repos.tasks.listByWorkflow(workflowId).map((task) => ({
-      ...task,
-      title: byId.get(task.id)?.title ?? null,
-      suggestedRole: byId.get(task.id)?.suggestedRole ?? null,
-    }))
+    const limits = new Map(this.repos.taskAssignments.listByWorkflow(workflowId, { activeOnly: true }).map((assignment) => [
+      assignment.taskId,
+      { budgets: clampProfileBudgets(assignment.profileSnapshot.profile.budgets) },
+    ]))
+    const tasks: WorkflowTaskView[] = this.repos.tasks.listByWorkflow(workflowId).map((task) => {
+      const assignment = limits.get(task.id)
+      return {
+        ...task,
+        maxAttempts: assignment ? effectiveMaxAttempts(task, assignment) : task.maxAttempts,
+        title: byId.get(task.id)?.title ?? null,
+        suggestedRole: byId.get(task.id)?.suggestedRole ?? null,
+      }
+    })
     return { workflow, tasks, planFingerprint: fingerprint, planningActive }
   }
 

@@ -1,3 +1,9 @@
+## December 10 live candidate acceptance
+
+Release remains on hold. The unpacked candidate opened with the disposable profile. Workflow `61e9a6b3-2b70-4637-a029-9ac25a505ef9` reached approved plan, assigned writer and verifier profiles, approval of `node check.cjs`, and execution start. The free DeepSeek writer failed its only attempt with 9,535 tokens observed against an 8,000-token limit. Task Detail showed zero changed files. The dependent verifier stayed blocked. The operator paused dispatch and closed the app normally. The earlier free-provider quota error belongs to a separate run.
+
+The execution board showed 1/3 and offered Retry. Backend review confirmed the assigned profile permitted one total attempt. The delivery source now uses that effective limit on the board and in task details. Package verification must cover this change. Successful artifact review, dependent verification, integration, delivery reporting, storage controls, whole-release reviews, and signing/distribution remain open.
+
 ## Release hold — revision `d733f10`
 
 The initial exact-source serial run finished with one stale cross-spawn assertion failure, 1,334 passed, 20 skipped, and 105 passing files. Commit `ed6f1df` corrected the expected 7.1.1 pin and its focused 12-test suite passed. The corrected full rerun result follows below. The initial failure is retained as history and is not the current suite result.
