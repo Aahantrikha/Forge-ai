@@ -1,6 +1,8 @@
 # Production readiness decision
 
-## Active decision — 2026-12-04
+The owner chose public source collaboration and deferred Windows binary distribution. The [readiness checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) records current evidence and open gates. The decisions below apply to the revisions and dates listed.
+
+## Historical decision — 2026-12-04
 
 **HOLD / NOT PRODUCTION READY.** The owner-approved disposable installed workflow started. Its file-only writer produced exact `HELLO` and passed the approved `node check.cjs` check, but independent review lacked Forge-owned process evidence and marked three criteria unclear. A retry produced an invalid review response, failed the writer and blocked the dependent verifier. Backend correction, independent Security/QA review, exact-source verification, rebuild and complete installed acceptance are required. The prior package hashes and lifecycle passes remain evidence for source `6ef2f6a` only. The app/setup are unsigned; owner distribution posture is still open. No product or demo `main` merge or publication occurred.
 

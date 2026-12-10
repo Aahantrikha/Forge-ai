@@ -1,8 +1,19 @@
-## Current direction: source contribution handoff
+# Forge AI readiness checkpoint
 
-The owner chose to continue Forge AI as a public source project for other developers. Windows signing and binary distribution are deferred. The earlier signing decision below is historical. Start with [the contributor guide](../../CONTRIBUTING.md). The verified application baseline is `e33d2a8`; later delivery commits contain evidence, handoff material and a signature-check utility for any future binary release.
+## December 10 source handoff
 
-## Public Windows release decision
+Delivery branch `forge/business-owner-delivery-2026-11-29` contains the sender check at `c42f9e0` and the Task Detail fix at `2a0ffb4`. The owner deferred Windows binary distribution and the project license decision. Start with the [contributor handoff and resume prompt](PROJECT_HANDOFF.md).
+
+- **IPC.** The main process checks the active window, its current main frame and the loaded document before invoking any renderer handler. A Windows Electron fixture exercised the compiled Forge preload with a local ASAR page in a path containing a space, a hash and a Windows short name, then with a loopback server. Both calls returned. The fixture supplied the IPC response. Independent Security reviewed the corrected path comparison. QA matched the built main process to the guard and confirmed the retained installer still contains the older application.
+- **Task Detail.** Switching the mounted screen from one task to another during a pending log request previously committed one render with the old task's rows. The fix keys the log panel by task. In a real React renderer fixture the first render for the new task displayed loading, the late response from the old task was discarded, and the selected task's diff, review and paged logs were displayed. Explicit scroll events exercised follow state. Client review confirmed the normal Board and Plan routes usually unmount the screen. The observation covers a mounted selection change.
+- **Settings.** An in-memory bridge supplied a 3 KiB preview, which the renderer canceled without clearing. The next preview returned 4 KiB. Confirmation used its ID once, displayed a 3 KiB reduction and 1 KiB remaining, and refreshed the profile estimate. The check used synthetic byte counts. The [storage measurements](OPEN_ISSUES.md) cover actual retained QA profiles.
+- **Local checks.** TypeScript, full ESLint, Vite production builds of renderer/main/preload, and 230 UI assertions passed on the combined implementation. The isolated sender suite passed all 14 cases.
+
+Verification in progress on `2a0ffb4` uses `release/serial-renderer-sender.log`, its JSON report and an exit-code file. The previous process ended without producing a final report and has been replaced by one serial run. Packaging reuses `release/0.1.0`; its output and exit code are in `release/package-renderer-sender.log` and `release/package-renderer-sender.exit`. Inspect these files and live processes before starting another run. The existing populated QA profile is `%LOCALAPPDATA%/Temp/forge-ui-acceptance-eb689759`; its successful workflow remains `awaiting_merge_approval`.
+
+**Remaining acceptance work.** The live two-worker run and retained installer hashes below belong to `e33d2a8`. The earlier installer lifecycle has its own revision. Exact-package verification of the later source and operator interaction with populated Task Detail and Settings remain open. For source work, reuse the checkout and isolated profile and run the changed tests. For an authorized candidate check, record the exact archive hash and exercise the saved screens. Preserve the pending merge decision, local QA data and the owner’s storage limits.
+
+## Historical public Windows release decision
 
 The owner selected public distribution with trusted code signing. The current candidate is unsigned. No usable code signing certificate was found in the current-user or machine personal certificate stores, and GitHub reported no repository Actions secrets or environments. An authorized publisher identity and signing service or signing machine are required. Keep private keys and passwords with the signer.
 
@@ -12,7 +23,7 @@ On the authorized Windows signing machine, use the project's existing packaging 
 
 The authorized adjusted run completed both tasks on their first attempt using the free DeepSeek model and the two version 2 profiles. The verifier ran the approved `node check.cjs`. The integrated Git blob is exactly five bytes (`HELLO`). Both task checks and integration passed. The delivery report and integrated diff were inspected in the unpacked Windows application. The fixture main branch stayed clean at the integration base. The workflow is awaiting merge approval and the candidate closed normally. The one-run authorization has been used. [Live acceptance evidence](evidence/live-writer-verifier-e33d2a8.json).
 
-The full serial suite passed 1,345 tests with 20 skipped and zero failures. The default setup and Forge executable are unsigned. Public distribution remains on hold. The earlier quota, token-overrun and minimized-window entries below describe prior states.
+The full serial suite passed 1,345 tests with 20 skipped, three quota-gated cases pending and zero failures. The default setup and Forge executable are unsigned. Public distribution remains on hold. The earlier quota, token-overrun and minimized-window entries below describe prior states.
 
 Independent QA passed the bounded workflow and persistence check. It verified the same five-byte Git blob in the writer, verifier and integration revisions, clean worktrees, unchanged fixture main, SQLite integrity and zero foreign-key violations. The database alone does not identify the package hash; the launch and package checks provide that evidence.
 
@@ -26,7 +37,7 @@ Independent Security reviewed the retry and cache changes against the previous v
 
 Read-only SQLite inspection of the previous live run (workflow `61e9a6b3-2b70-4637-a029-9ac25a505ef9`) confirmed one failed dispatch with a persisted attempt limit of one, a null head commit and null changed-files record. The verifier had zero attempts and the workflow had zero verification runs. The fixture passed SQLite quick-check. This corroborates the retry UI diagnosis.
 
-The unsigned setup SHA-256 is `611616D7C2895623FF9872ED37EE056C7521D556ABB786391ED226E225D3D07C`. The ASAR SHA-256 is `7A1DADFBCBA1F418701956D6C67E3B353B3388F4496CB990D79A0B30263B6E21`. Independent QA matched all three installer payloads to the unpacked candidate in memory. See the [test matrix](TEST_MATRIX.md) for hashes and signature results. The serial suite exited successfully with 1,345 tests passed, 20 skipped and zero failed. Local report: `release/serial-storage-retry.json`, SHA-256 `835D033B8C6037FF70BF5D5F47CBCBE4F67A006723EB7F99885EC8CBBEE08B20`. The 1,335-test pass below belongs to earlier source.
+The unsigned setup SHA-256 is `611616D7C2895623FF9872ED37EE056C7521D556ABB786391ED226E225D3D07C`. The ASAR SHA-256 is `7A1DADFBCBA1F418701956D6C67E3B353B3388F4496CB990D79A0B30263B6E21`. Independent QA matched all three installer payloads to the unpacked candidate in memory. See the [test matrix](TEST_MATRIX.md) for hashes and signature results. The serial suite exited successfully with 1,345 tests passed, 20 skipped, three quota-gated cases pending and zero failed. Local report: `release/serial-storage-retry.json`, SHA-256 `835D033B8C6037FF70BF5D5F47CBCBE4F67A006723EB7F99885EC8CBBEE08B20`. The 1,335-test pass below belongs to earlier source.
 
 The adjusted live run on this candidate is complete. The preceding section records its outcome.
 

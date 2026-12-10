@@ -1,4 +1,6 @@
-## Latest continuation — 2026-12-09, implementation revision `68fb6a1`
+Current source status, acceptance evidence and the resume prompt are in the [contributor handoff](PROJECT_HANDOFF.md). The dated entries below preserve earlier candidate results.
+
+## December 9 status at implementation revision `68fb6a1`
 
 **HOLD / NOT PRODUCTION READY.** Delivery branch `forge/business-owner-delivery-2026-11-29` is pushed to origin. Latest app/test-harness implementation is commit `68fb6a14a2e0ce9d4d922708fe9f00f007eb4ba2`; follow-on branch commits update release documentation and evidence only. Product `main` remains unchanged. Preserve untracked `.test-temp/` and `acceptance-profile-20261201/`.
 

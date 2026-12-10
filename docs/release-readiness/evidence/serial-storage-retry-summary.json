@@ -3,6 +3,7 @@
   "suite": "default serial Vitest run",
   "passed": 1345,
   "skipped": 20,
+  "pending": 3,
   "failed": 0,
   "reportSha256": "835d033b8c6037ff70bf5d5f47cbcbe4f67a006723eb7f99885ec8cbbee08b20",
   "scope": "Source suite; packaged live workflow acceptance is tracked separately."

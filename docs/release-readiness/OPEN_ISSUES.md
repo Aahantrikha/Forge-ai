@@ -1,16 +1,28 @@
-## Current direction: source contribution handoff
+## Storage measurements from disposable Windows profiles
 
-The owner chose to continue Forge AI as a public source project for other developers. Windows signing and binary distribution are deferred. The earlier signing decision below is historical. Start with [the contributor guide](../../CONTRIBUTING.md). The verified application baseline is `e33d2a8`; later delivery commits contain evidence, handoff material and a signature-check utility for any future binary release.
+The bounded Settings storage scanner completed on three retained QA profiles on December 10. Each row is a separate profile. Values are logical file bytes, and the scans cover profile contents only.
+
+| Profile | Total bytes | Database and logs | Artifacts | OpenCode | Other |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Installer acceptance with a saved plan | 71,417,765 | 514,218 | 4,745 | 63,604,445 | 7,294,357 |
+| Installed workflow fixture at `6ef2f6a` | 75,706,194 | 614,497 | 3,540 | 67,195,242 | 7,892,915 |
+| Review-fix acceptance fixture | 79,970,167 | 775,273 | 11,534 | 71,820,149 | 7,363,211 |
+
+OpenCode's `xdg/config` directory accounted for 55,821,323 bytes in each profile. Reusing one isolated profile across development sessions avoids multiplying that footprint. The Settings network-cache control operates on Electron's HTTP cache. Future retention work should measure the same profile across successive runs to establish which categories grow. These three snapshots come from different fixtures and revisions.
+
+## Source contribution handoff
+
+The owner chose public source collaboration and deferred Windows signing and binary distribution. The [current checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) tracks renderer IPC and Task Detail changes after the live workflow baseline at `e33d2a8`. See the [contributor guide](../../CONTRIBUTING.md) for ways to help.
 
 ## December 10 completed unpacked workflow
 
 The authorized adjusted run completed both tasks on their first attempt using the free DeepSeek model and the two version 2 profiles. The verifier ran the approved `node check.cjs`. The integrated Git blob is exactly five bytes (`HELLO`). Both task checks and integration passed. The delivery report and integrated diff were inspected in the unpacked Windows application. The fixture main branch stayed clean at the integration base. The workflow is awaiting merge approval and the candidate closed normally. The one-run authorization has been used. [Live acceptance evidence](evidence/live-writer-verifier-e33d2a8.json).
 
-The full serial suite passed 1,345 tests with 20 skipped and zero failures. The default setup and Forge executable are unsigned. Public distribution remains on hold. The earlier quota, token-overrun and minimized-window entries below describe prior states.
+The full serial suite passed 1,345 tests with 20 skipped, three quota-gated cases pending and zero failures. The default setup and Forge executable are unsigned. Public distribution remains on hold. The earlier quota, token-overrun and minimized-window entries below describe prior states.
 
-## December 10 acceptance update
+## Earlier December 10 attempt
 
-The latest unpacked run reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. Release remains on hold. See the [current run and remaining work](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
+Before the successful adjusted run, an unpacked workflow reached execution. The writer failed at 9,535/8,000 tokens on attempt one, produced no recorded diff, and left the verifier blocked. See the [earlier attempt record](PRODUCTION_READINESS_CHECKPOINT.md#december-10-live-candidate-acceptance).
 
 ### Remaining storage work
 
