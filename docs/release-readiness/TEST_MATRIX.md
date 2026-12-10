@@ -4,6 +4,8 @@ The latest unpacked run reached execution. The writer failed at 9,535/8,000 toke
 
 ## Static package verification for source `e33d2a8`
 
+The default serial suite passed 1,345 tests with 20 skipped and zero failures. See the [sanitized report summary](evidence/serial-storage-retry-summary.json).
+
 QA checked the Windows installer built in the existing output folder. The nested archive had 77 entries. The three files below matched their unpacked counterparts byte for byte. QA streamed the payload into memory. The application archive had 650 entries, and the archived HTML, renderer JS/CSS, main and preload matched build output. The source changes were present during compilation and committed afterward. This check establishes artifact linkage. Runtime acceptance remains separate.
 
 | Packaged file | Bytes | SHA-256 | Authenticode |
