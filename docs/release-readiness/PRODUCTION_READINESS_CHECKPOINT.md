@@ -1,5 +1,11 @@
 # Forge AI readiness checkpoint
 
+## December 11 interrupted launch and recovery regression check
+
+After the owner authorized the rebuilt `5FAD93FD…F780AB2C` candidate for one bounded run, the unpacked app was launched using the retained QA profile. Computer Use then reported a physical Escape interruption before any new workflow was created. Desktop control remains stopped pending an explicit owner request to resume. The bounded workflow execution has not been used; do not request duplicate workflow authorization when resuming the same approved scope. Read-only database inspection still identifies `867d7976-b61b-4521-afb7-838a57fba248` as the latest workflow and reports `quick_check=ok`. The app processes remain running; reuse that instance after desktop control resumes.
+
+The broader verification integration directory passed on implementation `4966803`: `npx vitest run tests/integration/verification --maxWorkers=1` exited 0 in 244.40 seconds, with three files and 57 tests passed, and one live-provider file/test skipped. This covers verification recovery and regression paths affected by the new durable identity guard. It does not replace live candidate acceptance. No install, model call, merge or publication occurred in this continuation.
+
 ## December 11 latest bounded live run
 
 The implementation snapshot `4966803` was pushed to `origin/forge/business-owner-delivery-2026-11-29`. The only remaining local entries are preserved untracked QA directories `.test-temp/` and `acceptance-profile-20261201/`; they are not release inputs. Security and QA finished their scoped reviews. The current unpacked package was built from the source files committed at `4966803`; the package output itself is ignored by Git. Check `git rev-parse HEAD` and `git status --short --branch` on resume for the exact latest documentation commit and local state.
