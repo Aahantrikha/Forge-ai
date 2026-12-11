@@ -1,0 +1,15 @@
+{
+  "implementationCommit": "2a0ffb4b3c054fc89e9f27eb15283369d76d3b70",
+  "suite": "default serial Vitest run",
+  "exitCode": 0,
+  "testFilesPassed": 108,
+  "testFilesSkipped": 7,
+  "assertions": {
+    "passed": 1362,
+    "skipped": 20,
+    "pending": 3
+  },
+  "reportSha256": "f2423582235510cb6c535a767a080f609fb75e34280cb7edf8627162a23f5f77",
+  "durationSeconds": 1071.5,
+  "scope": "Source tests. Live provider, installer lifecycle and observed UI checks have separate evidence."
+}

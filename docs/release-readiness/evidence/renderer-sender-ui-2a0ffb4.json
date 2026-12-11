@@ -1,0 +1,46 @@
+{
+  "implementationCommit": "2a0ffb4b3c054fc89e9f27eb15283369d76d3b70",
+  "packageAsarSha256": "63822957a6969bb302eacce54fc52d83ea4d347b4e60b4296c73927e4d1c7001",
+  "setupSha256": "41c9be9b0465153abf7a137b021a981c4a1727bbfac74e00cc3e780fdde89326",
+  "scope": "Native Windows read-only inspection of the rebuilt unpacked app using the existing populated disposable profile.",
+  "observed": {
+    "runtimeInfo": "Electron 45.5.0, Forge 0.1.0, 96 declared IPC channels",
+    "storageEstimate": "72 MB across 3,784 files",
+    "cachePreview": "The network cache is empty.",
+    "writer": "completed, one of one attempts, docs/hello.md +HELLO, passed review and command verification, saved logs visible",
+    "verifier": "completed, no changed files, empty diff, passed review and command verification, saved logs scroll from early attempt activity to final verification",
+    "exit": "Closed using Alt+F4; process 21244 absent afterward"
+  },
+  "workflowId": "6af5ab86-de4a-4a9b-8801-0cf33e112345",
+  "postCloseWorkflowStatus": "awaiting_merge_approval",
+  "sqliteQuickCheck": "ok",
+  "foreignKeyViolations": 0,
+  "limits": [
+    "The live provider run belongs to the earlier e33d2a8 application.",
+    "The cache was empty; nonzero UI feedback used synthetic data, and actual deletion passed separately through the source helper with a real disposable Electron cache.",
+    "No live incoming log events occurred during this saved-run inspection.",
+    "The default installer was built but was not installed in this check.",
+    "Nested NSIS payload comparison was not completed in the independent review."
+  ],
+  "independentReviews": {
+    "security": "Scoped pass for current source and unpacked archive, including renderer identity checks and log state disposal.",
+    "qa": "Scoped pass for seven archived build files, package hashes and exit status, absent QA processes, SQLite integrity, zero new command executions and pending merge state.",
+    "client": "Pass for observed saved-workflow screens and contributor handoff; incoming live logs and nonempty real cache cleanup remain unobserved in this package."
+  },
+  "additionalCacheVerification": {
+    "method": "Source createChromiumCacheCleanup with actual Electron 45.5.0 defaultSession, a fixture-owned disposable profile and cacheable localhost response.",
+    "beforeBytes": 65782,
+    "afterBytes": 0,
+    "freedBytes": 65782,
+    "adapterClearCalls": 1,
+    "invalidationCallbacks": 1,
+    "reusedPreviewResult": "CONFLICT",
+    "freshPreviewBytes": 0,
+    "networkRequestsBeforeClear": 1,
+    "networkRequestsAfterRefetch": 2,
+    "fixtureBytes": 2476429,
+    "fixtureRemoved": true,
+    "exitCode": 0,
+    "limit": "Native cache API and source helper tested independently of renderer IPC and UI confirmation."
+  }
+}
