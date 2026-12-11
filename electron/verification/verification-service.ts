@@ -1,5 +1,6 @@
 import {
   ATTEMPT_FAILING_CLASSES,
+  clampProfileBudgets,
   DEFAULT_BACKOFF_POLICY,
   computeRetryBackoffMs,
   hasPolicyViolation,
@@ -570,6 +571,11 @@ export class VerificationService {
       throw new ForgeErrorImpl('CONFLICT', 'Side-effect tool audit is incomplete; independent review cannot proceed.')
     }
     const profile = assignment.profileSnapshot.profile
+    const workerLimits = clampProfileBudgets(profile.budgets)
+    const recordedAgent = this.repos.dispatch.getAttemptResult(subject.attemptId)
+    if (!recordedAgent?.modelId || recordedAgent.agentId !== subject.implementerAgentId) {
+      throw new ForgeErrorImpl('CONFLICT', 'Worker model and agent identity were not durably recorded for independent review.')
+    }
     const mergedRuns = this.repos.integration.listRuns(subject.workflowId).filter((run) => run.status === 'merged').length
     const workerCommands = this.repos.executions.listByWorkflow(subject.workflowId)
       .filter((record) => record.agentId === subject.implementerAgentId && record.taskId === task.id)
@@ -601,6 +607,9 @@ export class VerificationService {
       snapshotHash: assignment.profileSnapshot.hash,
       profileName: scrubText(profile.name, 80),
       profileVersion: profile.version,
+      workerModelId: scrubText(recordedAgent.modelId, 200),
+      workerTokenBudget: workerLimits.tokenBudget,
+      workerMaxRetries: workerLimits.maxRetries,
       effectiveTools: effective.forgeTools,
       readOnly: effective.readOnly,
       taskOwnership: task.fileOwnership.map((glob) => scrubText(glob, 200)),

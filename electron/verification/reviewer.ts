@@ -149,6 +149,7 @@ export function buildReviewPrompt(request: ReviewRequest): string {
     '',
     'Forge-owned attempt evidence (bound to this attempt by Forge; tool calls are main-process executions, not model claims):',
     provenance,
+    'workerModelId is the main-process selected model recorded before the worker prompt. workerTokenBudget and workerMaxRetries come from the immutable assigned profile and are the limits applied by the task executor; task maxAttempts may further cap attempts. These fields describe the worker, not this review session.',
     'An empty profileWritableGlobs list means writes are scoped by taskOwnership. A tool listed in effectiveTools is permitted, not proof it ran.',
     'If toolAuditObserved is false, absence of tool calls is unknown. An incomplete call cannot prove success. Tool paths are normalized submitted paths; the executor separately checked the real target.',
     'For run_command tool calls, a command label is shown only for the exact display-allowlisted form node check.cjs; arbitrary command text is withheld. approvalRetryMatched is computed by Forge only when the approval-required request and completed retry share the same single-use approval ID, and one completed zero-exit worker execution has that same ID. The approval service binds that ID to the exact command, working directory, agent, and task. An approval-required failure by itself is not a process execution.',

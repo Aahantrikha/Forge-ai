@@ -51,6 +51,11 @@ export interface ReviewProvenanceEvidence {
   snapshotHash: string
   profileName: string
   profileVersion: number
+  /** Main-process model selection recorded before the worker's first prompt. */
+  workerModelId: string
+  /** Limits from the immutable assigned profile, applied by the task executor. */
+  workerTokenBudget: number
+  workerMaxRetries: number
   effectiveTools: string[]
   readOnly: boolean
   taskOwnership: string[]

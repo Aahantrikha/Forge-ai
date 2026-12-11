@@ -1,0 +1,29 @@
+{
+  "date": "2026-12-11",
+  "candidateSource": "1feec94",
+  "workflowId": "867d7976-b61b-4521-afb7-838a57fba248",
+  "planFingerprint": "da4128e60aa0ae0f4cb1c7f66b6cbf5b544e2e563b343eec6a6c3023f85c5244",
+  "writerAttemptId": "f272f9f0-2f58-4118-9081-bcbf53cdfafe",
+  "writerHead": "f12b909d36c7046aaeea12cf8be4afdf032e94cf",
+  "workerModelRecorded": "opencode/deepseek-v4.1-flash-free",
+  "writerResult": "The worker wrote docs/hello.md through forge_write_file. The committed blob is exactly 48 45 4c 4c 4f and the changed-files record contains only docs/hello.md.",
+  "independentReview": {
+    "status": "valid",
+    "overall": "unclear",
+    "metCriteria": 4,
+    "unclearCriterion": "The existing free DeepSeek model is used with tokenBudget 24000 and maxRetries 0.",
+    "reason": "The reviewer evidence omitted the recorded worker model and applied profile limits."
+  },
+  "workflowStatus": "blocked",
+  "verifierAttempts": 0,
+  "demoMain": "8f62db9da9a1fe1deb7b23574fa458286af5861f",
+  "demoMainClean": true,
+  "sqliteQuickCheck": "ok",
+  "sqliteForeignKeyViolations": 0,
+  "mergeApproved": false,
+  "newInstall": false,
+  "authorizationConsumed": true,
+  "sourceFix": "Expose the Forge-recorded worker model and applied immutable-profile token and retry limits to the independent reviewer, and refuse review without a durable model record. Focused tests (57), TypeScript, ESLint, independent Security review and package build passed. A new authorized live run is still required to verify the fix in the app.",
+  "rebuiltCandidateAsarSha256": "5FAD93FD742C46F5E286D176B997C9D7AE94652CAEDCA6A0CA0F3202F780AB2C",
+  "rebuiltCandidateSetupSha256": "EF4DDC89DA5B8564F8A83E98F1C3229EDE0F13CC241338D5F726B5FA6D9F62D7"
+}

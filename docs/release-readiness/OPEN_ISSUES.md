@@ -1,5 +1,9 @@
 # Forge AI open issues
 
+## Current review evidence gap — December 11
+
+The newest unpacked-app workflow wrote the exact five-byte file but stopped at independent review. Four criteria were met; the reviewer could not attest the worker model, token budget or retry limit because these Forge-owned facts were absent from its evidence. The dependent verifier made zero attempts. Source now supplies the recorded model and immutable-profile limits, with 57 focused tests, TypeScript, lint and independent Security review passing. The rebuilt package has no new live provider acceptance; a separately authorized run remains open. The one approved run was consumed. [Evidence](evidence/live-review-gap-867d7976.json).
+
 ## Current source collaboration status
 
 The delivery branch passed its serial source suite with 1,362 assertions passed, 20 skipped and three provider quota cases pending. The Windows package built and the unpacked app reopened the successful writer and verifier workflow in the existing disposable profile. Independent QA, Security and Client Acceptance passed their scoped reviews. The workflow remains awaiting human merge approval. See the [current checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) and [handoff](PROJECT_HANDOFF.md) for exact hashes and evidence.

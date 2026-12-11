@@ -257,6 +257,11 @@ export async function withFixture<T>(fn: (fixture: Fixture) => Promise<T>, optio
       const claimed = repositories.dispatch.insertClaimed(claimInput)
       repositories.tasks.transitionStatus(task.id, 'ready', 'running', { reason: 'test', patch: { attemptCount: claimed.attempt, worktreeId: worktree.id } })
       repositories.dispatch.tryTransition(claimed.id, 'claimed', 'running', { worktreeId: worktree.id, worktreePath: worktree.path })
+      repositories.dispatch.recordAttemptAgent(claimed.id, {
+        agentId: input.agentId ?? `implementer-${task.id}`,
+        modelId: 'fake/implementer',
+        baseCommit,
+      })
       const attempt = repositories.dispatch.tryTransition(claimed.id, 'running', 'succeeded', { finishedAt: Date.now(), leaseExpiresAt: null })!
       repositories.tasks.transitionStatus(task.id, 'running', 'review', { reason: 'attempt succeeded' })
       attemptResults.map.set(attempt.id, {

@@ -102,6 +102,20 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
     })
   }, 60_000)
 
+  it('withholds independent review when the durable worker model record is missing', async () => {
+    await withFixture(async (f) => {
+      f.approveProfile()
+      const prepared = await f.prepareTask({ fileOwnership: ['src/**'], files: { 'src/greet.js': 'hello\n' } })
+      f.context.database.db.prepare('UPDATE dispatch_attempts SET model_id = NULL WHERE id = ?').run(prepared.attempt.id)
+
+      const outcome = await f.verification.verifyTask(prepared.subject)
+
+      expect(outcome).toMatchObject({ passed: false, status: 'failed', failureClass: 'internal_error' })
+      expect(outcome.reason).toContain('Worker model and agent identity were not durably recorded')
+      expect(f.reviewer.requests).toHaveLength(0)
+    })
+  }, 60_000)
+
   it('gives the reviewer attempt-bound Forge tool evidence without counting verification commands as worker calls', async () => {
     await withFixture(async (f) => {
       f.approveProfile()
@@ -171,6 +185,9 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       expect(outcome.passed).toBe(true)
       const evidence = f.reviewer.requests[0].provenance!
       expect(evidence).toMatchObject({
+        workerModelId: 'fake/implementer',
+        workerTokenBudget: 100_000,
+        workerMaxRetries: 2,
         toolAuditObserved: true,
         toolCalls: expect.arrayContaining([
           { tool: 'write_file', status: 'completed', path: 'src/greet.js', command: null, approvalId: null, failureCode: null, approvalRetryMatched: false },
@@ -184,6 +201,7 @@ describe('VerificationService.verifyTask (real git, real commands)', () => {
       })
       const prompt = buildReviewPrompt(f.reviewer.requests[0])
       expect(prompt).toContain('Forge-owned attempt evidence')
+      expect(prompt).toContain('"workerModelId": "fake/implementer"')
       expect(prompt).toContain('"tool": "write_file"')
       expect(JSON.stringify(evidence)).not.toContain('TOP_SECRET_SAMPLE')
     })
