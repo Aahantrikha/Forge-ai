@@ -1,3 +1,13 @@
+# Forge AI open issues
+
+## Current source collaboration status
+
+The delivery branch passed its serial source suite with 1,362 assertions passed, 20 skipped and three provider quota cases pending. The Windows package built and the unpacked app reopened the successful writer and verifier workflow in the existing disposable profile. Independent QA, Security and Client Acceptance passed their scoped reviews. The workflow remains awaiting human merge approval. See the [current checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) and [handoff](PROJECT_HANDOFF.md) for exact hashes and evidence.
+
+The remaining current-candidate checks are incoming log behavior in a live packaged run, a nonempty cache cleanup through the packaged Settings screen, and a native lifecycle of the current installer if Windows binary distribution resumes. The project-wide license and binary distribution decisions are deferred. Historical findings and status tables below describe earlier revisions.
+
+The app previously described itself as “open-source” in Settings, About and package metadata. The wording was corrected to describe the desktop app while the license decision is pending. This source correction needs build and screen verification before it can be attributed to a Windows package.
+
 ## Storage measurements from disposable Windows profiles
 
 The bounded Settings storage scanner completed on three retained QA profiles on December 10. Each row is a separate profile. Values are logical file bytes, and the scans cover profile contents only.

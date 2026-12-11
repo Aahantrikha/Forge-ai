@@ -687,7 +687,7 @@ function setupApplicationMenu() {
                 title: 'About Forge AI',
                 message: `Forge AI v${app.getVersion()}`,
                 detail:
-                  'Local-first, open-source desktop AI coding environment for Windows.\nElectron ' +
+                  'Local-first desktop AI coding environment for Windows.\nElectron ' +
                   (process.versions.electron ?? ''),
               })
             }

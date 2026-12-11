@@ -333,7 +333,7 @@ function EmptyStateSettings() {
     <div className="empty-state compact">
       <div className="empty-icon"><ForgeMark size={26} /></div>
       <h3>Forge AI</h3>
-      <p>Local-first, open-source desktop AI coding environment for Windows.</p>
+      <p>Local-first desktop AI coding environment for Windows.</p>
       <p className="empty-hint">OpenCode is available. OpenAI Codex and Gemini integrations are planned.</p>
     </div>
   )

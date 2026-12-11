@@ -4,7 +4,7 @@
   "author": {
     "name": "Forge AI"
   },
-  "description": "Local-first, open-source desktop AI coding environment for Windows",
+  "description": "Local-first desktop AI coding environment for Windows",
   "private": true,
   "version": "0.1.0",
   "type": "module",
