@@ -4,6 +4,8 @@ Forge AI is a Windows desktop app for supervised software development. The opera
 
 The owner chose public source collaboration. The repository is public, the project-wide license decision is deferred, and Windows signing and binary distribution are deferred. GitHub opens on `main`. Contributors should start from `forge/business-owner-delivery-2026-11-29`, create a topic branch in their fork and target the delivery branch with a pull request. The maintainer’s prior authorization to push delivery updates is specific to that work. [Delivery branch](https://github.com/Aahantrikha/Forge-ai/tree/forge/business-owner-delivery-2026-11-29) · [Contributor guide](../../CONTRIBUTING.md) · [Windows setup](../../README.md)
 
+The latest source revision `1feec94` corrects the app's license wording. TypeScript, lint, focused UI checks, production build and the source-bound disposable Windows installer lifecycle passed. The lifecycle removed its generated test directory. See the [current checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) and [sanitized proof](evidence/windows-lifecycle-1feec94.json). The previously observed writer and verifier run used an earlier application build; a new live run has not been claimed for this revision.
+
 ## What the evidence establishes
 
 | Scope | Verified outcome | Evidence or next check |
@@ -14,7 +16,7 @@ The owner chose public source collaboration. The repository is public, the proje
 | Renderer sender check at `c42f9e0` | Security reviewed the restriction to the current Forge window, frame and document. A Windows Electron fixture called the compiled preload from an ASAR file and a loopback dev server. | [Readiness checkpoint](PRODUCTION_READINESS_CHECKPOINT.md). The rebuilt archive was checked against its build outputs and opened successfully. See the current package evidence for hashes. |
 | Task Detail at `2a0ffb4` | Each task starts with a fresh log panel. A renderer fixture switched tasks during a delayed log request and observed the new task's loading state, diff, review and paged logs. | The fixture used synthetic data. The rebuilt app also displayed the saved writer and verifier details, diffs, reviews and scrollable logs in the existing disposable profile. |
 | Client acceptance still open | Saved Task Detail navigation and an empty network-cache preview were observed in the rebuilt app. Incoming log events and nonempty cache feedback have synthetic renderer coverage. Actual cleanup also passed with a disposable Electron cache. An operator check combining nonempty cache data with the packaged UI remains open. | [Readiness checkpoint](PRODUCTION_READINESS_CHECKPOINT.md) · [Open issues](OPEN_ISSUES.md) |
-| Installer and distribution | Historical isolated installer runs have their own hashes. The accepted unpacked journey does not certify a later installer. The Forge executable and setup at the accepted baseline were unsigned. | [Lifecycle evidence](evidence/windows-lifecycle-current-4218b25.json). Resume public binary work only upon a new owner decision. |
+| Installer and distribution | The current source-bound disposable-identity installer lifecycle passed install, upgrade, launch, normal exit, profile retention and uninstall. The default setup was built and remains unsigned. A new live provider journey has not run on this source. | [Current lifecycle evidence](evidence/windows-lifecycle-1feec94.json). Resume public binary work only upon a new owner decision. |
 
 ## Team and working method
 
