@@ -1,5 +1,11 @@
 # Forge AI readiness checkpoint
 
+## December 11 resumed live acceptance completed
+
+After the owner reactivated the goal, desktop control resumed on the existing unpacked candidate (`4966803`, ASAR `5FAD93FD…F780AB2C`). Workflow `307f1afd-992f-4792-befd-92a251ffb05c` completed both workers on attempt one, using the existing free DeepSeek model and version 2 profiles. The writer's independent review passed the model/budget criterion. The dependent verifier inherited its commit, ran the single approved `node check.cjs` command with exit 0, and made no changes. Its first review response was invalid JSON; a review-only retry returned valid pass. Integration passed and the delivery report showed `awaiting_merge_approval`. Merge remained unapproved. The app closed normally, no Forge processes remained, SQLite quick-check passed and foreign-key-check returned no violations. Demo `main` remained clean. [Run evidence](evidence/live-writer-verifier-4966803.json).
+
+The bounded-run authorization is now consumed. Earlier interruption records below are historical. No new installation occurred. Final production readiness is not claimed: retain the documented limits of exact-source serial coverage, packaged cache UI acceptance, independent client sign-off and source-bound installer lifecycle evidence. Windows binary distribution and licensing remain deferred.
+
 ## December 11 interrupted launch and recovery regression check
 
 The subsequent full pipeline integration check also passed on the same implementation: `npx vitest run tests/integration/pipeline/full-pipeline.test.ts --maxWorkers=1`, 14/14 tests, exit 0, 379.67 seconds. It exercises real IPC/Git/SQLite with scripted models and confirmations, including concurrent dispatch, dependency handling, verification, integration, merge approval and recovery. No live provider or desktop action was used. The production decision file now labels superseded December 2–4 decisions as historical and states the current source/package/live-acceptance boundaries explicitly.

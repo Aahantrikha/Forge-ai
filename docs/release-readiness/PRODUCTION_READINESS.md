@@ -4,6 +4,8 @@ The owner chose public source collaboration and deferred Windows binary distribu
 
 ## Current decision — December 11, implementation `4966803`
 
+**Acceptance update:** the resumed bounded run on this candidate completed both workers and integration, reached `awaiting_merge_approval`, and closed normally with SQLite integrity intact. [Live evidence](evidence/live-writer-verifier-4966803.json). The pending/interrupted live-run description below is superseded by this result; remaining readiness limits are recorded at the top of the checkpoint.
+
 **HOLD / NOT PRODUCTION READY.** The current source supplies the recorded worker model and applied profile limits to independent review, and refuses review when durable worker identity is missing. TypeScript, lint, 57 focused reviewer/verification tests, and a separate verification integration run (57 passed, one live-provider test skipped) passed. Independent Security accepted the scoped change. The Windows package rebuilt in the existing output directory; QA matched its packaged main process to the compiled source. Exact artifact hashes are in the [checkpoint](PRODUCTION_READINESS_CHECKPOINT.md).
 
 Live acceptance remains incomplete. The earlier `e33d2a8` candidate completed the writer → dependent-verifier journey. The later `1feec94` package wrote the correct five-byte file but its reviewer lacked model and budget evidence, blocking the verifier. The corrected `4966803` candidate was launched after the owner approved one bounded run, then desktop control was stopped with Escape before a new workflow was created. That execution authorization remains unused; desktop control requires the owner's request to resume. Reuse the running unpacked app and retained disposable profile when permitted.
